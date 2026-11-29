@@ -495,8 +495,8 @@ A client that read the old shape must move down one level into `config`.
 | Single-tenant | The configuration this proxy resolved at startup, and — since there are no accounts here — also the one every request ran through, subject to per-request overrides (`/compact?preset=`, `x-context-guru-pipeline`). |
 | Hosted | The server-wide default this process resolved at startup, and that it is **not necessarily what compacted the caller's traffic**: an account that stores its own configuration runs that one instead. |
 
-That distinction is the reason the envelope exists. A live hosted dashboard reported preset
-`codesmart` with `extract_llm` in the pipeline while every request that day ran preset
+That distinction is the reason the envelope exists. A live hosted dashboard reported a named preset
+with `extract_llm` in the pipeline while every request that day ran preset
 `custom` and `extract_llm` never fired once — the tenant was following its own
 configuration, and nothing on the page said whose configuration was being shown.
 
@@ -943,6 +943,12 @@ public map does not list either.
 `in`. Unset or 0, it is 2.0x (Anthropic's rate). Set it when a gateway bills the 1-hour write at
 another rate, for example `1.0` for the input rate. A 1-hour write never costs less than a
 5-minute write, so a value below the entry's 5-minute rate gives the 5-minute rate.
+
+`flat: true` turns the built-in prompt-size tiers off for one entry. Some models bill every token
+at higher rates when the prompt is large (for example gpt-5.5 above 272,000 tokens, Claude Haiku 5.5
+above 100,000). The proxy adds these tiers to a price-file entry by default. Set `flat: true` when
+your gateway bills one flat rate. The key is per entry. It does not pass to another entry. Absent,
+or `false`, the built-in tiers apply. A value that is not `true` or `false` stops the load.
 
 These are list prices, not credentials, and the file holds no secret. A malformed one is a
 **startup error** rather than a fallback: a price list that silently failed to load is

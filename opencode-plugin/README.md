@@ -30,7 +30,18 @@ v1 `server()` export (`config` and `chat.headers` hooks), and OpenCode 2 calls t
 export (provider, command, and session-hook domains). Older OpenCode 1.x releases that only
 accept a function default export are not supported.
 
-Install the local plugin in `~/.config/opencode/opencode.json` for all projects:
+The easy way, on macOS or Linux: run this in a terminal.
+
+```sh
+curl -fsSL https://github.com/rossoctl/context-guru/releases/latest/download/install-opencode.sh | bash
+```
+
+It asks how you reach your models (directly, or through a company gateway), installs OpenCode if it is
+missing, asks for your consent, adds the plugin to the global `opencode.json` and `tui.json`, starts
+OpenCode's own login if needed, and checks that a real request goes through the proxy. Add `-s uninstall` after `bash` to remove it. See
+[docs/how-to/install-opencode-plugin.md](../docs/how-to/install-opencode-plugin.md).
+
+To install by hand, add the local plugin to `~/.config/opencode/opencode.json` for all projects:
 
 ```json
 {
@@ -49,7 +60,7 @@ On OpenCode 2 the config key is `plugins` (plural); the same local path works:
 ```
 
 For a project-only install, put the same local path in the project's `opencode.json` instead. The
-first startup downloads release v0.7.8 when `context-guru-proxy` is not already on `PATH`,
+first startup downloads release v0.7.10 when `context-guru-proxy` is not already on `PATH`,
 verifies its SHA-256 checksum, and stores it in `~/.local/state/context-guru-opencode/bin/<version>/`.
 All projects share this one copy per version. Each project links to the version it uses.
 `/context-guru-uninstall --purge` removes a shared copy only when no other project still uses it.

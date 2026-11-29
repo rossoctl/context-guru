@@ -1,31 +1,35 @@
 package campaign
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand"
+	"net/http"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/rossoctl/context-guru/config"
+	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/kvcache"
 	"github.com/rossoctl/context-guru/predictive"
+	"github.com/rossoctl/context-guru/waitcause"
 )
 
-func rowsOnly(reqs []*kvcache.Request, price func(model string) (pIn, pOut, pRead, pWrite float64, ok bool), sessionEnd bool, untilMs int64) []predictive.AutoRow {
+func rowsOnly(reqs []*kvcache.Request, price func(model string, promptTokens int64) (pIn, pOut, pRead, pWrite float64, ok bool), sessionEnd bool, untilMs int64) []predictive.AutoRow {
 	rows, _ := Rows(reqs, price, sessionEnd, untilMs)
 	return rows
 }
 
 func TestRowFactsDefaultGates(t *testing.T) {
-	ok := RowFacts{Turn: 1, Prefix: 80000, Ping: 0.5}
+	ok := RowFacts{Turn: 1, Prefix: 80000, Ping: 0.6, Miss: 5} // a $0.60 ping that protects a $5 miss: the value rule lets it through
 	if ok.DefaultK() != 2 {
 		t.Fatalf("an eligible row gets %d pings, want 2", ok.DefaultK())
 	}
-	for name, f := range map[string]RowFacts{"first request": {Turn: 0, Prefix: 80000}, "small prefix": {Turn: 1, Prefix: 79999}, "dear ping": {Turn: 1, Prefix: 80000, Ping: 0.51}} {
+	for name, f := range map[string]RowFacts{"first request": {Turn: 0, Prefix: 80000}, "small prefix": {Turn: 1, Prefix: 79999}, "dear ping": {Turn: 1, Prefix: 80000, Ping: 0.51, Miss: 0.2}, "two pings cost more than the miss": {Turn: 1, Prefix: 80000, Ping: 0.6, Miss: 1}} {
 		if f.DefaultK() != 0 {
 			t.Errorf("%s: %d pings, want 0", name, f.DefaultK())
 		}
@@ -244,7 +248,7 @@ func TestRowFloorFollowsTheWaitAndTheProvider(t *testing.T) {
 	}
 }
 
-func flatPrice(string) (float64, float64, float64, float64, bool) {
+func flatPrice(string, int64) (float64, float64, float64, float64, bool) {
 	return 3e-6, 15e-6, 3e-7, 3.75e-6, true
 }
 
@@ -377,6 +381,20 @@ func TestFidMissByFamily(t *testing.T) {
 	}
 }
 
+// Opus 5.5 is read by tier and version, as modelinfo reads it. The first four ids gave 0.009 or 0.028
+// before, and still do. The last two are the edge: a dotted id used to miss, and "opus-5-50" used to hit.
+func TestFidMissOpus55ByVersion(t *testing.T) {
+	for model, want := range map[string]float64{
+		"claude-opus-5-5-20260101": 0.009, "us.anthropic.claude-opus-5-5[1m]": 0.009,
+		"claude-opus-5": 0.028, "claude-opus-5-20260101": 0.028,
+		"claude-opus-5.5": 0.009, "claude-opus-5-50": 0.028,
+	} {
+		if got := FidMiss(model); got != want {
+			t.Errorf("FidMiss(%q) = %v, want %v", model, got, want)
+		}
+	}
+}
+
 // The shadow scorer's constants are the ones the build's replay was calibrated with.
 func TestShadowConstantsMatchTheEngineCalibration(t *testing.T) {
 	b, err := os.ReadFile("../scripts/campaign/engine_calibration.json")
@@ -392,5 +410,64 @@ func TestShadowConstantsMatchTheEngineCalibration(t *testing.T) {
 	}
 	if c.Benefit != BenefitScale || c.Ping != PingScale {
 		t.Fatalf("calibration file has %v / %v, campaign/replay.go has %v / %v", c.Benefit, c.Ping, BenefitScale, PingScale)
+	}
+}
+
+// stubHost is the smallest dispatch.Dispatcher a real keeper needs to decide: it holds nothing and prices
+// every model the same.
+type stubHost struct{ price keepalive.Price }
+
+func (stubHost) Do(context.Context, dispatch.Request) (dispatch.Response, error) {
+	return dispatch.Response{}, dispatch.ErrNotHeld
+}
+func (stubHost) Release(dispatch.Ref) {}
+func (h stubHost) Price(context.Context, string, string, int64) (keepalive.Price, bool) {
+	return h.price, true
+}
+
+const stubBody = `{"model":"claude-sonnet-5","max_tokens":32000,"stream":true,` +
+	`"tools":[{"name":"Bash","description":"run","input_schema":{"type":"object"}}],` +
+	`"system":[{"type":"text","text":"you are claude code","cache_control":{"type":"ephemeral"}}],` +
+	`"messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]}`
+
+// The replay's default gate and the live keeper's REAL record path (kaEntry.verdict through Record) agree
+// on a grid of ping costs, with K = 2 and no wait cause. The replay builds its facts from the same
+// prices and the same prefix. The live side sends no ping: it only decides whether it holds the thread.
+func TestReplayDecidesLikeTheLiveKeeper(t *testing.T) {
+	const prefix = 90_000
+	base := keepalive.Price{Input: 3e-6, CacheRead: 0.3e-6, CacheWrite: 3.75e-6}
+	for _, out := range []float64{1e-9, 1e-6, 20e-6, 100e-6, 1e-3, 1e-2} {
+		price := base
+		price.Output = out
+		now := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+		k := keepalive.New(keepalive.Options{Dispatcher: stubHost{price}, Now: func() time.Time { return now }, Go: func(f func()) { f() }})
+		key := keepalive.Key{Tenant: "t", Session: "s"}
+		pol := keepalive.Policy{KeepAlive: true, Idle: 240 * time.Second, MaxPings: config.DefaultKeepAliveMaxPings, MinPrefixTokens: 80000}
+		for _, d := range []time.Duration{-time.Second, 0} {
+			h := http.Header{}
+			h.Set("Authorization", "Bearer x")
+			k.Record(keepalive.Record{Key: key, StartedAt: now.Add(d), Body: []byte(stubBody), Provider: "anthropic",
+				Route: "/v1/messages", Status: http.StatusOK, Usage: keepalive.Usage{CacheRead: prefix},
+				UsageOK: true, Policy: pol, Header: h,
+				Hold: func() dispatch.Ref { return dispatch.Ref("r") }})
+		}
+		_, live := k.Entry(key)
+		// The replay's facts: one ping reads the prefix and sends one output token; a miss is the write minus the read.
+		f := RowFacts{Turn: 1, Prefix: prefix, Ping: prefix*price.CacheRead + out*1, Miss: Stake(prefix, price.CacheRead, price.CacheWrite)}
+		if got := f.DefaultK() > 0; got != live {
+			t.Errorf("output rate %v: replay fires %v, the live keeper holds %v (ping %.4f, miss %.4f)", out, got, live, f.Ping, f.Miss)
+		}
+	}
+}
+
+// A tool wait replays the live wait plan's K=8, and an OpenAI row replays the base count (the wait plan does not
+// apply there).
+func TestReplayChainFollowsTheWaitPlan(t *testing.T) {
+	pol := keepalive.Policy{KeepAlive: true, MaxPings: 2, WaitPlan: true}
+	if got := replayChain(pol, &RowFacts{Cause: waitcause.WaitingOwnTool}); got != 8 {
+		t.Errorf("a tool wait replays K=%d, want 8", got)
+	}
+	if got := replayChain(pol, &RowFacts{Cause: waitcause.WaitingOwnTool, OpenAI: true}); got != 2 {
+		t.Errorf("an OpenAI row replays K=%d, want the base 2", got)
 	}
 }

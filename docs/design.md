@@ -15,16 +15,17 @@ infrastructure the components sit on.
 | `components/offload/` | lossy-reversible components: `skeleton`, `dedup`, `collapse`, `failed_run`, `cmdfilter`, `extract`, `extract_llm`, `smartcrush`, `mask`, `summarize` |
 | `components/dsl/` | declarative text-filter engine (wrapped by `cmdfilter`) |
 | `components/all/` | blank-imports every component so `init()` registrations run |
-| `schema/` | helpers over bifrost's schema: token counting, deep-clone, `MessageText`/`SetMessageText`, `Rewritable`, `ToolCalls` (pairs a tool result with the call that produced it), `ValidateShapeFor`/`ValidateShape` (static message-shape validation), the prompt-cache breakpoint rule (`MaxBreakpoints`, `CountBreakpoints`, `CountBreakpointsEscaped`, `ElemMarks`, `MayHoldBreakpoint`, `HasBlockBreakpoint`) |
+| `schema/` | helpers over bifrost's schema: token counting, deep-clone, `MessageText`/`SetMessageText`, `Rewritable`, `ToolCalls` (pairs a tool result with the call that produced it), `ValidateShapeFor`/`ValidateShape` (static message-shape validation), the prompt-cache breakpoint rule (`MaxBreakpoints`, `CountBreakpoints`, `CountBreakpointsEscaped`, `ElemMarks`, `MayHoldBreakpoint`, `HasBlockBreakpoint`), the SSE reader (`SSEData`: framing, `[DONE]`, multi-line data), the streamed-call rebuild (`CallStream`, `StreamCalls`) and the tool stop reasons (`ToolStopReasonList`, `IsToolStopReason`) |
 | `accwire/` | the accountant's reader for each wire (Anthropic Messages and Chat Completions, Responses): hashed body positions, cache-mark breakpoints, envelope operations, slot path to wire position. Chosen once per body by `accwire.For` |
-| `accrec/` | the accountant's glue rules, shared by every host: the billed body of a tool deferral, entry facts and the billed-tier TTL, the sibling warm store, ping pricing, the rules for which request books no figure, the `Recorder` (`Begin`/`End`/`Record`/`LowerTTL`/`Price`: the per-thread state and the finish-time pricing), the `PingStore`, and the state-file format (`SnapshotState`/`RestoreState`) |
+| `accrec/` | the accountant's glue rules, shared by every host: the billed body of a tool deferral, entry facts and the billed-tier TTL, the sibling warm store, ping pricing, the rules for which request books no figure, `HeldFloorUSD` (the floor of a held figure), the `Recorder` (`Begin`/`End`/`Record`/`LowerTTL`/`Price`: the per-thread state and the finish-time pricing), the `PingStore`, and the state-file format (`SnapshotState`/`RestoreState`) |
 | `apply/` | the one place the pipeline meets a raw wire body: extract `messages` → run → byte-lossless splice |
 | `expand/` | reversibility: `<<cg:HASH>>` marker, the `context_guru_expand` tool def, response parsing + continuation |
 | `inband/` | the in-band loop: answers our own tool calls (expand, adjudicate, tool search), the follow-up body, the retry without deferral, and the SSE splicers that hide our call from the client. Its test helpers are in `internal/inbandtest` |
 | `store/` | `Store` interface + in-memory TTL+LRU backend (rewind + sticky ids) |
 | `session/` | resolve the session key (explicit id, else content hash) |
 | `agent/` | the extension point for a client agent (IBM Bob, and the next ones): one `Agent` interface, a neutral `Base` and a registry by route. Two optional interfaces: `Gateway` (the agent's client calls the host at its root; at most one agent owns the catch-all) and `ControlPlane` (the agent reads or changes the reply to a control-plane call). The shared code asks the request's agent; it never names one |
-| `agent/all/` | blank-imports every built-in agent so its `init()` registers it (like `components/all/`); also `IsClientCompaction(h, body)`, the one call that tells a host a request is the client's own compaction |
+| `agent/all/` | blank-imports every built-in agent so its `init()` registers it (like `components/all/`); also `IsClientCompaction(h, body)`, a thin wrapper of `agent.IsClientCompaction` for a host that has headers and no `Client` yet |
+| `agent.Identify` (`agent/identify.go`) and `agent/claudecode`, `agent/opencode`, `agent/pi` | the one library entry point that names the client behind a request, from the headers only (never the path). Per-client header rules are plain functions in those packages and in `agent/codex`; `Identify` calls them. `Client.Compaction` holds the client's own compaction mark from the headers; `agent.IsClientCompaction(client, body)` adds the body marks and the prompt match. See [Identify the client](#identify-the-client) |
 | `agent/bob/` | IBM Bob's agent: its model route, its session id (`X-Task-Id`), its usage reading (the cache writes and their 1-hour part), where its own model calls go (`ModelTarget`: Bob's model path and `Apikey`), and its control plane (`Gateway`, `ControlPlane`): the profile's region strip and the model-info window parse |
 | `dispatch/` | the one way a core package reaches an external service: `Dispatcher` (`Do`/`Release`/`Price`), resolved by an opaque host-issued `Ref`; `dispatch/dispatchtest` is the exported host contract (`Contract`) plus a recording `Fake` and a minimal `HTTPHost` for tests |
 | `keepalive/` | the idle keep-alive, host-agnostic; sends pings through the host's `dispatch.Dispatcher` (cmd/context-guru-proxy's `proxy.Dispatcher`; the Cortex plugin's `cortexDispatcher`) |
@@ -286,13 +287,10 @@ sends may shorten that.**
   dead-credential check as a planned ping.
 - **When a summary is due, only the summary goes**, even if it declines. The sweep question does not
   go in that span: after a declined summary it could pay a cache write, the same problem as the ping.
-  The sweep question takes the slot only when no summary is due. The owner's rule, 2026-10-30: "as
-  for sweep after summary. dont do that. it can probably have the sweep question pay a cache write
-  like the problem with the ping... so we should probably just do summary at that point".
+  The sweep question takes the slot only when no summary is due.
 - **A `cache_state: pre_expiry` summary at that slot.** For this one request only, its pre-expiry
   window widens to cover the slot, so it runs about 90 s before the cache expires instead of in the
-  usual last 64 s. A summary that takes a planned ping keeps the #715 / #717 window. The owner chose
-  this on 2026-10-30: "give it more time, it can run on the 210 sec mark".
+  usual last 64 s. A summary that takes a planned ping keeps the #715 / #717 window.
 - "Text turn" is read from metadata only: the role and block type of the held request's last
   non-system message. It is an internal flag on the held entry, not a published metric. It never
   applies on OpenAI, whose cache has no breakpoints and no text-turn rule.
@@ -335,8 +333,34 @@ time, so it cannot disagree with the store. Each event writes the store record o
 
 Reads do not slide the store's TTL (`store.PeekValue`): asking is not a touch.
 
-The one exception is a store that keeps nothing (`store.Keeps` is false: storage switched off, or no store). There is no record to read, so the keeper's index also holds the ping time (`storeOffAt`) and the cache clock and the manual-ping refusal answer from it, as before #1365. With a real store that field is always 0.
+The one exception is a store that keeps nothing (`store.Keeps` is false: storage switched off, or no store). There is no record to read, so the keeper's index also holds the ping time (`storeOffAt`) and the cache clock and the manual-ping refusal answer from it, as before #1365. The cold check reads it too: apply asks the host's `Opts.FreePing`, and only when `store.Keeps` is false, so no cold-only cut applies inside the ping's hour at any storage level (#1350). It counts as a carried ping: it can only make a cold verdict warm, inside `EntryLifetime` of the ping. With a real store that field is always 0 and the hook is never asked.
 
+## Identify the client
+
+`agent.Identify(h http.Header) agent.Client` names the client behind a request. It reads the User-Agent and each client's own marks. It does not read the route path: Claude Code, Codex, OpenCode and Pi share routes, and a host can mount routes elsewhere. The path registry stays for an agent that owns a route (Bob's gateway).
+
+- **Fields.** `Label` is the dashboard family. `Name` is the narrow identity that rules key on (`claude`, `bob`, `codex`, `opencode`, `pi`, or empty). `SDK` is the User-Agent family: for Pi it is the provider SDK's token, for the others it equals `Label`. `Entrypoint`, `SessionID`, `AgentID`, `AgentIDHeader`, `ParentID` come from headers.
+- **Nil or empty header.** The result is the generic client: `Label` and `SDK` are "unknown", all else is empty. A host that passes no headers gets today's behavior.
+- **Which field to read.** Take `Label` when the harness matters (the dashboard). The prediction model's agent feature reads `Client.ModelAgent(provider)` (`agent.ModelAgentOf(label, provider)`) on live requests, and `agent.ModelAgentOf` on stored rows, (`proxy/dashcapture.go`, `proxy/predictive.go`, `campaign/replay.go`), so the two values are equal for one request. Never pass the raw User-Agent to the model.
+- **Proxy.** It calls `agent.Identify(r.Header)` once per request (`identify` in `proxy/clientid.go`) and uses the `Client`. It holds no client rules.
+- **Bifrost adapter.** The transport must pass the request headers to `Identify`. A host that cannot pass them gets the generic client.
+- **Cortex.** Call `agent.Identify(pctx.Headers)`. When `Client.SessionID` is empty, use the host's own session id (`pctx.SessionID`) as the gap filler.
+- **Library code** (`thread`, the compaction point, `waitcause`) takes the `Client` as a parameter, not a raw User-Agent.
+
+### Readers of the client label
+
+| Reader | Reads | Why |
+|---|---|---|
+| Dashboard request rows (`Event.Agent`, filters) | `Label` (`pi`) | the user wants the harness |
+| Keep-alive ping rows (`main_run.go`, from `Record.Identity`) | `Label` (`pi`) | a ping row and a request row of one client carry the same label, so the agent filter does not split them. A Pi ping row said the SDK token before. |
+| Trace spans (`proxy/recexport.go`, `internal/record`) | `Label`; no client gives `unknown` | a recorded session names its real client. Every span said `claude-code` before. |
+| Prediction model, live (`LiveFacts.Agent`, `predictiveDecide`) | `Client.ModelAgent(provider)` | the same value training reads (#1349). A raw User-Agent never matched the one-hots. |
+| Prediction model, stored rows (`campaign/replay.go`) | `agent.ModelAgentOf(label, provider)` | a stored Pi row says `pi`; the provider column gives a token back (`openai`, `anthropic`, or the provider string) |
+| Compaction point (`proxy/compactioncfg.go`) | `Name` | Pi and OpenCode have no setting |
+| Entry point on the row | `Entrypoint` | Pi gets `other` |
+| `dash/kvcache.go` (offline rows) | `Label` | the provider is its own column in the same row |
+
+Rule: logic that depends on the provider reads the raw User-Agent, `SDK` or the provider field, never `Label`. One exception: the prediction model reads `Label` through `Client.ModelAgent(provider)`, which adds the provider back for Pi (see the "Prediction model, live" row above). A new reader picks one and adds a row here.
 
 ## Session keying
 

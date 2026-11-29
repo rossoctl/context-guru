@@ -146,21 +146,34 @@ What the library prices:
 - **Head TTL.** The 1h premium and the rescue it earns are on the `headttl` row.
 - **A break nobody owns.** A break that a change left behind when it ended is counted on the
   `ended_change` row. A break the client body has too (a client edit, an expiry) is not counted.
+- **The interaction.** On a rescued request, a ping kept the cache warm and an operation also
+  changed the body. Some tokens the client body would have written cold were read instead. No
+  single operation or ping owns them (accountant design §6.2), so the library reports them apart,
+  as `Result.Interaction`. They are counted on the `interaction` row, inside the baseline delta.
+  The metrics book the same dollars as `llm_savings_interaction_usd_total`. Before, the dashboard
+  left them out, so its saving was lower than the metrics on a rescued request. One difference is
+  older than this row: the metrics also book the re-rate that no component owns in that counter,
+  and the dashboard books it on the `ended_change` row. The totals agree; the two rows do not.
 
 When the library cannot price an event, the event books **no saving**, and the proxy logs one
 `acc_fallback` line with the reason: `no_result`, `ops_dropped`, `observe`, `unpriced`,
-`check_sum`, `check_unique_change`, `check_spans`, `check_other`, `size_unknown`, `implausible_size`,
+`check_sum`, `check_unique_change`, `check_spans`, `check_other`, `implausible_size`,
 `figure_without_row`, `duplicate_name`, `acted_without_figure` or `server_held_history`. A saving nothing
 measured is not shown.
 
+The library's reasons (`check_sum`, `check_unique_change`, `check_spans`, `check_other`, `unpriced`, `implausible_size`) come from
+`accountant.Withhold`, the same rule the metrics push and the `/stats` deferral ledger use (#1465). A `check_sum`
+failure in a section that no operation claims (accountant `Check.Claims` 0) is not one of them: a change that no
+operation reported moved that section, the reported operations are still right, and the request books their
+saving. `ops_dropped`, `observe` and the three row reasons are the host's own gates. The size bound is the library's: it measures the client messages and compares them with the message tokens the operations saved, less the ones they caused. Rows stored before this change can hold `size_unknown`. They stay readable as text.
+
 The same reason is stored in `requests.acc_fallback` for each request that logs the line. A request with no
 accountant record (`no_record`) logs no line and stores no reason: it had nothing to price. A bypassed request
-(`x-context-guru-bypass: true`) logs `size_unknown`, because bypass leaves the request size at 0, but stores no
-reason: the client asked for no context-guru, so its $0 is a measured $0. Overview reads the column:
+(`x-context-guru-bypass: true`) stores no reason: the client asked for no context-guru, so its $0 is a measured $0. Overview reads the column:
 
 - `fallback_requests` is the count, `fallback` the count by reason, and `fallback_cost_usd` their `cost_usd`
   plus `cg_llm_cost_usd`.
-- A fallback request can still book some saving the library did not price: the deferral ledger's net, the
+- A fallback request can still book some saving the library did not price: tool deferral's figure (none today), the
   measured filter credit, and minus its own model calls. `fallback_saved` gives it by part (`compaction_usd`,
   `defer_usd`, `keepalive_usd`, `reorder_usd`, `filter_usd`).
 - The hero and its part cards leave fallback requests out on both sides. Each part is the server's part less
@@ -199,7 +212,8 @@ Limits:
   (`ops_dropped`): the change is in the system section, and the proxy places component changes only on
   `input` items. The tool filter's own edit of `instructions` (a skill taken out of the list) is priced
   on the `toolfilter` row. When the skill list is in a leading `developer` item of `input` instead, that
-  edit has no operation, the sum check fails, and the request books no saving (`check_sum`).
+  edit has no operation, the sum check fails in that section. No operation claims the section, so the failure does not
+  gate (#1465): the request books the saving of its other operations.
 - A request with no history to classify a cache break against gets `penalty_unknown`. This is the
   first request of a thread, and a request after a gap longer than the cache lifetime when the
   provider's lifetime is unknown (no explicit breakpoints). The gross saving is right, and the net
@@ -251,20 +265,40 @@ Limits:
 - A thread that continues another by content (a rewind, a fork) is priced as a first request. The
   proxy passes the parent thread to the library, but the library does not read it, so the new thread
   does not start from a copy of the parent's cache state (accountant design §4.1).
-- Every request is priced at the model's base rates. A model whose provider charges more above a prompt size
-  (LiteLLM's `*_above_100k_tokens` and `*_above_200k_tokens` fields) is under-priced on those requests: its
-  cost and its saving both use the base rate, so their ratio looks right and the dollars are low. Among Claude
-  models, `claude-haiku-5-5` carries a 100k tier (input at 5x) on every listing, and Sonnet 4 and 4.5 carry a
-  200k tier (2x) on their Bedrock, Vertex and Azure listings but not on the Anthropic API ids; Sonnet 5, Opus and
-  Fable carry none. Models of other families carry tiers too.
-  `MODEL_PRICES` sets one flat rate for a model, so it does not fix a tiered price.
+- A request is priced at the rates of its own prompt size. The prompt size is fresh input plus cache
+  reads plus cache writes (output does not count). Some models bill every token at higher rates above a
+  line: OpenAI GPT-5.4 and later (not mini or nano) above 272,000 tokens (2x input, cache read and cache
+  write, 1.5x output), and `claude-haiku-5-5` above 100,000 (5x every rate). The LiteLLM feed's
+  `*_above_<N>k_tokens` fields win over these built-in tiers. `cost_usd`, the keep-alive per-ping dollar
+  limit (`max_usd_per_ping`) and the cache-state and keep-alive figures use the tier of the request they
+  describe. A saving is the bill of the request without context-guru minus the bill of the request as
+  sent, each priced at its own prompt size. The two can sit on different sides of a line, and then the
+  tokens that stay in both requests change rate too. Example, gpt-5.6, line at 272,000: a trim takes
+  290,000 tokens to 250,000. The saving is 290,000 x 2x minus 250,000 x 1x on input, plus the output
+  re-rate (output bills 1.5x above the line, and all output stays). Removed tokens price at the size
+  without context-guru, added tokens at the size with it. The re-rate is split over the components in
+  proportion to each one's net saved tokens (saved minus caused, only where above 0), so the rows add up
+  to the request total. A component that only causes cost (no net saved tokens) gets no share. With no
+  such component the re-rate books to the `ended_change` row, whose name is then approximate: that dollar
+  figure is the re-rate, not a break (it has no tokens). The re-rate is booked in the first-removal column
+  (`saved_first_usd`), also the re-rate of cache-read tokens that stay. So that column can no longer be
+  derived from the token columns. A re-rate can be negative, and a component that has a net saving can
+  then show a saving below 0. A request that crosses no line has no
+  re-rate, and a price with no tiers gives the figures of before.
+  Totals that sum tokens by model, with no request size (for example the per-model tier cost split, the
+  replay figures of legacy rows and the summary and sweep model
+  estimates) still use the base rates. Two figures are not in that list (#1438). The declaration-filter saving prices each row at the size the request would have had without the filter: fresh input, cache reads and cache writes, plus the removed tokens. The carried-declaration cost (`/api/adapt/tools`, the Inventory projections) prices each request at its own prompt size too. For a filter saving it adds the removed tokens, so the items and the total agree. A row stored before `fresh_input` existed has 0 there. Its size is too small, so its tier is never too dear. The savings counters of the metrics module push
+  (`llm_savings_saved_usd_total`, `llm_savings_added_usd_total`) use the same
+  rule as the dashboard: each side is priced at its own prompt size, the tokens that stay are re-rated,
+  and so is the output. Set `flat: true` on a price-file entry to turn the tiers off for it.
+  Other Claude models are flat across their window, so the tiers change nothing for them.
 - The cache lifetime comes from the provider rule the cold gate uses (`apply.CacheLifetime`): an
   exact expiry for Anthropic, a minimum for OpenAI's 30-minute entries. Where it is unknown, the
   library does not credit a keep-alive rescue after a gap past the TTL.
 - The proxy measures the operations against the body it forwards, and starts the request record from
   the body it received. When a repair runs before the pipeline (`repairExpandErrors`,
-  `AnswerStrayCalls`, a forced model), the two differ, the sum check fails (`check_sum`) and the
-  event books no saving. A request with no usage, or a model with no price, books no saving and logs
+  `AnswerStrayCalls`, a forced model), the two differ, and the sum check fails. When an operation claims the changed section
+  the event books no saving (`check_sum`). A section that no operation claims does not gate (#1465). A request with no usage, or a model with no price, books no saving and logs
   `unpriced`.
 - A change the pipeline made that no operation can describe drops every operation of the request
   (`ops_dropped`): a cache anchor written after a count-changing splice, and a splice that moves the
@@ -278,8 +312,8 @@ Limits:
   of 10,000 threads (the oldest go first), the next request of the thread is a first request again.
 - The figures are estimates. The library converts removed bytes to tokens with the request's own
   billed-token ratio. A figure that implies more removed tokens than the request had is rejected
-  (`implausible_size`). The bound counts message tokens, so it leaves out operations on the tool
-  section (removed or rewritten declarations).
+  (`implausible_size`). The library measures the client messages itself. The bound counts message tokens, so it leaves out the tokens of tool
+  declarations (removed or rewritten).
 - The cost and the provider's cache saving are not the library's.
 - Rows stored before the switch (`priced_by` empty) keep their legacy figures. The Components tab,
   the summarize ledger and the replay cap value those rows with the legacy rule at read time, and
@@ -354,8 +388,10 @@ the same number as `rewrite_usd`). Both are left out when the model has no price
 
 `POST /api/me/cache/ping` with `{"session": "<id>", "thread": "<id, optional>"}` is the Ping
 button. It sends **one** keep-alive ping on that thread now, with the same request and the same
-price as a scheduled ping. It answers `200` with `cache_read`, `cache_write`, `ping_usd`,
-`rewrite_usd`, `saved_usd` (the write it avoided minus the ping) and `warm_until_ms`. Other answers:
+price as a scheduled ping. It answers `200` with `cache_read`, `cache_write`, `ping_usd`, `warm_until_ms`
+and `saving: "pending"`: the accountant credits the saving on the thread's next real request, so the
+answer carries no estimate. (Before #1460 it also carried `rewrite_usd` and `saved_usd`, the write it
+avoided minus the ping. A client must read a missing `saved_usd` as "no figure yet".) Other answers:
 `409 cold` (nothing left to keep warm), `409 not held` (keep-alive is off, so the proxy keeps no
 body or key to ping with), `404 unknown session`, and `429 too soon` (one press per thread every
 30 seconds). It reaches only the caller's own sessions. The caller is the same as for
@@ -366,7 +402,8 @@ to a single-tenant proxy.
 while the proxy holds the thread. When it is false, `ping_reason` is one of:
 `not opted in` (no keep-alive for the account and the request did not carry the header),
 `below limits` (keep-alive is on, but the thread is under its minimum prefix or fails its gates),
-`over budget` (one ping would cost more than the per-ping cost ceiling),
+`over budget` (one ping would cost more than the flat per-ping cap the operator set; there is none by default),
+`not worth it` (the planned pings cost at least as much as the one cache miss they protect, #1420),
 `too large` (the body is over the per-body limit, 32 MiB, or 8 MiB for a model with no price), `unsupported` (extended thinking, or a route that cannot be pinged cheaply),
 `done` (the thread's last response ended with a terminal tool such as `StructuredOutput`, so the agent is finished and the proxy sends no pings),
 `unavailable` (the route is failing in a row, or the provider refused this credential),
@@ -384,7 +421,7 @@ the key from the start of the LAST REAL request for at most 300 seconds on a 5-m
 59 minutes on a 1-hour cache (the proxy reads the tier from the traffic), then releases and zeroes them. Only a
 new request starts that time again. A press never does, so pressing
 cannot keep a credential held. The usual limits still apply: 32 MiB per body (8 MiB for an unpriced model), 512 threads, 128 MiB in all, and
-the per-ping cost ceiling. One account may hold at most 16 such threads and 32 MiB, and they are released
+the value rule (a ping must cost less than the miss it protects), plus the operator's own per-ping cap if one is set. One account may hold at most 16 such threads and 32 MiB, and they are released
 before any automatic keep-alive hold, so a client that sends the header cannot starve other accounts. Claude Code sends the
 header when `ANTHROPIC_CUSTOM_HEADERS` in its settings `env` contains `x-context-guru-ping: 1` (one `Name: Value`
 per line when there are several headers). The proxy never forwards it upstream.
@@ -392,10 +429,12 @@ per line when there are several headers). The proxy never forwards it upstream.
 Its row is a keep-alive row with `manual_ping` set. `GET /api/stats` reports these rows as
 `manual_pings` (`count`, `ping_usd`, `saved_usd` net of the pings' cost, and `writes_avoided`: the pings that found the cache warm). They are a savings
 category of their own: they join `total_saved_usd`, and no cache strategy's ledger counts them.
-The figure is an estimate, not a measurement. It is the write the ping avoided. It comes from the cache lifetime and the prefix size. No request read it back. The Overview marks it "estimate". The figure is an upper bound. A press needs the proxy to hold the thread for keep-alive. With automatic pings on, it can overlap the keep-alive credit for the same avoided write. `saved_usd` is
+**Before #1460** (rows written then keep this figure): the figure is an estimate, not a measurement. It is the write the ping avoided. It comes from the cache lifetime and the prefix size. No request read it back. The Overview marks it "estimate". The figure is an upper bound. A press needs the proxy to hold the thread for keep-alive. With automatic pings on, it can overlap the keep-alive credit for the same avoided write. `saved_usd` is
 `avoided - ping` summed over all presses, so a ping that missed shows as a loss; the per-press
-`saved_usd` in the reply is never below 0, so the two need not match. A press is refused with
-`409 over budget` when one ping would cost more than the per-ping ceiling, and `?tenant=` is ignored:
+`saved_usd` in the reply (before #1460) was never below 0, so the two need not match. Since #1460 a new row
+holds no estimate (`manual_saved_usd` is 0), so `saved_usd` here is the pings' cost as a negative number, and it stays so.
+The rescue a ping buys appears in the keep-alive figures, on the thread's next real request. The Ping answer says `saving: "pending"`. A press is refused with
+`409 over budget` when one ping would cost more than the operator's per-ping cap, or more than the miss it protects, and `?tenant=` is ignored:
 it pings only the caller's own account.
 
 Top to bottom, the panel shows:
@@ -483,8 +522,8 @@ equal the full totals.
 - **`tokens.saved`, `tokens.caused`.** The sums over every feature.
 - **`tokens.by_feature`.** One entry per compaction component (by its name, for example `mask`,
   `extract`, `tailbreakpoint`, `toolfilter`), plus `keepalive` (the rescue), `cachesplit`, `ttl`
-  (the 1-hour head's premium and rescue) and `ended_change` (the break a change left when it
-  ended). A feature with no tokens has no entry. `cachesplit` is one entry: the split effect plus
+  (the 1-hour head's premium and rescue), `ended_change` (the break a change left when it
+  ended) and `interaction` (the tokens no operation owns on a rescued request). A feature with no tokens has no entry. `cachesplit` is one entry: the split effect plus
   any tokens of the `cachesplit` component's own operations. Its dollars are `cachesplit_saved_usd`
   plus the `cachesplit` component's `saved_usd`. Full read only.
 - **`keepalive_ping_tokens`, `keepalive_ping_output_tokens`** (beside `tokens`, next to
@@ -541,7 +580,7 @@ open 5-hour window), the Overview shows every saving in tokens. Dollars do not s
   - Tools and skills filter: `toolfilter`. Tool deferral: `tooldefer`. The Tool deferral card says
     "Net of the names list." The dollar card says "Net of the names list and the searches": the
     searches are requests of their own and have no token figure here.
-  - Preset: every other entry (the preset's components and `ended_change`).
+  - Preset: every other entry (the preset's components, `ended_change` and `interaction`).
 - **The estimate.** Below the total, dim: `≈ 3% of the 5-hour limit (estimate at API-price
   weights)`. It needs an open 5-hour window, $0.50 of spend and 2% used in it. It is
   `min(used% × saved_usd / cost_usd, 100 − used%)` for the window: the provider stops a user at

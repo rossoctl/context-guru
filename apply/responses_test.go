@@ -293,42 +293,52 @@ func TestResponsesSummarizeDoesNotClaimToCompactServerHeldHistory(t *testing.T) 
 }
 
 func TestResponsesServerHeldHistoryDoesNotCreateCachedPrefixBoundaries(t *testing.T) {
-	for _, useTracker := range []bool{false, true} {
-		t.Run(strconv.FormatBool(useTracker), func(t *testing.T) {
-			probe := &cachePhaseProbe{}
-			p := components.NewPipeline([]components.Component{probe}, nil)
-			st := store.NewMemory(store.Options{})
-			var tracker *modes.Tracker
-			if useTracker {
-				tracker = modes.NewTracker(0)
-			}
-			beforeResets := modes.CompactionResets()
-			for i, count := range []int{3, 1, 2} {
-				var items []string
-				for j := 0; j < count; j++ {
-					items = append(items, `{"role":"user","content":"visible delta `+strconv.Itoa(j)+`"}`)
+	for _, form := range []string{"previous_response_id", "conversation", "conversation_object", "item_reference"} {
+		for _, useTracker := range []bool{false, true} {
+			t.Run(form+"/"+strconv.FormatBool(useTracker), func(t *testing.T) {
+				probe := &cachePhaseProbe{}
+				p := components.NewPipeline([]components.Component{probe}, nil)
+				st := store.NewMemory(store.Options{})
+				var tracker *modes.Tracker
+				if useTracker {
+					tracker = modes.NewTracker(0)
 				}
-				body := []byte(`{"model":"gpt-5.6","previous_response_id":"resp_` + strconv.Itoa(i) +
-					`","input":[` + strings.Join(items, ",") + `]}`)
-				res := apply.BodyOpts(context.Background(), p, st, apply.Opts{
-					Provider: bschemas.OpenAI, API: "responses", Body: body,
-					Session: "same-session", Tracker: tracker,
-					Now: time.Unix(1_700_000_000+int64(i*60), 0),
-				})
-				if !res.CacheAware || res.MaxCachedIdx != -1 || res.FrozenTokens != 0 ||
-					res.AttemptedTokens <= 0 || probe.seen.IdleMs != -1 ||
-					probe.seen.MaxCachedIdx != -1 || !probe.seen.DisallowCountChange {
-					t.Fatalf("server-held turn %d reported a visible cached prefix: result=%+v ctx=%+v",
-						i, res.Trace, probe.seen)
+				beforeResets := modes.CompactionResets()
+				for i, count := range []int{3, 1, 2} {
+					var items []string
+					for j := 0; j < count; j++ {
+						items = append(items, `{"role":"user","content":"visible delta `+strconv.Itoa(j)+`"}`)
+					}
+					if form == "item_reference" {
+						items = append([]string{`{"type":"item_reference","id":"msg_` + strconv.Itoa(i) + `"}`}, items...)
+					}
+					held := map[string]string{
+						"previous_response_id": `"previous_response_id":"resp_` + strconv.Itoa(i) + `",`,
+						"conversation":         `"conversation":"conv_1",`,
+						"conversation_object":  `"conversation":{"id":"conv_1"},`,
+						"item_reference":       ``,
+					}[form]
+					body := []byte(`{"model":"gpt-5.6",` + held + `"input":[` + strings.Join(items, ",") + `]}`)
+					res := apply.BodyOpts(context.Background(), p, st, apply.Opts{
+						Provider: bschemas.OpenAI, API: "responses", Body: body,
+						Session: "same-session", Tracker: tracker,
+						Now: time.Unix(1_700_000_000+int64(i*60), 0),
+					})
+					if !res.CacheAware || res.MaxCachedIdx != -1 || res.FrozenTokens != 0 ||
+						res.AttemptedTokens <= 0 || probe.seen.IdleMs != -1 ||
+						probe.seen.MaxCachedIdx != -1 || !probe.seen.DisallowCountChange {
+						t.Fatalf("server-held turn %d reported a visible cached prefix: result=%+v ctx=%+v",
+							i, res.Trace, probe.seen)
+					}
 				}
-			}
-			if got := modes.CompactionResets(); got != beforeResets {
-				t.Fatalf("server-held deltas produced %d false compaction resets", got-beforeResets)
-			}
-			if tracker != nil && tracker.Sessions() != 0 {
-				t.Fatal("server-held deltas entered the cumulative-transcript tracker")
-			}
-		})
+				if got := modes.CompactionResets(); got != beforeResets {
+					t.Fatalf("server-held deltas produced %d false compaction resets", got-beforeResets)
+				}
+				if tracker != nil && tracker.Sessions() != 0 {
+					t.Fatal("server-held deltas entered the cumulative-transcript tracker")
+				}
+			})
+		}
 	}
 }
 
@@ -595,5 +605,29 @@ func TestResponsesSummaryCoversTheLastToolExchange(t *testing.T) {
 	}
 	if strings.Contains(string(res.Body), "LASTEXCHANGE") {
 		t.Fatalf("the Responses summary kept the last tool exchange, which no breakpoint can mark")
+	}
+}
+
+// The filter reports the serialized bytes of the declarations it removed, for the accountant's request ratio
+// (#1533): the same removal as the token count, not the body shrink. The toolschema rewrite is not in it.
+func TestFilteredDeclBytesAreTheBytesTheFilterRemoved(t *testing.T) {
+	removed := `{"type":"function","name":"unused","parameters":{"type":"object","title":"keep"}}`
+	body := []byte(`{"model":"gpt-5.6","instructions":"x","input":[{"role":"user","content":"task"}],"tools":[` +
+		`{"type":"function","name":"Keep","parameters":{"type":"object"}},` + removed + `]}`)
+	for _, yaml := range []string{
+		"pipeline: [toolfilter]\ncomponents:\n  toolfilter: {remove: [unused]}\n",
+		"pipeline: [toolschema, toolfilter]\ncomponents:\n  toolfilter: {remove: [unused]}\n",
+	} {
+		p, _ := pipe(t, yaml).Build(nil)
+		res := apply.BodyOpts(context.Background(), p, store.NewMemory(store.Options{}), apply.Opts{
+			Provider: bschemas.OpenAI, API: "responses", Body: body,
+		})
+		if res.FilteredDecls != 1 || res.FilteredDeclBytes == 0 {
+			t.Fatalf("%q: decls=%d bytes=%d, want one declaration and its bytes", yaml, res.FilteredDecls, res.FilteredDeclBytes)
+		}
+		// With toolschema first, the declaration is compacted before the filter removes it: its bytes are those it had then.
+		if want := len(removed); res.FilteredDeclBytes > want || (!strings.Contains(yaml, "toolschema") && res.FilteredDeclBytes != want) {
+			t.Errorf("%q: %d bytes, want the declaration as serialized (%d): another rewrite was counted", yaml, res.FilteredDeclBytes, len(removed))
+		}
 	}
 }

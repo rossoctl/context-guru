@@ -75,11 +75,7 @@ func toolName(wire string, t gjson.Result) (string, bool) {
 	if t.Get("type").String() != "function" {
 		return "", false
 	}
-	if cgschema.IsResponses(wire) {
-		n := t.Get("name").String()
-		return n, n != ""
-	}
-	n := t.Get("function.name").String()
+	n := cgschema.ToolFnNameOn(wire, t)
 	return n, n != ""
 }
 
@@ -338,12 +334,12 @@ func ApplySearch(env Env, wire string, r Req) (o Outcome, loaded []string) {
 		o.Why = "no_tools"
 		return o, nil
 	}
-	// A Responses turn that chains on previous_response_id holds only the new items: the transcript,
+	// A Responses turn with server-held history (schema.ServerHeldHistory: previous_response_id, conversation, item_reference) holds only the new items: the transcript,
 	// the names list included, is stored at the provider. Such a turn never makes a decision. But a
 	// thread our search already rewrote keeps it: its turns must declare the same tools (the search
 	// tool, and the tools added back), or the names list the model reads points at a tool that is
 	// gone. The host holds the response and answers a search in band, as on any other turn.
-	chained := gjson.GetBytes(r.Orig, "previous_response_id").Exists()
+	chained := cgschema.ServerHeldHistory(r.Orig)
 	if !chained && cgschema.IsResponses(wire) && !gjson.GetBytes(r.Orig, "input").IsArray() {
 		o.Why = "input_not_array"
 		return o, nil
@@ -354,7 +350,7 @@ func ApplySearch(env Env, wire string, r Req) (o Outcome, loaded []string) {
 	}
 	rec, ok := LoadSearch(rs, r.Session, r.Thread)
 	if !ok && chained {
-		o.Why = "previous_response_id"
+		o.Why = "server_held_history"
 		return o, nil
 	}
 	if !ok {
@@ -651,46 +647,22 @@ func repairSearchResults(wire string, body []byte, deferred map[string]bool, kno
 		answers[id] = SearchAnswer(ns, deferred)
 		asked = append(asked, ns...)
 	}
+	for _, c := range cgschema.RequestCalls(wire, body) {
+		if c.Name == ClientSearchName {
+			note(c.ID, c.Args())
+		}
+	}
 	out := body
+	key := "content"
 	if cgschema.IsResponses(wire) {
-		items := gjson.GetBytes(body, "input").Array()
-		for _, it := range items {
-			if it.Get("type").String() == "function_call" && it.Get("name").String() == ClientSearchName {
-				note(it.Get("call_id").String(), it.Get("arguments").String())
-			}
-		}
-		for i, it := range items {
-			if it.Get("type").String() != "function_call_output" {
-				continue
-			}
-			a, ok := answers[it.Get("call_id").String()]
-			if !ok || it.Get("output").String() == a {
-				continue
-			}
-			if b, err := sjson.SetBytes(out, "input."+itoa(i)+".output", a); err == nil {
-				out = b
-			}
-		}
-		return out, asked
+		key = "output"
 	}
-	msgs := gjson.GetBytes(body, "messages").Array()
-	for _, m := range msgs {
-		m.Get("tool_calls").ForEach(func(_, tc gjson.Result) bool {
-			if tc.Get("function.name").String() == ClientSearchName {
-				note(tc.Get("id").String(), tc.Get("function.arguments").String())
-			}
-			return true
-		})
-	}
-	for i, m := range msgs {
-		if m.Get("role").String() != "tool" {
+	for _, r := range cgschema.RequestResults(wire, body) {
+		a, ok := answers[r.CallID]
+		if !ok || r.Raw.Get(key).String() == a {
 			continue
 		}
-		a, ok := answers[m.Get("tool_call_id").String()]
-		if !ok || m.Get("content").String() == a {
-			continue
-		}
-		if b, err := sjson.SetBytes(out, "messages."+itoa(i)+".content", a); err == nil {
+		if b, err := sjson.SetBytes(out, r.Path(wire)+"."+key, a); err == nil {
 			out = b
 		}
 	}

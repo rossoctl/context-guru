@@ -135,7 +135,7 @@ func bobUpstreamHandler(t *testing.T, serve http.HandlerFunc) (*httptest.Server,
 	t.Helper()
 	up := httptest.NewServer(serve)
 	t.Cleanup(up.Close)
-	cfg, err := config.LoadBytes([]byte("preset: codesafe\n"))
+	cfg, err := config.LoadBytes([]byte("preset: conservative\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,6 +218,8 @@ func TestBobRouteRowReadsCacheWrites(t *testing.T) {
 			if err := json.NewDecoder(resp.Body).Decode(&cs); err != nil {
 				t.Fatalf("/api/cachestate: status %d: %v", resp.StatusCode, err)
 			}
+			// The cold write is MIXED: 20157 tokens at 1 hour and 158 at 5 minutes. The head lives
+			// 1 hour (keepalive.HeadLifetimeOneHour), and only the tail expires in 5 minutes.
 			if cs["ttl_s"] != float64(3600) || cs["cache_write"] != float64(20315) {
 				t.Fatalf("/api/cachestate ttl_s = %v cache_write = %v, want 3600 and 20315 (body %v)",
 					cs["ttl_s"], cs["cache_write"], cs)

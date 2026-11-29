@@ -510,10 +510,10 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 	// paths into this transformed body. Both transforms are deterministic and
 	// preserve the original body on a parse or safety-check failure.
 	var toolSchema bool
-	var filteredTokens, filteredDecls int
-	o.Body, toolSchema, filteredTokens, filteredDecls = transformEnvelope(o.Body, pipe, o.Bypass, responsesEnvelopeAdapter{})
+	var filteredTokens, filteredDecls, filteredBytes int
+	o.Body, toolSchema, filteredTokens, filteredDecls, filteredBytes = transformEnvelope(o.Body, pipe, o.Bypass, responsesEnvelopeAdapter{})
 	res.Body, res.Changed = o.Body, toolSchema || filteredDecls > 0
-	res.FilteredDeclTokens, res.FilteredDecls = filteredTokens, filteredDecls
+	res.FilteredDeclTokens, res.FilteredDecls, res.FilteredDeclBytes = filteredTokens, filteredDecls, filteredBytes
 	norm, slots := normalizeResponses(o.Body)
 	res.Messages = len(norm)
 	if len(norm) == 0 {
@@ -530,12 +530,12 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 	o.resolveThread(&res.Trace, res.Session)
 	threadParent, threadInherits := res.Thread.InheritsFrom()
 	cacheAware := resolveCacheAware(o.CacheMode, bschemas.OpenAI, o.Body)
-	// A previous_response_id request contains only this turn's delta, not a
+	// A server-held-history request (schema.ServerHeldHistory) contains only this turn's delta, not a
 	// cumulatively growing transcript. Boundary/TurnAt would interpret a smaller
 	// delta as agent compaction and report a cached prefix we cannot see. Keep
 	// cache awareness for provider pricing/lifetime, but leave the visible input
 	// entirely eligible and its idle phase unknown.
-	serverHeldHistory := schema.ServerHeldHistory(o.Body, false)
+	serverHeldHistory := schema.ServerHeldHistory(o.Body)
 	// Read ONCE, used twice: the restart grace the boundary consults and the Ctx's cache
 	// lifetime below are one fact — this request's cache lifetime.
 	ttl, ttlKind := CacheLifetime(bschemas.OpenAI, gjson.GetBytes(o.Body, "model").String(), o.Body)
@@ -551,9 +551,9 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 			// because a refresh under either one kept the provider's single entry warm (#766).
 			// graceAlias is the ONE rule the record side also derives (graceAliasID): the
 			// metadata id when the body carries one, else the content hash. alias below stays
-			// the bare content hash for the cold decision's own clock (aliasSeen).
+			// the bare content hash for the cold decision's own clock (aliasSeenState).
 			// #770: the alias session's own clocks (cg:seen:, cg:ttl:) may be on disk only,
-			// so load them before aliasSeen reads. Kept on the bare-hash alias, as #770
+			// so load them before aliasSeenState reads. Kept on the bare-hash alias, as #770
 			// wrote it — the store's alias keys use that id.
 			if alias != res.Session {
 				loadSessionState(st, alias)
@@ -603,7 +603,7 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 		NoCacheBreakpoint: !explicitBreakpointProvider(bschemas.OpenAI),
 		// OpenAI's 30m is a minimum, never proof of expiry. ColdCache stays
 		// false even after a long idle gap, matching the Chat Completions path.
-		// A previous_response_id points to upstream-held history that this
+		// Server-held history (schema.ServerHeldHistory) is upstream-held history that this
 		// request cannot inspect or replace. Summarizing only the visible tail
 		// would claim to compact a history that remains in the provider's state.
 		DisallowCountChange: !gjson.GetBytes(o.Body, "input").IsArray() || serverHeldHistory,
@@ -617,11 +617,13 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 		CtxWindow: o.Window, CtxWindowExact: o.WindowExact, CompactionPoint: o.CompactionPoint,
 		CompactionPointSource: o.CompactionPointSource, ModelName: gjson.GetBytes(o.Body, "model").String(),
 		Mode: mode, CacheAware: cacheAware, MaxCachedIdx: maxCachedIdx, IdleMs: idleMs,
-		PrefixAsk:    o.PrefixAsk,
-		CanKeepAlive: canKeepAliveFor(o.CanKeepAlive, res.Session, res.Thread.ID),
-		CacheTTLMs:   ttl.Milliseconds(), CacheTTLMinimum: ttlKind == CacheLifetimeMinimum,
+		PrefixAsk:      o.PrefixAsk,
+		CanSweepAtPing: canSweepAtPingFor(sweepAtPingOf(o), res.Session, res.Thread.ID),
+		CacheTTLMs:     ttl.Milliseconds(), CacheTTLMinimum: ttlKind == CacheLifetimeMinimum,
 		PrevBilledInput: prevBilledInput(st, res.Session), PrevBilledInputThread: prevBilledInputThread(st, res.Session, res.Thread.ID), SelfRates: o.SelfRates, RatesFor: o.RatesFor,
 		Restored: restore.restored()}
+	c.CanKeepAlive = c.CanSweepAtPing // the deprecated field, for a component that still reads it
+	c.PrevRatioTokens, c.PrevRatioBytes = prevRatioThread(st, res.Session, res.Thread.ID)
 	res.Run = pipe.Run(chat, c)
 	start := 0
 	if cacheAware && maxCachedIdx >= 0 {

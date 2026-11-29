@@ -16,6 +16,13 @@ import (
 // Name is the client name on the dashboard.
 const Name = "codex"
 
+// The request headers Codex names its ids with.
+const (
+	SessionHeader      = "session-id"
+	ThreadHeader       = "thread-id"
+	ParentThreadHeader = "x-codex-parent-thread-id"
+)
+
 // Fields are the ids one Codex request carries. Each is "" when the header is absent.
 type Fields struct {
 	// SessionID is the `session-id` header. Codex sets it on every model request
@@ -45,9 +52,9 @@ func Identify(h http.Header) (Fields, bool) {
 		return Fields{}, false
 	}
 	return Fields{
-		SessionID: strings.TrimSpace(h.Get("session-id")),
-		AgentID:   strings.TrimSpace(h.Get("thread-id")),
-		ParentID:  strings.TrimSpace(h.Get("x-codex-parent-thread-id")),
+		SessionID: strings.TrimSpace(h.Get(SessionHeader)),
+		AgentID:   strings.TrimSpace(h.Get(ThreadHeader)),
+		ParentID:  strings.TrimSpace(h.Get(ParentThreadHeader)),
 	}, true
 }
 
@@ -78,9 +85,24 @@ func IsCompaction(h http.Header, body []byte) bool {
 	if marksCompaction(h.Get(turnMetadata)) {
 		return true
 	}
+	return BodyMarksCompaction(body)
+}
+
+// BodyMarksCompaction reports whether the body's `client_metadata` holds the compaction turn metadata
+// (the form a WebSocket request carries). It does not check that the caller is Codex: agent.Identify
+// has done that. Metadata only, no request text.
+func BodyMarksCompaction(body []byte) bool {
 	return marksCompaction(gjson.GetBytes(body, "client_metadata").Get(turnMetadata).String())
 }
 
 func marksCompaction(meta string) bool {
 	return meta != "" && gjson.Get(meta, "request_kind").String() == "compaction"
 }
+
+// AskHumanTools are the tools whose call waits on a person, not on the tool itself.
+// "request_user_input" is Codex's question tool (openai/codex f64f003,
+// codex-rs/core/src/tools/handlers/request_user_input_spec.rs, REQUEST_USER_INPUT_TOOL_NAME).
+var AskHumanTools = []string{"request_user_input"}
+
+// QuestionTools are the AskHumanTools that ask a question. Codex has no other kind.
+var QuestionTools = []string{"request_user_input"}

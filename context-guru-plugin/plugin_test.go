@@ -10,6 +10,7 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -94,7 +95,8 @@ func settingsInDir(t *testing.T, state, home, dir string, args ...string) (map[s
 	py := requireTool(t, "python3")
 	cmd := exec.Command(py, append([]string{filepath.Join(scriptsDir(t), "settings.py")}, args...)...)
 	cmd.Env = append(sandboxEnv(t), "CONTEXT_GURU_STATE="+state, "HOME="+home,
-		"CONTEXT_GURU_BIN="+fakeStrategiesBin(t)) // the strategy table comes from the proxy binary
+		"CONTEXT_GURU_BIN="+fakeStrategiesBin(t), // the strategy table comes from the proxy binary
+		strategiesLoadedLimit)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	code := 0
@@ -2577,9 +2579,13 @@ func TestStatuslineCacheCountdownMath(t *testing.T) {
 		{"clock skew: far in the past", -100000, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			expiresAt := time.Now().Add(time.Duration(c.remainingSec * float64(time.Second))).Unix()
+			// The script's clock is pinned to now, so the render is exact however long python takes to start.
+			now := time.Now().Unix()
+			expiresAt := now + int64(c.remainingSec)
 			stdin := fmt.Sprintf(`{"prompt_cache": {"warm": true, "expires_at": %d}}`, expiresAt)
-			out, code, _ := runStatusline(t, routedEnv(port), stdin, "--cache")
+			env := routedEnv(port)
+			env["CG_TEST_NOW"] = fmt.Sprint(now)
+			out, code, _ := runStatusline(t, env, stdin, "--cache")
 			if code != 0 {
 				t.Fatalf("exit %d", code)
 			}
@@ -2594,17 +2600,15 @@ func TestStatuslineCacheCountdownMath(t *testing.T) {
 				t.Fatalf("remaining=%.0fs: reported cold while still positive", c.remainingSec)
 			}
 			gotSec := parseCacheSeconds(t, got)
-			// Truncation only ever rounds DOWN (never up, never negative here), so the tolerance
-			// is asymmetric: at most the subprocess's own wall-clock overhead behind the expected
-			// value, never ahead of it.
-			// Minutes are shown whole above EXPIRING_SECONDS (a calm, non-ticking figure), so the
-			// tolerance there is a whole minute, rounded down.
-			tol := 2
+			// The clock is pinned, so the figure is exact. Minutes are shown whole above
+			// EXPIRING_SECONDS (a calm, non-ticking figure), so the tolerance there is a whole
+			// minute, rounded down.
+			tol := 0
 			if c.remainingSec > 60 {
 				tol = 60
 			}
 			if gotSec > int(c.remainingSec) || gotSec < int(c.remainingSec)-tol {
-				t.Errorf("remaining=%.0fs: got %q (%ds), want within 2s below that", c.remainingSec, got, gotSec)
+				t.Errorf("remaining=%.0fs: got %q (%ds), want within %ds below that", c.remainingSec, got, gotSec, tol)
 			}
 		})
 	}
@@ -2957,11 +2961,13 @@ func TestStatuslineCachesStatsAcrossQuickRenders(t *testing.T) {
 	// isolation between different tests), so this test drives the script directly instead.
 	py := requireTool(t, "python3")
 	tmp := t.TempDir()
+	pinned := fmt.Sprint(time.Now().Unix())
 	run := func() string {
 		cmd := exec.Command(py, filepath.Join(scriptsDir(t), "statusline.py"))
+		// The script's clock is pinned, so no render can outlive the 30 s TTL however slow python starts.
 		cmd.Env = append(sandboxEnv(t), "TMPDIR="+tmp, "XDG_CACHE_HOME="+tmp,
 			"ANTHROPIC_BASE_URL=http://127.0.0.1:"+port+"/anthropic",
-			"CLAUDE_PLUGIN_OPTION_PORT="+port)
+			"CLAUDE_PLUGIN_OPTION_PORT="+port, "CG_TEST_NOW="+pinned)
 		cmd.Stdin = strings.NewReader(`{"session_id":"sess-cache"}`)
 		b, err := cmd.CombinedOutput()
 		if err != nil {
@@ -3275,7 +3281,7 @@ func TestAnOldProxyThatRejectsTheOneHourKeysStillStarts(t *testing.T) {
 func TestStrategySetWritesTheStatedPresetAndRecordsTheName(t *testing.T) {
 	state, home := t.TempDir(), t.TempDir()
 	facts, code := settingsIn(t, state, home, "strategy", "set",
-		"--name", "auto", "--port", keepalivePort, "--preset", "codesmart")
+		"--name", "auto", "--port", keepalivePort, "--preset", "medium")
 	if code != 0 {
 		t.Fatalf("exit %d: %v", code, facts)
 	}
@@ -3288,7 +3294,7 @@ func TestStrategySetWritesTheStatedPresetAndRecordsTheName(t *testing.T) {
 		t.Fatalf("no config written at %s: %v", strategyCfg(state), err)
 	}
 	body := string(b)
-	if !strings.Contains(body, "preset: codesmart") {
+	if !strings.Contains(body, "preset: medium") {
 		t.Errorf("the CONFIGURED preset did not survive into the file, which silently drops "+
 			"compaction the moment --config is passed:\n%s", body)
 	}
@@ -4051,7 +4057,7 @@ func TestStartProxyTakesPresetAndIdleExitAsArguments(t *testing.T) {
 		"--unrouted", "--bin", fake, "--port", port, "--preset", "house", "--idle-exit", "90m")
 	// The options say something DIFFERENT, so a passing test cannot be reading them instead.
 	cmd.Env = append(sandboxEnv(t),
-		"CLAUDE_PLUGIN_OPTION_PRESET=codesmart",
+		"CLAUDE_PLUGIN_OPTION_PRESET=medium",
 		"CLAUDE_PLUGIN_OPTION_IDLE_EXIT=24h",
 		"ANTHROPIC_BASE_URL=",
 		"CONTEXT_GURU_BIN=",
@@ -4088,7 +4094,7 @@ func TestStartProxyTakesPresetAndIdleExitAsArguments(t *testing.T) {
 	if !strings.Contains(launched, "house") {
 		t.Errorf("--preset was not honoured as an argument: %s", launched)
 	}
-	if strings.Contains(launched, "codesmart") {
+	if strings.Contains(launched, "medium") {
 		t.Errorf("the option beat the argument for preset: %s", launched)
 	}
 }
@@ -4104,7 +4110,7 @@ func TestStartProxyTakesPresetAndIdleExitAsArguments(t *testing.T) {
 // "reported wrong", and neither beats "did not start" — hence the exit-0 and launched checks on every
 // row, not just the happy one.
 func TestStartProxyReportsThePresetActuallyInEffect(t *testing.T) {
-	const optionPreset = "codesmart" // what the PLUGIN OPTION says, and what the note must not parrot
+	const optionPreset = "medium" // what the PLUGIN OPTION says, and what the note must not parrot
 	for _, c := range []struct {
 		name       string
 		writeCfg   bool
@@ -6403,7 +6409,7 @@ func TestPresetUltrahighAsksForAProbe(t *testing.T) {
 	run := func(name string) string {
 		cmd := exec.Command(py, filepath.Join(scriptsDir(t), "settings.py"), "preset", "set", "--name", name)
 		cmd.Env = append(sandboxEnv(t), "CONTEXT_GURU_STATE="+state, "HOME="+home, "ANTHROPIC_BASE_URL="+url,
-			"CONTEXT_GURU_BIN="+fakeStrategiesBin(t))
+			"CONTEXT_GURU_BIN="+fakeStrategiesBin(t), strategiesLoadedLimit)
 		cmd.Dir = proj
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -6447,7 +6453,8 @@ func TestPresetFallbackInheritsRoutingScope(t *testing.T) {
 
 		py := requireTool(t, "python3")
 		cmd := exec.Command(py, filepath.Join(scriptsDir(t), "settings.py"), "preset", "set", "--name", "conservative")
-		cmd.Env = append(sandboxEnv(t), "CONTEXT_GURU_STATE="+state, "HOME="+home, "CONTEXT_GURU_BIN="+fakeStrategiesBin(t))
+		cmd.Env = append(sandboxEnv(t), "CONTEXT_GURU_STATE="+state, "HOME="+home, "CONTEXT_GURU_BIN="+fakeStrategiesBin(t),
+			strategiesLoadedLimit)
 		cmd.Dir = proj
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -6479,7 +6486,8 @@ func TestPresetFallbackInheritsRoutingScope(t *testing.T) {
 
 		py := requireTool(t, "python3")
 		cmd := exec.Command(py, filepath.Join(scriptsDir(t), "settings.py"), "preset", "set", "--name", "conservative")
-		cmd.Env = append(sandboxEnv(t), "CONTEXT_GURU_STATE="+state, "HOME="+home, "CONTEXT_GURU_BIN="+fakeStrategiesBin(t))
+		cmd.Env = append(sandboxEnv(t), "CONTEXT_GURU_STATE="+state, "HOME="+home, "CONTEXT_GURU_BIN="+fakeStrategiesBin(t),
+			strategiesLoadedLimit)
 		cmd.Dir = proj
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -7285,6 +7293,8 @@ func routeEnv(t *testing.T, home, state, extraPath string) []string {
 		}
 		env = append(env, kv)
 	}
+	// install.sh reads the strategy list with a 5 s limit; see strategiesLoadedLimit.
+	env = append(env, strategiesLoadedLimit)
 	path := os.Getenv("PATH")
 	if extraPath == "" {
 		// The plugin asks the proxy binary for its strategies. Without a stub first on PATH, a test
@@ -10673,19 +10683,18 @@ func projectPortOption(t *testing.T, file string) string {
 	return fmt.Sprint(opts["port"])
 }
 
-// waitPortClosed is the negative of waitForHealthz: nothing accepts a connection there any more.
+// waitPortClosed is the negative of waitForHealthz: the port refuses connections. Only a refused
+// connection counts: a dial that timed out under load says nothing about the listener.
 func waitPortClosed(t *testing.T, port string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 200*time.Millisecond)
-		if err != nil {
-			return
+	testutil.WaitFor(t, "port "+port+" to refuse connections", func() bool {
+		c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second)
+		if err == nil {
+			_ = c.Close()
+			return false
 		}
-		_ = c.Close()
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Errorf("something is still listening on port %s", port)
+		return errors.Is(err, syscall.ECONNREFUSED)
+	})
 }
 
 // TestUserScopeAdoptFoldsInTheProjectItIsRunFromToo.
@@ -11310,13 +11319,7 @@ func TestResettingAProjectFallsBackToTheMachineWideInstall(t *testing.T) {
 	// "declined silently" and "already healthy, nothing to do" are the same observation, and the
 	// first version of this test could not tell them apart.
 	stopFakeProxy(t, state, port2)
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := net.DialTimeout("tcp", "127.0.0.1:"+port2, 200*time.Millisecond); err != nil {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	waitPortClosed(t, port2)
 	logs := t.TempDir()
 	cmd := exec.Command("bash", filepath.Join(scriptsDir(t), "start-proxy.sh"))
 	cmd.Dir = proj

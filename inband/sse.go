@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rossoctl/context-guru/schema"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -139,7 +140,7 @@ type SSESplicer struct {
 	// OpenAI Responses (#884). A call's name arrives on response.output_item.added, blocks counts
 	// the output items the client holds, and the stream ends with ONE response.completed that
 	// lists every item the client saw. The splice is only used for a stateless request
-	// (store:false, no previous_response_id), so the client never chains on an id: it gets
+	// (store:false, no server-held history: schema.ServerHeldHistory), so the client never chains on an id: it gets
 	// round 1's id on the whole stream.
 	resp      bool
 	respID    string           // the response id the client sees (round 1's)
@@ -451,21 +452,11 @@ func readSSEEvent(br *bufio.Reader, ev *bytes.Buffer) ([]byte, error) {
 	}
 }
 
-// sseEventPayload returns the JSON carried by an event's data: line, or "" if it has none.
-func sseEventPayload(ev []byte) string {
-	for _, line := range bytes.Split(ev, []byte("\n")) {
-		i := bytes.IndexByte(line, ':')
-		if i < 0 || !bytes.Equal(bytes.TrimSpace(line[:i]), []byte("data")) {
-			continue
-		}
-		p := string(bytes.TrimSpace(line[i+1:]))
-		if p == "[DONE]" {
-			return ""
-		}
-		return p
-	}
-	return ""
-}
+// sseEventPayload returns the JSON carried by an event's data: lines, or "" if it has none. The
+// framing rules are schema.SSEEventData's. This file keeps its own event reader (readSSEEvent)
+// because it forwards each event byte for byte, framing included, and reads the payload only to
+// decide whether to cut the stream there.
+func sseEventPayload(ev []byte) string { return string(schema.SSEEventData(ev)) }
 
 // startsProxyToolCall reports whether this event OPENS a tool_use block for ANY tool the proxy
 // injected — the one class of block a client must never receive, because only this proxy implements
@@ -845,11 +836,11 @@ func (sp *SSESplicer) terminateResponses() {
 }
 
 // StatelessResponses reports whether a Responses request never relies on the server keeping
-// the response: store is false and there is no previous_response_id. Codex over HTTP sends
+// the response: store is false and the body holds no server-held history (schema.ServerHeldHistory: previous_response_id, conversation, item_reference). Codex over HTTP sends
 // exactly this. A missing store field means the API default, which is true.
 func StatelessResponses(body []byte) bool {
 	st := gjson.GetBytes(body, "store")
-	return st.Exists() && st.Type == gjson.False && !gjson.GetBytes(body, "previous_response_id").Exists()
+	return st.Exists() && st.Type == gjson.False && !schema.ServerHeldHistory(body)
 }
 
 // FirstByte is when the client got its first byte (zero before any).

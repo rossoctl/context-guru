@@ -286,8 +286,8 @@ Labels in this section:
 | `cause` | `model_changed`, `ended_change`, `none` | Why the effect happened. `model_changed`: the model changed. `ended_change`: a change that was active before stopped. `none`: no single cause. |
 | `direction` | `saved`, `added` | Whether the cache effect lowered or raised the bill. |
 | `model` | As in 5.1 | The model of the baseline cost. |
-| `result` | `priced`, `unpriced`, `skipped` | What the `accountant` did with the request. |
-| `reason` | For `unpriced`: `penalty_unknown`, `unknown_kind`, `operator_not_allowed` and others from the library. For `fallback`: the gate that declined. | Why the request was not priced, or why no saving was booked. |
+| `result` | `priced`, `unpriced`, `withheld`, `skipped` | What the `accountant` did with the request. |
+| `reason` | For `unpriced`: `penalty_unknown`, `unknown_kind`, `operator_not_allowed` and others from the library. For `fallback`: the gate that declined. For `withheld`: the library gate that failed (`check_sum`, `check_unique_change`, `check_spans`, `check_other`, `unpriced`, `implausible_size`). A `check_sum` failure in a section that no operation claims (`Check.Claims` 0) is not counted under `check_sum`: the request is priced. | Why the request was not priced, or why no saving was booked. |
 | `check` | `sum`, `order`, `unique_change`, `spans`, `attribution`, `conservation`, `shared_warm` | The library check that failed. |
 
 
@@ -295,15 +295,17 @@ Labels in this section:
 |---|---|---|---|---|
 | `llm_savings_saved_tokens_total` | counter | 1 | `kind`, `tier`, `component` | Tokens the provider did not bill, by tier. |
 | `llm_savings_added_tokens_total` | counter | 1 | `kind`, `tier`, `component` | Tokens the provider billed because of a change. |
-| `llm_savings_saved_usd_total` | counter | none | `kind`, `tier`, `component` | `tokens_saved` priced at the tier rate at request time. |
+| `llm_savings_saved_usd_total` | counter | none | `kind`, `tier`, `component` | `tokens_saved` priced at the tier rate at request time. When the host's `Pricer` also has `PriceAt`, each side is priced at its own prompt size: the full bill difference, with the tokens that stay and the output re-rated. Context-guru has `PriceAt`. It uses the same tier rule as the dashboard (`Price.At`). |
 | `llm_savings_added_usd_total` | counter | none | `kind`, `tier`, `component` | `tokens_added` priced the same way. |
 | `llm_savings_cache_effect_usd_total` | counter | none | `effect`, `cause`, `direction` | Cache effects: `effect` is `break`, `rescue`, `split`, `ttl_premium`, `ttl_rescue`. `direction` is `saved` or `added`. `cause` is `model_changed`, `ended_change` or `none`. |
+| `llm_savings_interaction_usd_total` | counter | none | `direction` | The tokens no operation owns on a rescued request (`Result.Interaction` minus `InteractionCaused`), and the re-rate no operation owns. `direction` is `saved` or `added`. **Not** in `saved` or `added`: add it to them for the net saving. The dashboard books the interaction on its `interaction` row. |
 | `llm_savings_baseline_usd_total` | counter | none | `model` | What the traffic would have cost with no change. |
-| `llm_savings_requests_total` | counter | 1 | `result` | `result` is `priced`, `unpriced`, `skipped`. |
+| `llm_savings_requests_total` | counter | 1 | `result` | `result` is `priced`, `unpriced`, `withheld`, `skipped`. |
 | `llm_savings_unpriced_total` | counter | 1 | `reason` | Why a request was not priced. Values come from the library: `penalty_unknown`, `unknown_kind`, `operator_not_allowed` and others. |
 | `llm_savings_estimated_total` | counter | 1 | none | Requests whose figure is marked estimated. |
 | `llm_savings_check_failures_total` | counter | 1 | `check` | Failed library checks: `sum`, `order`, `unique_change`, `spans`, `attribution`, `conservation`, `shared_warm`. |
 | `llm_savings_fallback_total` | counter | 1 | `reason` | Requests that booked no saving because the dashboard gate declined. |
+| `llm_savings_withheld_total` | counter | 1 | `reason` | Requests whose figure failed a gate of the library (`accountant.Withhold`, accountant v0.11.0). The push books only the cost of their spends. `reason` is one of `check_sum`, `check_unique_change`, `check_spans`, `check_other`, `unpriced`, `implausible_size`. A `check_sum` failure in a section that no operation claims (`Check.Claims` 0) does not withhold (#1465); the dashboard row and `/stats` follow the same rule. Context-guru gives the library no size. The library measures the client messages itself and compares them with the message tokens the operations saved, so `implausible_size` can occur. Tool declarations are not in that bound (#907). |
 
 **Saved tokens and added tokens.** Both counters compare the request as it was sent with the request as the client wrote it. They are two sides of one change, and neither one is net.
 - `llm_savings_saved_tokens_total`: tokens the provider billed less, because of a change. Example: `dedup` removes 10,000 tokens from the prompt. Saved: 10,000 at tier `input`, or at tier `cache_read` if those tokens would have been read from the cache.
@@ -313,7 +315,7 @@ Labels in this section:
 - Tokens at different tiers have different prices, so `saved_tokens - added_tokens` is not a money figure. Use the `usd` counters for money. Each `usd` counter is its tokens priced at the tier rate at request time (R33).
 - The tokens counters answer "how much did the traffic shrink or grow?". The `usd` counters answer "did it pay?".
 
-**No double counting (5).** `llm_savings_saved_usd_total` and `llm_savings_added_usd_total` are the only counters that add up to the saving. They already include the cache effects. `llm_savings_cache_effect_usd_total` is a breakdown of the same money by effect. A query must never add it to `saved` or `added`. A test checks that, for each priced request, the sum of the cache effects is not larger than `saved + added`. **Open:** confirm with the `accountant` that cache effects are part of the component figures. If they are not, give them `kind="cache"` and drop the separate counter.
+**No double counting (5).** `llm_savings_saved_usd_total` and `llm_savings_added_usd_total` add up to the saving, with `llm_savings_interaction_usd_total`, which is in neither of them. They already include the cache effects. `llm_savings_cache_effect_usd_total` is a breakdown of the same money by effect. A query must never add it to `saved` or `added`. A test checks that, for each priced request, the sum of the cache effects is not larger than `saved + added`. **Open:** confirm with the `accountant` that cache effects are part of the component figures. If they are not, give them `kind="cache"` and drop the separate counter.
 
 The `component` count is bounded by the shipped list. **Open:** confirm the count is small enough to keep as a label.
 
@@ -344,7 +346,7 @@ Net keep-alive value is `rescue_usd - cost_usd`.
 
 | Metric | Type | Unit | Labels | Meaning |
 |---|---|---|---|---|
-| `llm_cache_misses_total` | counter | 1 | `model`, `cause` | Misses by cause from `cache_miss_cause`: `ttl_expiry`, `prefix_change`, `model_changed`, `compaction_after_rewrite`, `bypass_flip`, `cold_start`, `other`. |
+| `llm_cache_misses_total` | counter | 1 | `model`, `cause` | Misses by cause from `cache_miss_cause`: `ttl_expiry`, `prefix_change`, `model_changed`, `compaction_after_rewrite`, `bypass_flip`, `concurrent`, `unexplained`, `cold_start`, `other`. |
 | `llm_cache_miss_cost_usd_total` | counter | none | `model`, `cause` | Extra cost of those misses: the write premium (see below). Not the price of the request. |
 
 **What counts as a miss.** A request is a miss when the proxy's cache verdict for it is not a hit. Keep-alive pings are never misses. Each proxy uses its own verdict. context-guru uses `cache_miss_reason`, so a partial read that re-wrote most of the prompt is a miss (#496). A proxy that has no such verdict counts a request with no cache-read tokens.
@@ -357,9 +359,11 @@ Net keep-alive value is `rescue_usd - cost_usd`.
 4. `compaction_after_rewrite`: a bypass request after the proxy rewrote earlier turns.
 5. `bypass_flip`: bypass turned on or off with no earlier rewrite.
 6. `prefix_change`: the tools, the system prompt, or the effort or thinking settings changed.
-7. `other`: anything else, for example parallel requests (`concurrent`) or a miss with no measured difference.
+7. `concurrent`: nothing measured changed, and the previous request of the thread started less than a short gap ago. The provider can read a cache entry only after the first response starts, so parallel requests (for example, sub-agents) miss.
+8. `unexplained`: the proxy compared the request with the previous one and found no difference, but the request missed and wrote cache tokens. A partial read that re-wrote most of the prompt with no measured change is here too.
+9. `other`: anything else. For example, a miss that wrote nothing, a miss with no earlier request to compare with (the first request of a live thread after a proxy restart), or a cause value that this list does not name.
 
-Rules 3 to 6 apply only when the request wrote cache tokens. A changed prefix that wrote nothing re-created no prefix, so it is `other`. A proxy that cannot see a cause (for example, it does not compare request bodies) uses `other` for it. It does not guess.
+Rules 3 to 6 and 8 apply only when the request wrote cache tokens. Rule 7 applies with or without a write; with no write, its miss cost is zero. A miss that wrote nothing re-created no prefix, so it is `other`, and its miss cost is zero. A proxy that cannot see a cause (for example, it does not compare request bodies) uses `other` for it, not `unexplained`. It does not guess. Data written before `concurrent` and `unexplained` existed stays `other`.
 
 **The miss cost is the write premium.** It is what the written prefix cost above a read of the same tokens, which is what a hit would have charged:
 
@@ -409,7 +413,7 @@ Estimate series per machine. A histogram has 12 buckets, plus a sum and a count:
 | `ttfb_seconds` | 10 x 14 | 140 |
 | `added_seconds` | 10 x 14 | 140 |
 | `component_duration_seconds` | 30 x 14 | 420 |
-| Keep-alive and cache health | about 10 models x 4 outcomes + 7 causes x 2 | about 150 |
+| Keep-alive and cache health | about 10 models x 4 outcomes + 9 causes x 2 | about 150 |
 | Proxy health and failures | about 100 | about 100 |
 | **Total** | | **about 1,700** (the 40 for bytes is inside the rounding) |
 
@@ -481,18 +485,15 @@ The left column ranks components. The table at the bottom right is the one to re
 
 Question: does the cache pay, and do pings pay?
 
-The **Shared-warm tokens** panel stays empty until #853 is built (rule 8).
-
 | Panel | Type | Query idea |
 |---|---|---|
 | Cache read ratio | time series | by `model` |
 | Misses by cause | stacked bars | `llm_cache_misses_total` by `cause` |
 | Miss cost by cause | bar | `llm_cache_miss_cost_usd_total` |
-| Ping outcomes | stacked bars | by `outcome` |
+| Ping failure ratio | stat | `failed` and `timeout` over `ok`, `failed` and `timeout` pings. A `skipped` ping is not sent, so it is in neither. 0 % with no failure, no data with no ping |
 | Ping cost vs rescue | time series | cost, rescue and net |
 | Estimated ping cost | stat | `llm_keepalive_estimated_cost_usd_total / llm_keepalive_cost_usd_total` (rule 6) |
 | Pings that paid | stat | `rescue_usd / cost_usd` |
-| Shared-warm tokens | time series | credit not given (#853) |
 
 ### 6.4 Inference
 

@@ -2,9 +2,10 @@ package proxy
 
 import (
 	"context"
+	"github.com/rossoctl/context-guru/agent"
 	"maps"
 	"net/http"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +27,6 @@ import (
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/tooldefer"
 	"github.com/rossoctl/context-guru/waitcause"
-	"github.com/tidwall/gjson"
 )
 
 // The dashboard's capture point. It is a plain struct built from values the
@@ -73,7 +73,7 @@ type capture struct {
 	route     string
 	provider  string
 	model     string
-	agent     string
+	agent     agent.Client
 	project   string
 	start     time.Time
 	cgMs      float64
@@ -82,8 +82,9 @@ type capture struct {
 	expands   int
 	expandTok int
 	// The expands that restored a sweep marker, and what they returned. A subset of the two above.
-	sweepExpands   int
-	sweepExpandTok int
+	sweepExpands     int
+	sweepExpandTok   int
+	sweepExpandBytes int // the bytes of the restored text: the accountant's request ratio converts them (#1533)
 	// sweepFalseExp counts first expands of a sweep drop that no earlier signal had already counted.
 	sweepFalseExp int
 	// sweepExpandRules counts first expands of a sweep v3 drop by what chose it: a rule name, or "judge"
@@ -92,6 +93,10 @@ type capture struct {
 	// deferFacts is tool deferral's ledger entry for this request (noteDefer), nil when deferral
 	// did not change it.
 	deferFacts *deferFacts
+	// deferBook books the request's dollars in the /stats ledger from the accountant's figure (deferLedger sets it).
+	// It joins the accountant job, so it runs off the handler path: finishAccountant runs it after the join (no
+	// dashboard), finish runs it once the result is in (dashboard). Nil when deferral did not change the request.
+	deferBook func()
 	// sweepFalseExpWarm is the part of sweepFalseExp whose drop was applied on a warm request.
 	sweepFalseExpWarm int
 	// The response-side streaming facts, set by observeSSE from proxy.go's terminal defer.
@@ -180,7 +185,7 @@ type capture struct {
 	// declares no tools, and nil when the dashboard is off. Read on the request path with
 	// the pristine body, like meta; emitted at finish, where the session id is known.
 	inv *dash.Inventory
-	// savings is the handler's accountant tracker (nil without a dashboard); accReq is this
+	// savings is the handler's accountant tracker (nil only on a handler built without one); accReq is this
 	// request's record (nil when it was skipped); accDone guards a double finish.
 	savings *savingsTracker
 	// metrics receives each priced request for the push metrics (Options.MetricsSink; nil = off).
@@ -197,7 +202,11 @@ type capture struct {
 	endpoint string
 	readSets func(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool
 	accReq   *accountant.Request
-	// accServerHeldHistory is set for an OpenAI Responses request with previous_response_id: the provider
+	// accRes is the accountant's Result for this request, set once by accCompute (nil when the request books no figure).
+	accRes *accountant.Result
+	// accMu guards accCompute on a lean capture, where the ledger's hook and the finish goroutine can both call it. nil otherwise.
+	accMu *sync.Mutex
+	// accServerHeldHistory is set for an OpenAI Responses request with server-held history (previous_response_id, conversation, item_reference): the provider
 	// holds its history, so the accountant has no record of it.
 	accServerHeldHistory bool
 	// accNoResult says why no Result was attached when Compute was reached and gave none.
@@ -229,7 +238,7 @@ type capture struct {
 
 // newCapture starts a capture for one request, or returns nil when the dashboard
 // is off — every call site is nil-safe, so the disabled path costs one nil check.
-func (h *Handler) newCapture(r *http.Request, provider, route string, tn *Tenancy) *capture {
+func (h *Handler) newCapture(r *http.Request, cl agent.Client, provider, route string, tn *Tenancy) *capture {
 	defer timedSpan("newCapture")()
 	if h.rec == nil {
 		return nil
@@ -244,7 +253,7 @@ func (h *Handler) newCapture(r *http.Request, provider, route string, tn *Tenanc
 	return &capture{
 		rec: h.rec, pricer: h.opts.Prices, preset: tn.Preset, tenant: tn.ID,
 		route: route, provider: provider,
-		agent: r.UserAgent(), start: time.Now(),
+		agent: cl, start: time.Now(),
 		llm:      &cheapmodel.Sink{},
 		unique:   map[string]int{},
 		waits:    h.waits,
@@ -304,7 +313,7 @@ func (c *capture) noteTrace(tr apply.Trace) {
 		return
 	}
 	c.trace = tr
-	if tr.Run == nil {
+	if tr.Run == nil || c.rec == nil { // no dashboard: nothing marks a saving unique
 		return
 	}
 	for _, rep := range tr.Run.Components {
@@ -474,6 +483,7 @@ func (c *capture) noteSweepExpand(tokens int, note offload.SweepExpandNote) {
 	}
 	c.sweepExpands++
 	c.sweepExpandTok += tokens
+	c.sweepExpandBytes += note.Bytes
 	if note.First && !note.Overlap {
 		c.sweepFalseExp++
 		if note.Warm {
@@ -512,22 +522,26 @@ func addSweepExpandEvents(e *dash.Event, rules map[string]int) {
 	}
 }
 
-// deferFacts is what tool deferral did on one request, for the dashboard row (#869).
+// deferFacts is what tool deferral did on one request, for the dashboard row (#869). Its dollars are not here: the
+// accountant prices them (dash.Event.PriceMode). spend is the search-turn cost, which finish reports to the
+// accountant as spend operations before it prices the request.
 type deferFacts struct {
 	tokens, list, searches, dropped, loaded, wrong int
-	gross, net, search                             float64
+	spend                                          tooldefer.SearchSpend
+	spendOK                                        bool
+	model                                          string
 }
 
 // noteDefer records tool deferral's ledger entry for this request: the request facts as the ledger
-// booked them (r.WrongGuesses and r.DroppedSearches included), its price (zero when the model has
-// none) and how many different tools its searches loaded.
-func (c *capture) noteDefer(r tooldefer.Request, m tooldefer.Money, loaded int) {
+// booked them (r.WrongGuesses and r.DroppedSearches included) and how many different tools its searches loaded.
+func (c *capture) noteDefer(r tooldefer.Request, loaded int) {
 	defer c.timed("noteDefer")()
 	if c == nil {
 		return
 	}
 	c.deferFacts = &deferFacts{tokens: r.DeferredTokens, list: r.ListTokens, searches: r.Searches,
-		dropped: r.DroppedSearches, loaded: loaded, wrong: r.WrongGuesses, gross: m.Gross, net: m.Net, search: m.SearchCost}
+		dropped: r.DroppedSearches, loaded: loaded, wrong: r.WrongGuesses, model: r.Model}
+	c.deferFacts.spend, c.deferFacts.spendOK = r.SearchSpend()
 }
 
 // finish builds the event and hands it off. Called once, after the response has
@@ -556,6 +570,12 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	if c == nil {
 		return
 	}
+	if c.rec == nil {
+		// No dashboard: the accountant still runs (#1451), after the handler returns. finish runs in the handler's
+		// defer, so a synchronous wait would hold the next request on a keep-alive connection. No row waits for it.
+		go c.finishAccountant(usage, usageOK)
+		return
+	}
 	e := &dash.Event{
 		TS:       c.start.UnixMilli(),
 		TenantID: c.tenant,
@@ -565,7 +585,7 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 		Preset:   c.preset,
 		Status:   c.status,
 	}
-	e.Agent = dash.AgentFor(c.agent)
+	e.Agent = c.agent.Label
 	e.Project = c.project
 	e.Meta = c.meta
 	e.FromTrace(c.trace, c.unique)
@@ -648,10 +668,10 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	}
 	e.BypassCount, e.BypassBytes = c.trace.BypassCount, len(waitBody)
 	e.WaitCause = func() dash.WaitCauseResult {
-		obs := waits.ObserveWith(tenantID, sessionID, threadID, waitBody, norm)
+		obs := waits.ObserveWith(tenantID, sessionID, threadID, waitBody, norm, waitcause.ForClient(c.agent))
 		waits.RecordOutcome(tenantID, sessionID, threadID, obs.MsgCount, status)
-		waitingFor, waitTool := waitcause.ClassifyWaitingForTerminal(
-			terminal, toolUseNames, stopReason, failedCall, usageOK, obs.OpenBackground, obs.OpenTeammate)
+		waitingFor, waitTool := waitcause.ClassifyWaitingForClient(
+			c.agent, terminal, toolUseNames, stopReason, failedCall, usageOK, obs.OpenBackground, obs.OpenTeammate)
 		res := dash.WaitCauseResult{
 			WaitingFor: waitingFor, WaitTool: waitTool, WakeCause: obs.WakeCause,
 			OpenBackground: obs.OpenBackground, OpenTeammate: obs.OpenTeammate,
@@ -673,26 +693,25 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 		if waitingFor != waitcause.WaitingUnknown {
 			res.WaitPrompt = waitcause.PromptNone
 			if waitingFor == waitcause.WaitingHuman {
-				res.WaitPrompt = waitcause.PromptOf(toolUseNames)
+				res.WaitPrompt = waitcause.PromptOfClient(c.agent, toolUseNames)
 			}
 		}
 		// The person's id, raw, for the writer to hash. Read here, on the writer goroutine.
 		res.Fanout, res.SpawnType = spawn.N, spawn.Type
-		res.UserKey = session.UserKey(gjson.GetBytes(waitBody, "metadata.user_id").String())
+		res.UserKey = session.UserKey(c.agent.UserID(waitBody))
 		return res
 	}
 	e.CGLatencyMs, e.UpstreamMs = c.cgMs, c.upstream
 	e.TTFBMs, e.SSEBuffered = c.sseTTFBMs, c.sseBuffered
 	e.Expands, e.ExpandTokens = c.expands, c.expandTok
 	e.SweepExpands, e.SweepExpandTokens, e.SweepFalseExpands = c.sweepExpands, c.sweepExpandTok, c.sweepFalseExp
-	addSweepExpandEvents(e, c.sweepExpandRules)
+	e.SweepExpandBytes = c.sweepExpandBytes
+	failOpenAccountant("sweep expand events", func() { addSweepExpandEvents(e, c.sweepExpandRules) })
 	if d := c.deferFacts; d != nil {
 		e.DeferTokens, e.DeferListTokens, e.DeferSearches = d.tokens, d.list, d.searches
 		e.DeferDroppedSearches = d.dropped
 		e.DeferLoaded, e.DeferWrongGuesses = d.loaded, d.wrong
-		e.DeferGrossUSD, e.DeferNetUSD, e.DeferSearchUSD = d.gross, d.net, d.search
-		// The ledger's own cost, taken here, before PriceMode can move the net onto the library's figure.
-		e.DeferCostUSD = d.gross - d.net
+		// The dollars are the accountant's: PriceMode sets them from its figure for the tooldefer component.
 	}
 	e.SweepFalseExpandsWarm = c.sweepFalseExpWarm
 	e.FreshInput, e.CacheRead = usage.FreshInput, usage.CacheRead
@@ -786,37 +805,42 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	// The gap for the TTL test is measured from the last request on the SAME model: a cache entry
 	// belongs to one model, so a request on another model between two requests on this one does
 	// not refresh it. SinceLastMs below keeps the per-thread gap.
-	cause, modelGap, known, lastWasSame, prevPromptTokens, prevOneHour := c.rec.ObservePrefix(e.SessionID, e.ThreadID, c.inherits, c.hasInherit,
-		dash.FactsOf(e), e.Status >= 200 && e.Status < 300)
-	//
-	// A keep-alive ping that READ the cache moved the provider's clock. The idle gap is
-	// measured from the last real request, so without this a 297 s gap with a ping at 289 s
-	// reads as an expiry on a turn that came 8 s after the refresh.
-	age := sinceMs
-	if known {
-		age = modelGap
-		// A ping refreshed the entry of the model that last ran in the thread. Cut the age only
-		// when that was this model. This holds after a failed request too, when the gap since
-		// the last good request differs from sinceMs.
-		if lastWasSame {
-			age = entryAgeMs(modelGap, e.TS, c.kaRefreshedAt)
+	// Fail open (#1510): a panic here costs the row its cache attribution only.
+	failOpenAccountant("cache attribution", func() {
+		cause, modelGap, known, lastWasSame, prevPromptTokens, prevOneHour := c.rec.ObservePrefix(e.SessionID, e.ThreadID, c.inherits, c.hasInherit,
+			dash.FactsOf(e), e.Status >= 200 && e.Status < 300)
+		//
+		// A keep-alive ping that READ the cache moved the provider's clock. The idle gap is
+		// measured from the last real request, so without this a 297 s gap with a ping at 289 s
+		// reads as an expiry on a turn that came 8 s after the refresh.
+		age := sinceMs
+		if known {
+			age = modelGap
+			// A ping refreshed the entry of the model that last ran in the thread. Cut the age only
+			// when that was this model. This holds after a failed request too, when the gap since
+			// the last good request differs from sinceMs.
+			if lastWasSame {
+				age = entryAgeMs(modelGap, e.TS, c.kaRefreshedAt)
+			}
+		} else {
+			age = entryAgeMs(sinceMs, e.TS, c.kaRefreshedAt)
 		}
-	} else {
-		age = entryAgeMs(sinceMs, e.TS, c.kaRefreshedAt)
-	}
-	e.AttributeCache(seenSession, seenModel, age, c.attributionTTLMs(e.Provider, e.Model, prevOneHour), cause, prevPromptTokens)
+		e.PrefixCompared = known
+		e.AttributeCache(seenSession, seenModel, age, c.attributionTTLMs(e.Provider, e.Model, prevOneHour), cause, prevPromptTokens)
+	})
 	e.SessionFirst, e.TailChanged = !seenSession, tailChanged
 	// The raw gap and what the keep-alive did during it, recorded on the row. The keep-alive's
 	// saving is the accountant library's rescue, not computed from these.
 	e.SinceLastMs = sinceMs
 	e.KeepAlivePings, e.KeepAliveRefreshed = c.kaPings, c.kaRefreshed
 	e.KeepAliveStrategyID = c.kaStrategy
-	c.fillStrategyMeta(e)
+	failOpenAccountant("strategy meta", func() { c.fillStrategyMeta(e) })
 
 	var price modelinfo.Price
 	priced := false
 	if c.pricer != nil && c.model != "" {
-		price, priced = c.pricer.Price(context.Background(), c.model)
+		// Fail open (#1510): on a panic price stays zero and priced false, so the row books unpriced.
+		failOpenAccountant("price main", func() { price, priced = c.pricer.Price(context.Background(), c.model) })
 	}
 	// Run the accountant BEFORE the event is priced. Only with usage: without it the thread
 	// state stays untouched and the event carries no result. Not after several upstream rounds
@@ -831,44 +855,40 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	defer c.savings.drop(c.accReq)
 	// accCompute is its own span: the accountant's compute is not the dashboard's capture work (#1059).
 	endAcc := timedSpan("accCompute")
-	if c.accReq != nil && usageOK && !c.accDone {
-		c.accDone = true
-		// The rules for which request books no figure are accrec.Recorder.Price's: a rejected status, a deferral
-		// that could not be placed, several upstream rounds and a panic in the library. DropUnbilledSavings zeroed
-		// the tokens above; a request with no figure leaves the event with no Result, so PriceMode books no dollars
-		// either (acc_fallback no_result). PingSavings refuses a non-2xx ping the same way.
-		out := c.savings.Price(c.accReq, accrec.PriceIn{
-			Status: c.status, Rounds: c.rounds, NoResult: c.accNoResult, Usage: usage.accrec(),
-			BeforeCompute: func() { c.accBilledTTL(usage) },
-			// The event and the metrics are booked before the rescue counter and the ping-facts drop, as they always were.
-			AfterCompute: func(res accountant.Result) {
-				e.SetAccountant(res)
-				c.observeMetrics(res, accountant.Usage{Input: int(usage.FreshInput), CacheRead: int(usage.CacheRead),
-					CacheWrite: int(usage.CacheWrite), CacheWrite1h: int(usage.CacheWrite1h)})
-			},
-			Session: c.accMeta.Session, Thread: c.accThread, KaPings: c.kaPings, PingWindow: c.accPingWindow, Pings: c.pings,
-		})
-		c.accNoResult = out.NoResult
-	}
-	// The thinking blocks this response made, with its thinking_tokens: when the client sends one back, the
-	// accountant prices it at its own count (issue #1187). Only a billed response: a rejected one made no block
-	// the client keeps.
-	if usageOK && !c.rejected() {
-		c.savings.recordThinking(usage.Thinking)
-	}
+	// The rules for which request books no figure are accrec.Recorder.Price's (see accCompute). A request with no
+	// figure leaves the event with no Result, so PriceMode books no dollars either (acc_fallback no_result).
+	// Fail open (#1504): this runs in the handler's terminal defer, so a panic in the accountant must cost the figure
+	// only. The row, stopEarlyScan and the log line still run after it, and the row books as no_result.
+	failOpenAccountant("finish", func() {
+		if res, ok := c.accCompute(usage, usageOK); ok {
+			e.SetAccountant(res)
+		}
+		// The thinking blocks this response made, with its thinking_tokens: when the client sends one back, the
+		// accountant prices it at its own count (issue #1187). Only a billed response: a rejected one made no block
+		// the client keeps.
+		if usageOK && !c.rejected() {
+			c.savings.recordThinking(usage.Thinking)
+		}
+	})
 	endAcc()
-	e.SetAccountantContext(c.trace.OpsDropped, c.observe)
-	if c.accServerHeldHistory {
-		e.SetAccountantServerHeldHistory()
-	}
-	e.PriceMode(price, usageOK && priced)
-	if (c.accReq != nil || c.accServerHeldHistory) && e.AccountantFallback() != "" {
-		e.RecordAccountantFallback()
-		logFallback(e, c.noResultWhy(usageOK))
-	}
-	e.CGModel = cgModel
-	e.CGFresh, e.CGCacheRead, e.CGCacheWrite, e.CGOutput = cgIn, cgCacheRead, cgCacheWrite, cgOut
-	e.PriceCG(c.pricer, price, priced)
+	failOpenAccountant("finished", func() { c.savings.finished(c, usage, usageOK) })
+	c.runDeferBook() // recovers its own panic and books the request as unpriced
+	// Fail open (#1510): a panic in the price steps costs the row's figures only; the row is still recorded.
+	failOpenAccountant("price", func() {
+		e.SetAccountantContext(c.trace.OpsDropped, c.observe)
+		if c.accServerHeldHistory {
+			e.SetAccountantServerHeldHistory()
+		}
+		e.PriceMode(price, usageOK && priced)
+		if (c.accReq != nil || c.accServerHeldHistory) && e.AccountantFallback() != "" {
+			e.RecordAccountantFallback()
+			logFallback(e, c.noResultWhy(usageOK))
+		}
+		e.CGModel = cgModel
+		e.CGFresh, e.CGCacheRead, e.CGCacheWrite, e.CGOutput = cgIn, cgCacheRead, cgCacheWrite, cgOut
+		e.PriceCG(c.pricer, price, priced)
+
+	})
 
 	if !captureContent {
 		e.Content = nil
@@ -913,9 +933,9 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	// e.Project rides along: invocations are recorded per folder, because one session works in
 	// several and a per-session folder cannot scope a per-project report.
 	// After the response, on the handler's defer: counter adds only (R46). A panic costs the metric.
-	c.inference.Observe(e, time.Since(c.start))
-	c.rec.RecordInventory(e.TenantID, e.SessionID, e.TS, c.inv, captureContent, e.Project)
-	c.rec.Record(e)
+	c.inference.Observe(e, time.Since(c.start)) // recovers its own panic
+	failOpenAccountant("inventory", func() { c.rec.RecordInventory(e.TenantID, e.SessionID, e.TS, c.inv, captureContent, e.Project) })
+	failOpenAccountant("record", func() { c.rec.Record(e) })
 }
 
 // entryAgeMs is the library's apply.EntryAgeMs: the proxy passes facts, and the rule lives with the cold
@@ -949,7 +969,7 @@ func (c *capture) liveFacts(ttfbMs float64) *LiveFacts {
 		return nil
 	}
 	return &LiveFacts{Messages: c.trace.Messages, Tools: c.meta.Tools, SystemBlocks: c.meta.SystemBlocks, MaxTokens: c.meta.MaxTokens,
-		Effort: c.meta.ReasoningEffort, Thinking: c.meta.ThinkingMode, CacheTTL: c.trace.CacheTTL, Agent: c.agent, Stream: c.meta.Stream, TTFBMs: ttfbMs, Arrival: c.predArrival}
+		Effort: c.meta.ReasoningEffort, Thinking: c.meta.ThinkingMode, CacheTTL: c.trace.CacheTTL, Agent: c.agent.ModelAgent(c.provider), Stream: c.meta.Stream, TTFBMs: ttfbMs, Arrival: c.predArrival}
 }
 
 // noteRounds records how many upstream rounds the request took (1 without an expand). Nil-safe.
@@ -994,39 +1014,10 @@ func (c *capture) fillStrategyMeta(e *dash.Event) {
 		v := off / 60
 		e.TZOffsetMin = &v
 	}
-	e.ClientEntrypoint = clientEntrypoint(c.agent)
+	e.ClientEntrypoint = c.agent.Entrypoint
 	if p := c.kaPlan; p != nil {
 		e.KAPlannedPings, e.KAMinPrefixTokens, e.KAIdleS = &p.MaxPings, &p.MinPrefixTokens, &p.IdleSeconds
 	}
-}
-
-// clientEntrypoint classifies how the client was started from its User-Agent: cli (interactive),
-// headless (`-p`, which Claude Code reports as sdk-cli), sdk, or other. "" for an empty agent.
-// Claude Code sends "claude-cli/<ver> (external, <entrypoint>)"; Codex sends "codex_cli_rs/<ver> ...".
-func clientEntrypoint(ua string) string {
-	l := strings.ToLower(strings.TrimSpace(ua))
-	if l == "" {
-		return ""
-	}
-	if i := strings.LastIndex(l, "("); i >= 0 && strings.HasPrefix(l, "claude-") {
-		inner := strings.TrimSuffix(strings.TrimSpace(l[i+1:]), ")")
-		if j := strings.LastIndex(inner, ","); j >= 0 {
-			inner = inner[j+1:]
-		}
-		switch inner = strings.TrimSpace(inner); {
-		case inner == "cli":
-			return "cli"
-		case inner == "sdk-cli":
-			return "headless"
-		case strings.HasPrefix(inner, "sdk"):
-			return "sdk"
-		}
-		return "other"
-	}
-	if strings.HasPrefix(l, "codex") {
-		return "cli"
-	}
-	return "other"
 }
 
 // startEarlyScan starts the early wait-cause scan of body (earlyscan.go). It needs the tracker (the dashboard
@@ -1036,7 +1027,7 @@ func (c *capture) startEarlyScan(h *Handler, ctx context.Context, provider bsche
 		return
 	}
 	c.scanStat = &h.scan
-	c.early = startEarlyScan(ctx, provider, body, h.scanGate, h.scanDone)
+	c.early = startEarlyScan(ctx, provider, body, h.scanGate, h.scanDone, waitcause.ForClient(c.agent))
 }
 
 // stopEarlyScan ends the scan's work in progress when the request is over. Nil-safe.

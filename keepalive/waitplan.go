@@ -4,6 +4,9 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/config"
+	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/waitcause"
 )
@@ -34,9 +37,9 @@ const (
 	// config.DefaultKeepAliveBackgroundExtraPings and DefaultKeepAliveHumanExtraPings.
 	DefaultBackgroundExtraPings = 3
 	DefaultHumanExtraPings      = 1
-	// DefaultToolWaitMinPrefix is the prefix floor of a tool wait, background work, a teammate and any subagent wait. Mirrored by
+	// DefaultToolWaitMinPrefix is the prefix floor of a tool wait, background work, a teammate and any subagent wait. It is
 	// config.DefaultKeepAliveToolWaitMinPrefix.
-	DefaultToolWaitMinPrefix = 20000
+	DefaultToolWaitMinPrefix = config.DefaultKeepAliveToolWaitMinPrefix
 	// MaxWaitPings bounds any plan result unless the base itself is higher. It equals the highest
 	// strategy ping count, so the credential hold stays at (11+1) x 299 s = 60 min or less.
 	MaxWaitPings = 11
@@ -156,7 +159,8 @@ func orDefault(v, def int) int {
 type TaskCounts struct{ Background, Teammate int }
 
 // WaitingFor is the wait cause of a response, from its tool names and stop reason and the thread's
-// open-task counts. The background count is the larger of two readings: the host's tracker
+// open-task counts. cl is the client (agent.Identify; the zero Client names none): it decides what an end_turn with nothing open reads
+// (waitcause.HumanFallback). The background count is the larger of two readings: the host's tracker
 // (Options.OpenTasks), which is as of the request before and carries tasks whose start has left a
 // compacted body, and the count the host read from this turn's own body (open; nil: the host had no
 // result in time). A stale tracker count alone reads a turn that starts background work as "a person",
@@ -167,7 +171,7 @@ type TaskCounts struct{ Background, Teammate int }
 // fewer. With the background count merged, the cause moves only from "a person" or "a teammate" to
 // "background", which gets at least those pings and a floor no higher. Record also takes the larger
 // count of the two causes, so no configuration of the extra pings can lower it.
-func (k *Keeper) WaitingFor(key Key, names []string, incomplete bool, stopReason string, usageOK bool, open *TaskCounts) string {
+func (k *Keeper) WaitingFor(key Key, cl agent.Client, names []string, incomplete bool, stopReason string, usageOK bool, open *TaskCounts) string {
 	if k == nil {
 		return waitcause.WaitingUnknown
 	}
@@ -178,7 +182,7 @@ func (k *Keeper) WaitingFor(key Key, names []string, incomplete bool, stopReason
 	if open != nil {
 		bg = max(bg, open.Background)
 	}
-	w, _ := waitcause.ClassifyWaitingForTerminal(terminalFor(k.o.TerminalTools, incomplete),
+	w, _ := waitcause.ClassifyWaitingForClient(cl, terminalFor(k.o.TerminalTools, incomplete),
 		names, stopReason, false, usageOK, bg, tm)
 	// A response that stopped for a tool call waits for that tool, even when the name list missed
 	// the call (a spliced sniff window): the classifier reads such a response as a wait for a person.
@@ -196,17 +200,11 @@ func toolStopWait(w string, noNames bool, stopReason string) string {
 }
 
 // ToolStopReasons are the stop reasons that mean "the response called a tool". The dashboard reads
-// the same list when it looks for the first tool call of a thread in its stored rows.
-var ToolStopReasons = []string{"tool_use", "tool_calls", "function_call"}
+// the same list when it looks for the first tool call of a thread in its stored rows. The list is
+// schema.ToolStopReasonList, as a copy of its own.
+var ToolStopReasons = schema.ToolStopReasonList()
 
-func toolStop(stopReason string) bool {
-	for _, s := range ToolStopReasons {
-		if s == stopReason {
-			return true
-		}
-	}
-	return false
-}
+func toolStop(stopReason string) bool { return schema.IsToolStopReason(stopReason) }
 
 // SpanFacts is what a stored request row says about the idle span that follows it: the facts the
 // plan needs. The dashboard replays the plan from them (Policy.SpanPings).

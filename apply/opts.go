@@ -33,7 +33,7 @@ type Opts struct {
 	// panic. Keep one thread.Tracker per process, because it holds per-session state:
 	//
 	//	orig := body // the request as the agent sent it, saved before the pipeline runs
-	//	agentID, _ := thread.HeaderAgentID(req.Header.Get(thread.AgentHeader))
+	//	agentID, _ := thread.HeaderAgentID(agent.Identify(req.Header).SubagentID())
 	//	opts.ThreadOf = func(session string) thread.Result {
 	//		// agentall is github.com/rossoctl/context-guru/agent/all. With no headers, pass nil.
 	//		res, _ := tracker.ResolveSession(tenant, session, agentID, orig, agentall.IsClientCompaction(req.Header, orig))
@@ -134,9 +134,28 @@ type Opts struct {
 	// that wants one gets none and decides for itself; today's behaviour for every caller that does
 	// not set it.
 	PrefixAsk components.PrefixAsker
-	// CanKeepAlive, when set, tells a component whether the host's keep-alive can ping the thread of
-	// the session this request belongs to. See components.Ctx.CanKeepAlive. nil => it cannot.
+	// CanSweepAtPing, when set, tells a component whether the sweep can ask its question at a keep-alive
+	// ping of the thread of the session this request belongs to. It is NOT "the keeper pings this
+	// thread": the sweep's question is Anthropic only, so it is false for every OpenAI thread, which the
+	// keeper does ping. See components.Ctx.CanSweepAtPing. nil => it cannot.
+	CanSweepAtPing func(session, thread string) bool
+	// CanKeepAlive is the old name of CanSweepAtPing, with the same meaning. It is used only when
+	// CanSweepAtPing is nil.
+	//
+	// Deprecated: use CanSweepAtPing.
 	CanKeepAlive func(session, thread string) bool
+	// FreePing asks the host for the free 1-hour ping that was the last touch of a conversation: its start time in
+	// milliseconds, and whether one stands. It is the host's fact for ONE case: the store keeps nothing
+	// (store.Keeps is false: storage off, or no store), so the ping's clock was never written and the cold check
+	// has nothing to read (#1350). apply asks it ONLY then. With a real store the stored clock stays the one record
+	// and this is never called. It can only make a cold verdict warm, and only inside the entry lifetime of the
+	// ping (EntryLifetime). nil asks for nothing, and so does a panic (fail open, as CanSweepAtPing).
+	//
+	// It is asked by the cold clock's ALIAS (Trace.TouchAlias, from the body), not by session id and thread: the
+	// stored clock is keyed by the alias, and the same conversation may arrive under two session ids (with and
+	// without the client's session header). Asking by alias makes the store-off answer as id-independent as the
+	// stored one.
+	FreePing func(alias string) (atMs int64, ok bool)
 	// Tracker, when set, owns the per-session cached-prefix boundary. Supplying it also
 	// removes the concurrent-turn race in the legacy read-then-deferred-write of prevLen.
 	// nil => the legacy store-backed path, unchanged for library callers and /compact.
@@ -167,10 +186,18 @@ func (o Opts) nowMs() int64 {
 	return o.Now.UnixMilli()
 }
 
-// canKeepAliveFor binds the host's keep-alive check to one request's session and thread. nil in, nil
+// sweepAtPingOf is the host's check: CanSweepAtPing, else the deprecated CanKeepAlive.
+func sweepAtPingOf(o Opts) func(session, thread string) bool {
+	if o.CanSweepAtPing != nil {
+		return o.CanSweepAtPing
+	}
+	return o.CanKeepAlive
+}
+
+// canSweepAtPingFor binds the host's check to one request's session and thread. nil in, nil
 // out: a component then reads "cannot". A panic in the hook reads "cannot" as well (fail open: the
 // thread keeps nothing extra and is pinged as before).
-func canKeepAliveFor(f func(session, thread string) bool, session, thread string) func() bool {
+func canSweepAtPingFor(f func(session, thread string) bool, session, thread string) func() bool {
 	if f == nil {
 		return nil
 	}
@@ -182,6 +209,21 @@ func canKeepAliveFor(f func(session, thread string) bool, session, thread string
 		}()
 		return f(session, thread)
 	}
+}
+
+// freePingFor asks the host's FreePing hook for one request's alias. nil in, nothing out. A panic in the hook reads
+// "no ping" (fail open: the cold check then decides without it, as before).
+func (o Opts) freePingFor(alias string) (atMs int64, ok bool) {
+	if o.FreePing == nil {
+		return 0, false
+	}
+	defer func() {
+		if recover() != nil {
+			atMs, ok = 0, false
+		}
+	}()
+	atMs, ok = o.FreePing(alias)
+	return atMs, ok && atMs > 0
 }
 
 // resolveThread runs ThreadOf once for the resolved session id. Fails open: a panic in the hook

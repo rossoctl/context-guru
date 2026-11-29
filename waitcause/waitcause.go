@@ -28,6 +28,7 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/tidwall/gjson"
@@ -107,12 +108,12 @@ const (
 	WakeUnknown    = "unknown"
 )
 
-// askHumanTools are tool_use blocks that are themselves a tool call, but one that waits on a
-// HUMAN, not on the tool: the "exception" issue #424 section 1 names explicitly. A response
-// that calls one of these — even alongside other tools — means WaitingHuman, never
-// WaitingOwnTool; and a bare tool_result that answers one of these (the Messages API returns
-// every tool's answer the same way, human or not) means WakeHuman, never WakeToolResult.
-var askHumanTools = map[string]bool{"AskUserQuestion": true, "ExitPlanMode": true}
+// A tool_use that is itself a tool call, but one that waits on a HUMAN, not on the tool, is the
+// "exception" issue #424 section 1 names explicitly (agent.Client.AsksHuman: Claude Code's
+// AskUserQuestion and ExitPlanMode, Codex's request_user_input). A response that calls one of
+// these, even alongside other tools, means WaitingHuman, never WaitingOwnTool. A bare tool_result
+// that answers one of these (the Messages API returns every tool's answer the same way, human or
+// not) means WakeHuman, never WakeToolResult. A request with no named client takes both lists.
 
 // WaitPrompt values: whether the turn ends on a prompt that a person must answer (#1198).
 const (
@@ -122,19 +123,20 @@ const (
 	PromptOther      = "other"
 )
 
-// PromptOf reads the prompt a response ends on from its tool names alone. It uses the same set of
-// tools as ClassifyWaitingFor (askHumanTools): any call to one of them means a person must answer,
+// PromptOfClient reads the prompt a response ends on from its tool names alone. It uses the same set of
+// tools as ClassifyWaitingForClient (agent.Client.AsksHuman): any call to one of them means a person must answer,
 // as in a WaitingHuman response. A question tool is "question" and wins over the others; any other
 // tool of the set (a plan approval) is "other"; with none, "none". A permission prompt is not in
 // the response (the client raises it after the response ends), so the client's Notification signal
 // sets that value later. A name list that missed a call (a spliced window) can only under-report.
-func PromptOf(toolUseNames []string) string {
+// A zero cl takes both clients' tool lists. Question tools are read with agent.Client.IsQuestionTool.
+func PromptOfClient(cl agent.Client, toolUseNames []string) string {
 	out := PromptNone
 	for _, n := range toolUseNames {
-		if !askHumanTools[n] {
+		if !cl.AsksHuman(n) {
 			continue
 		}
-		if n == "AskUserQuestion" {
+		if cl.IsQuestionTool(n) {
 			return PromptQuestion
 		}
 		out = PromptOther
@@ -180,6 +182,29 @@ func ClassifyWaitingFor(toolUseNames []string, stopReason string, failed, usageO
 // is terminal the answer is WaitingDone. When it is a handback tool the answer is the one for an
 // end_turn with nothing else open.
 func ClassifyWaitingForTerminal(terminal []string, toolUseNames []string, stopReason string, failed, usageOK bool, openBackground, openTeammate int) (waitingFor, lastTool string) {
+	return classifyWaitingFor(agent.Client{}, WaitingHuman, terminal, toolUseNames, stopReason, failed, usageOK, openBackground, openTeammate)
+}
+
+// HumanFallback reports whether an end_turn with nothing open reads "human" for this client. It does
+// for Claude Code, whose own signals (the agent header, the question tools, the task markers) rule
+// out the other causes, and for Bob, whose behavior stays as it was. For any other client the proxy
+// cannot tell a person from a subagent hand-back, a background terminal or a tool it does not know,
+// so the cause reads "unknown". A request with no User-Agent (agent.Identify of no headers, Label
+// "unknown", or a zero Client from a host that passes none) names no client and keeps "human", as before.
+func HumanFallback(cl agent.Client) bool {
+	return cl.Name == agent.ClientClaude || cl.Name == agent.ClientBob || cl.Label == "unknown" || cl.Label == ""
+}
+
+// ClassifyWaitingForClient is ClassifyWaitingForTerminal for the client that sent the request (see agent.Identify): the only difference is the end_turn-with-nothing-open fallback (see HumanFallback).
+func ClassifyWaitingForClient(cl agent.Client, terminal []string, toolUseNames []string, stopReason string, failed, usageOK bool, openBackground, openTeammate int) (waitingFor, lastTool string) {
+	fallback := WaitingHuman
+	if !HumanFallback(cl) {
+		fallback = WaitingUnknown
+	}
+	return classifyWaitingFor(cl, fallback, terminal, toolUseNames, stopReason, failed, usageOK, openBackground, openTeammate)
+}
+
+func classifyWaitingFor(cl agent.Client, fallback string, terminal []string, toolUseNames []string, stopReason string, failed, usageOK bool, openBackground, openTeammate int) (waitingFor, lastTool string) {
 	if failed {
 		return WaitingRetry, ""
 	}
@@ -196,7 +221,7 @@ func ClassifyWaitingForTerminal(terminal []string, toolUseNames []string, stopRe
 	}
 	if len(toolUseNames) > 0 {
 		for _, n := range toolUseNames {
-			if askHumanTools[n] {
+			if cl.AsksHuman(n) {
 				return WaitingHuman, ""
 			}
 		}
@@ -211,7 +236,7 @@ func ClassifyWaitingForTerminal(terminal []string, toolUseNames []string, stopRe
 	case openTeammate > 0:
 		return WaitingTeammate, ""
 	default:
-		return WaitingHuman, ""
+		return fallback, ""
 	}
 }
 
@@ -319,27 +344,53 @@ func Key(tenant, session, threadID string) string {
 // per-provider body parser (see the package doc). Fails open: any panic (a malformed body, an
 // unexpected shape) yields the zero Observation (WakeCause "", read by callers as unknown)
 // rather than escaping.
-func (t *Tracker) Observe(tenant, session, threadID string, provider bschemas.ModelProvider, body []byte) (obs Observation) {
+func (t *Tracker) Observe(tenant, session, threadID string, provider bschemas.ModelProvider, body []byte, opts ...Option) (obs Observation) {
 	defer func() { recover() }() //nolint:errcheck // fail open; see package doc
 	if t == nil {
 		return Observation{}
 	}
-	return t.observe(tenant, session, threadID, body, func() []bschemas.ChatMessage { return apply.NormalizeMessages(provider, body) })
+	return t.observe(tenant, session, threadID, body, func() []bschemas.ChatMessage { return apply.NormalizeMessages(provider, body) }, opts)
 }
 
 // ObserveWith is Observe with the normalized messages supplied by the caller (norm is called
-// at most once, and not at all for a previous_response_id body), so a caller that also needs
+// at most once, and not at all for a server-held-history body, see schema.ServerHeldHistory), so a caller that also needs
 // the normalization can share one pass over the body.
-func (t *Tracker) ObserveWith(tenant, session, threadID string, body []byte, norm func() []bschemas.ChatMessage) (obs Observation) {
+func (t *Tracker) ObserveWith(tenant, session, threadID string, body []byte, norm func() []bschemas.ChatMessage, opts ...Option) (obs Observation) {
 	defer func() { recover() }() //nolint:errcheck // fail open; see package doc
 	if t == nil {
 		return Observation{}
 	}
-	return t.observe(tenant, session, threadID, body, norm)
+	return t.observe(tenant, session, threadID, body, norm, opts)
 }
 
-func (t *Tracker) observe(tenant, session, threadID string, body []byte, norm func() []bschemas.ChatMessage) Observation {
-	if gjson.GetBytes(body, "previous_response_id").String() != "" {
+// Option tells a scan which client sent the body. Without one, a scan applies only the rules that hold
+// for every client (the Claude Code markers).
+type Option func(*scanCfg)
+
+type scanCfg struct {
+	codex  bool
+	client agent.Client // the client of the body; the zero Client takes the fallback rules (agent/rules.go)
+}
+
+// ForClient turns on the markers that only one client writes. The Codex terminal markers ("Process
+// running with session ID N", "Process exited with code C") are read only for the Codex client: a
+// Claude Code tool result that echoes the same text must not open a background task.
+func ForClient(cl agent.Client) Option {
+	return func(c *scanCfg) { c.codex, c.client = cl.Name == agent.ClientCodex, cl }
+}
+
+func cfgOf(opts []Option) scanCfg {
+	var c scanCfg
+	for _, o := range opts {
+		if o != nil {
+			o(&c)
+		}
+	}
+	return c
+}
+
+func (t *Tracker) observe(tenant, session, threadID string, body []byte, norm func() []bschemas.ChatMessage, opts []Option) Observation {
+	if schema.ServerHeldHistory(body) {
 		// A Responses request continuing SERVER-HELD history: `input` here is only the
 		// newest turn, not the full conversation. apply.NormalizeMessages does not special-
 		// case this (normalizeResponses reads `input` as-is, which is right for the
@@ -389,7 +440,7 @@ func (t *Tracker) observe(tenant, session, threadID string, body []byte, norm fu
 		// open" guard on each open; a delete of an absent key is a no-op) except the
 		// Skill-anonymous close fallback, which is explicitly guarded by ts.appliedCloses —
 		// see scanOpenState's doc for why that ONE path needs it.
-		scanOpenState(ts, entries, now, nil)
+		scanOpenState(ts, entries, now, nil, cfgOf(opts))
 		obs.OpenBackground, obs.MonitorExpiryMs = countBackgroundLocked(ts, now)
 		obs.OpenTeammate = countTeammatesLocked(ts, now)
 	}()
@@ -397,7 +448,7 @@ func (t *Tracker) observe(tenant, session, threadID string, body []byte, norm fu
 	if isRetry {
 		obs.WakeCause = WakeRetry
 	} else {
-		obs.WakeCause = classifyWake(entries)
+		obs.WakeCause = classifyWake(entries, cfgOf(opts).client)
 	}
 	return obs
 }
@@ -590,31 +641,30 @@ var (
 	monitorTimeoutMsRE = regexp.MustCompile(`timeout\s+(\d+)ms`)
 	asyncAgentStartRE  = regexp.MustCompile(`(?s)Async agent launched successfully.*?agentId:\s*(\S+)`)
 	bgSkillStartRE     = regexp.MustCompile(`launched \(forked execution, running in the background\)`)
-	durationPartsRE    = regexp.MustCompile(`(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?`)
+	// Codex's background terminal (openai/codex f64f003, codex-rs/core/src/tools/context.rs,
+	// response_header): an exec_command or write_stdin result says "Process running with session ID N"
+	// while the process lives, and "Process exited with code C" when it ends. An exit result has no
+	// session ID, so the close reads the id from the write_stdin call's own `session_id` argument.
+	codexRunningRE  = regexp.MustCompile(`Process running with session ID\s+(\S+)`)
+	codexExitedRE   = regexp.MustCompile(`Process exited with code\s+-?\d+`)
+	durationPartsRE = regexp.MustCompile(`(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?`)
 )
 
-// systemMarkers are substrings that mark a block of text as something context-guru's own
-// client (Claude Code) injected rather than something a human typed. The API body carries no
-// `isMeta` flag the way a Claude Code transcript entry does (see the package doc), so these
-// have to be told apart by CONTENT. Not exhaustive by design — see WakeSystem's doc: anything
-// that is not one of these and not empty reads as human text, which is the safe direction (a
-// human's own words never carry one of these strings by accident in practice; a system marker
-// this list does not know about reads as human instead of system, which is a label on a
-// row, not a decision this package or the keep-alive ever acts on today).
-var systemMarkers = []string{
-	"<system-reminder",
-	"Base directory for this skill:",
-	"<command-name>",
-	"<local-command-stdout",
-}
-
-func hasSystemMarker(text string) bool {
-	for _, m := range systemMarkers {
-		if strings.Contains(text, m) {
-			return true
-		}
-	}
-	return false
+// isInjectedText reports whether a block of text is something the client injected rather than
+// something a human typed. The API body carries no `isMeta` flag the way a Claude Code transcript
+// entry does (see the package doc), so injected text is told apart by CONTENT, with the client's own
+// rule (agent.Client.Injected): the same one the transcript reconstruction reads
+// (record.HumanTextFor). Not exhaustive by design (see WakeSystem's doc): text that is not on the
+// list and not empty reads as human, which is the safe direction. A human's own words never carry
+// one of these by accident in practice, and a marker this list does not know reads as human instead
+// of system, which is a label on a row, not a decision this package or the keep-alive acts on.
+//
+// This reader matches a tag ANYWHERE in the block and a prefix only at the start. The reconstruction
+// strips tags and keeps the text next to them, because it must keep a real prompt that carries a
+// <system-reminder>. This reader labels the whole block, so one tag is enough.
+func isInjectedText(cl agent.Client, text string) bool {
+	inj := cl.Injected()
+	return inj.HasTag(text) || inj.HasExactPrefix(text)
 }
 
 // scanOpenState scans a request's entire message/input list, front to back, and APPLIES every
@@ -639,7 +689,7 @@ func hasSystemMarker(text string) bool {
 // threadState.appliedCloses and closeOldestAnon's own idempotency guard.
 // stop, when non-nil, is polled once per message; a true stops the scan and the function returns false
 // (the state is then partial and the caller must discard it). nil never stops.
-func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Time, stop func() bool) bool {
+func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Time, stop func() bool, cfg scanCfg) bool {
 	openBG := func(id string, dur time.Duration) {
 		if _, exists := ts.openBackground[id]; exists {
 			return // already open — do NOT reset firstSeen on a resend
@@ -686,6 +736,9 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 		closeOldestAnon(sigPrefix + ":" + id)
 	}
 
+	// calls keeps each call's name and arguments by id, for a result that must read its call (a Codex
+	// write_stdin exit names its process only in the call).
+	calls := map[string]block{}
 	for _, e := range entries {
 		if stop != nil && stop() {
 			return false
@@ -693,6 +746,9 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 		for _, b := range blocksOf(e) {
 			switch b.kind {
 			case kindToolUse:
+				if b.toolUseID != "" && b.toolName == "write_stdin" {
+					calls[b.toolUseID] = b
+				}
 				switch b.toolName {
 				case "SendMessage":
 					to := b.input.Get("to").String()
@@ -723,6 +779,17 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 					openBG(m[1], 0)
 				} else if bgSkillStartRE.MatchString(text) {
 					openAnon(b.toolUseID)
+				} else if m := codexRunningRE.FindStringSubmatch(text); cfg.codex && m != nil {
+					openBG("codex-exec:"+m[1], 0)
+				} else if cfg.codex && codexExitedRE.MatchString(text) {
+					if c, ok := calls[b.toolUseID]; ok {
+						// A Responses call keeps its arguments as a JSON string inside the normalized call.
+						args := c.input
+						if args.Type == gjson.String {
+							args = gjson.Parse(args.String())
+						}
+						delete(ts.openBackground, "codex-exec:"+args.Get("session_id").String())
+					}
 				}
 			case kindText:
 				text := b.text
@@ -837,7 +904,7 @@ func parseHMS(s string) (time.Duration, bool) {
 // message on every turn carrying its remaining-budget reminder
 // (`<system-reminder><total_tokens>N tokens left</total_tokens>`). A role this explicit needs
 // no content guess, unlike the `<system-reminder>`-style TEXT a `user`-role entry can carry
-// (see systemMarkers): this is simply never a human and never a tool answering a call.
+// (see isInjectedText): this is simply never a human and never a tool answering a call.
 func isNoiseEntry(m bschemas.ChatMessage) bool {
 	return m.Role == bschemas.ChatMessageRoleSystem
 }
@@ -856,7 +923,7 @@ func lastSubstantiveIndex(entries []bschemas.ChatMessage) int {
 // classifyWake reads the last SUBSTANTIVE entry of a request's message/input list and says
 // what woke the thread, per issue #424 section 1's table (teammate beats background beats a
 // bare tool result beats plain text beats a system marker). The AskUserQuestion/ExitPlanMode
-// exception (SendMessage's own tool_result; see askHumanTools) is read off the entry before
+// exception (SendMessage's own tool_result; see agent.Client.AsksHuman) is read off the entry before
 // that — the response that STARTED this wait — the same call scripts/analysis/wait_causes.py's
 // classify_wake_cause makes (its own PR #425 review finding 1).
 //
@@ -867,7 +934,7 @@ func lastSubstantiveIndex(entries []bschemas.ChatMessage) int {
 // Unlike a `<system-reminder>` block, this is not something an API body ever asks us to
 // detect by content: the role itself already says "not something a human or a tool wrote",
 // which is a stronger, structural analogue of a transcript's `isMeta` flag.
-func classifyWake(entries []bschemas.ChatMessage) string {
+func classifyWake(entries []bschemas.ChatMessage, cl agent.Client) string {
 	idx := lastSubstantiveIndex(entries)
 	if idx < 0 {
 		return WakeUnknown
@@ -876,7 +943,7 @@ func classifyWake(entries []bschemas.ChatMessage) string {
 	askedHuman := false
 	if prev := lastSubstantiveIndex(entries[:idx]); prev >= 0 {
 		for _, b := range blocksOf(entries[prev]) {
-			if b.kind == kindToolUse && askHumanTools[b.toolName] {
+			if b.kind == kindToolUse && cl.AsksHuman(b.toolName) {
 				askedHuman = true
 			}
 		}
@@ -888,7 +955,7 @@ func classifyWake(entries []bschemas.ChatMessage) string {
 			hasToolResult = true
 		case kindText:
 			switch {
-			case teammateMarkerRE.MatchString(b.text):
+			case teammateMarkerRE.MatchString(b.text), cl.Injected().IsTeammate(b.text):
 				hasTeammate = true
 			// <task-notification> (a backgrounded Bash/Monitor finishing) and
 			// <agent-message from="X"> (an async agent or a background Skill finishing —
@@ -899,7 +966,7 @@ func classifyWake(entries []bschemas.ChatMessage) string {
 			// marker) misclassified it as WakeHuman instead of WakeBackground.
 			case taskNotifMarkerRE.MatchString(b.text), agentMessageFromRE.MatchString(b.text):
 				hasTaskNotif = true
-			case hasSystemMarker(b.text):
+			case isInjectedText(cl, b.text):
 				hasSystem = true
 			case strings.TrimSpace(b.text) != "":
 				hasPlainText = true

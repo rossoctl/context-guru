@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
+	"github.com/rossoctl/context-guru/internal/modelinfo/modelinfotest"
 )
 
 var accTestPrice = modelinfo.Price{Input: 3e-6, CacheRead: 0.3e-6, CacheWrite: 3.75e-6, Output: 15e-6}
@@ -137,7 +139,7 @@ func TestFigure_TTLRescueIsAPositiveSaving(t *testing.T) {
 
 func TestFigure_UnknownEffectKindIsUnpriced(t *testing.T) {
 	f := figOf(accountant.Result{CacheEffects: []accountant.CacheEffect{{Kind: "future", Saved: accountant.TierTokens{Input: 1}}}})
-	if !reflect.DeepEqual(f.Unpriced, []string{"effect:future:unknown_kind"}) || f.DeltaUSD != 0 {
+	if !reflect.DeepEqual(f.Unpriced, []string{":effect_future_unknown_kind"}) || f.DeltaUSD != 0 {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -174,9 +176,11 @@ func TestFigure_ComponentNameTrimsOnlyTheOperatorPrefix(t *testing.T) {
 	}
 }
 
+// The interaction is attributed to nobody: no component's figure holds it. It is counted, on its own
+// field (and on the interaction row, see TestPriceMode_InteractionHasARow).
 func TestFigure_InteractionIsAttributedToNobody(t *testing.T) {
 	f := figOf(accountant.Result{Interaction: accountant.TierTokens{Input: 5000}})
-	if f.DeltaUSD != 0 || len(f.ByComponent) != 0 {
+	if len(f.ByComponent) != 0 || !accNear(f.InteractionUSD, 5000*3e-6) || !accNear(f.DeltaUSD, 5000*3e-6) {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -283,7 +287,7 @@ func TestFigure_BreakCausedAsOneHourWrite(t *testing.T) {
 // Issue #1076: Event.CostUSD (modelinfo) and the accountant figure (tierUSD) must price the same
 // 1h-written tokens alike, for every price shape: derived, a flat 1h rate (cache_write_1h_frac:
 // 1.0, as prices.example.yaml ships) and a stated 5m rate above the derived 1h one.
-func TestTierUSDAgreesWithCostWithCacheWrite1h(t *testing.T) {
+func TestTierUSDAgreesWithStoredBill(t *testing.T) {
 	for name, p := range map[string]modelinfo.Price{
 		"derived":     accTestPrice,
 		"flat 1h":     {Input: 3e-6, CacheRead: 0.3e-6, CacheWrite: 3.75e-6, Write1hFrac: 1.0},
@@ -291,20 +295,20 @@ func TestTierUSDAgreesWithCostWithCacheWrite1h(t *testing.T) {
 	} {
 		const n = 1000
 		got := tierUSD(p, accountant.TierTokens{CacheWrite1h: n})
-		want := p.CostWithCacheWrite1h(0, 0, n, 0, n)
+		want := modelinfotest.StoredBill(p, 0, 0, n, 0, n)
 		if !accNear(got, want) {
-			t.Errorf("%s: tierUSD = %v, CostWithCacheWrite1h = %v", name, got, want)
+			t.Errorf("%s: tierUSD = %v, StoredBill = %v", name, got, want)
 		}
 	}
 }
 
 // NextRequestUSD names the 1h tier by the modelinfo TTL, not by a literal.
 func TestNextRequestUSDColdAtTheOneHourRate(t *testing.T) {
-	_, cold := NextRequestUSD(accTestPrice, 1000, 3600)
+	_, cold := NextRequestUSD(accTestPrice, "claude-sonnet-5", 1000, 0, 3600)
 	if want := 1000 * accTestPrice.CacheWrite1h(); !accNear(cold, want) {
 		t.Errorf("1h cold = %v, want %v", cold, want)
 	}
-	_, cold = NextRequestUSD(accTestPrice, 1000, 300)
+	_, cold = NextRequestUSD(accTestPrice, "claude-sonnet-5", 1000, 0, 300)
 	if want := 1000 * accTestPrice.CacheWrite; !accNear(cold, want) {
 		t.Errorf("5m cold = %v, want %v", cold, want)
 	}
@@ -330,16 +334,96 @@ func TestTierTokensCarryEveryLibraryTier(t *testing.T) {
 	}
 }
 
-// A fatal library check this host has no name for still gates the figure (issue #1077). The library
-// decides which checks are fatal; a non-fatal one does not gate.
-func TestAnUnnamedFatalCheckStillGates(t *testing.T) {
-	if got := fatalCheckFallback("some_future_check"); got != FallbackCheckOther {
-		t.Errorf("fatalCheckFallback = %q, want %q", got, FallbackCheckOther)
-	}
+// A non-fatal library check does not gate the figure. The library decides which checks are fatal (accountant.Withhold).
+func TestANonFatalCheckDoesNotGate(t *testing.T) {
 	e := switchEvent()
 	e.accRes.Checks = []accountant.CheckFailure{{Check: accountant.CheckConservation}}
 	e.PriceMode(accTestPrice, true)
 	if got := e.AccountantFallback(); got != "" {
 		t.Errorf("an informational check gated the figure: fallback %q", got)
+	}
+}
+
+// The interaction on a rescued request (accountant design §6.2) is counted in DeltaUSD and owned by
+// no component: Interaction minus InteractionCaused, at the size without context-guru. Before, the
+// dashboard ignored it while the metrics booked it.
+func TestFigure_InteractionCountsAndIsUnowned(t *testing.T) {
+	f := figOf(accountant.Result{
+		Ops: []accountant.PricedOp{{Operator: "context-guru.mask", ChangeID: "c1", Saved: accountant.TierTokens{CacheRead: 100}}},
+		CacheEffects: []accountant.CacheEffect{{Kind: accountant.EffectRescue, ChangeID: "ka:main:1",
+			Saved: accountant.TierTokens{CacheWrite5m: 200}, Caused: accountant.TierTokens{CacheRead: 200}}},
+		Interaction:       accountant.TierTokens{CacheWrite5m: 100},
+		InteractionCaused: accountant.TierTokens{CacheRead: 100},
+	})
+	ia := 100*3.75e-6 - 100*0.3e-6
+	if !accNear(f.InteractionUSD, ia) || !accNear(f.DeltaUSD, 100*0.3e-6+ia) {
+		t.Fatalf("interaction %v delta %v, want %v and %v", f.InteractionUSD, f.DeltaUSD, ia, 100*0.3e-6+ia)
+	}
+	if !accNear(f.ByComponent["mask"], 100*0.3e-6) || !accNear(f.KeepAliveSavedUSD, 200*3.75e-6-200*0.3e-6) {
+		t.Fatalf("the interaction moved into a component or the rescue: %+v", f)
+	}
+	if got := f.TokByComponent[InteractionComponent]; got.Saved.CacheWrite5m != 100 || got.Caused.CacheRead != 100 {
+		t.Fatalf("interaction tokens %+v", got)
+	}
+	if g := figOf(accountant.Result{Ops: []accountant.PricedOp{{Operator: "context-guru.mask", Saved: accountant.TierTokens{Input: 1}}}}); g.InteractionUSD != 0 {
+		t.Fatalf("no interaction, figure %v", g.InteractionUSD)
+	}
+}
+
+// #1465: the dashboard row, /stats and the metrics push all gate with accountant.Withhold. A sum failure that no
+// operation claims (Check.Claims 0) books on the row, and a claimed one is withheld. The row and the gate that /stats
+// uses (accrec.Gate) agree with Withhold, which the push calls.
+func TestSumFailureGateIsWithholdOnTheRowAndTheLedgerAndThePush(t *testing.T) {
+	zero, one := 0, 1
+	for name, tc := range map[string]struct {
+		claims *int
+		want   string
+	}{"unclaimed": {&zero, ""}, "claimed": {&one, FallbackCheckSum}} {
+		t.Run(name, func(t *testing.T) {
+			e := switchEvent()
+			e.accRes.Checks = []accountant.CheckFailure{{Check: accountant.CheckSum, Section: accountant.SectionMessages, Claims: tc.claims}}
+			e.PriceMode(accTestPrice, true)
+			if got := e.AccountantFallback(); got != tc.want {
+				t.Errorf("row fallback %q, want %q", got, tc.want)
+			}
+			reason, _ := accrec.Gate(*e.accRes, accountant.USDFigure{}, accrec.GateIn{
+				Rows: []accrec.GateRow{{Name: "mask", Acted: true}, {Name: "idle"}}})
+			// The gate also refuses a figure with no component entry; the library's reasons are what must agree.
+			if tc.want == "" && reason == FallbackCheckSum || tc.want != "" && reason != tc.want {
+				t.Errorf("accrec.Gate (the /stats gate) reason %q, want %q", reason, tc.want)
+			}
+			if got := accountant.Withhold(*e.accRes); got != tc.want {
+				t.Errorf("the push's Withhold %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A rescued request with an interaction AND a tool-deferral search turn: the search spend comes off the
+// total once, and the rows still add up to it. The counted total (DeltaUSD plus the interaction) must not
+// overwrite the spend subtraction.
+func TestAccountantFigureInteractionAndDeferSpendTogether(t *testing.T) {
+	e := &Event{Model: "m", FreshInput: 1000, CacheRead: 20_000, OutputTokens: 100}
+	e.SetAccountant(accountant.Result{
+		Ops: []accountant.PricedOp{
+			{Operator: "context-guru.tooldefer", ChangeID: "cg:tooldefer:x", Saved: accountant.TierTokens{CacheRead: 5000}},
+			{OpID: "s", Kind: accountant.KindSpend, Operator: "context-guru.tooldefer",
+				Call: &accountant.ModelCall{Usage: accountant.CallUsage{Output: 400}}},
+		},
+		Interaction:       accountant.TierTokens{CacheWrite5m: 300},
+		InteractionCaused: accountant.TierTokens{CacheRead: 300},
+	})
+	f := e.AccountantFigure(accTestPrice)
+	spend := 400 * 15e-6
+	want := 5000*0.3e-6 - spend + f.InteractionUSD
+	if f.InteractionUSD == 0 || !accNear(f.DeltaUSD, want) {
+		t.Fatalf("DeltaUSD %v, want saving - spend + interaction = %v (interaction %v)", f.DeltaUSD, want, f.InteractionUSD)
+	}
+	var rows float64
+	for _, v := range f.ByComponent {
+		rows += v
+	}
+	if !accNear(rows+f.EndedBreakUSD+f.InteractionUSD, f.DeltaUSD) {
+		t.Fatalf("rows %v + ended %v + interaction %v do not add up to delta %v", rows, f.EndedBreakUSD, f.InteractionUSD, f.DeltaUSD)
 	}
 }

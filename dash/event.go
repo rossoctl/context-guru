@@ -2,9 +2,10 @@ package dash
 
 import (
 	"context"
-	"strings"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/tokens"
@@ -261,7 +262,7 @@ type Event struct {
 	BypassBytes int `json:"-"`
 	// BilledTokenFactor is the tokenizer correction applied to this row's COUNTERFACTUAL
 	// dollars — baseline_cost_usd's delta and every request_components.saved_usd. It is
-	// tokens.BilledDeltaFactor(Model), resolved once in Price.
+	// tokens.LegacyFactor(Model), resolved once in Price.
 	//
 	// It is published rather than folded in silently: this factor is the whole difference
 	// between what the dashboard reported before #240 and after it, and a reader who sees a
@@ -405,6 +406,15 @@ type Event struct {
 	// query that reads them together rather than frozen into a second column that could
 	// disagree with them. See DB.DeclFilterSavings.
 	FilteredDeclTokens int `json:"filtered_decl_tokens"`
+	// FilteredDeclBytes is the bytes the declaration filter removed (#1533): the same removal as
+	// FilteredDeclTokens, in the unit the accountant's request ratio converts. A count. 0 is unknown.
+	FilteredDeclBytes int `json:"filtered_decl_bytes,omitempty"`
+	// SweepExpandBytes is the bytes the sweep's expands restored: SweepExpandTokens, in bytes (#1533). 0 is unknown.
+	SweepExpandBytes int `json:"sweep_expand_bytes,omitempty"`
+	// Ratio is the request's own ratio, as the accountant built it (Result.Ratio): the provider's billed tokens
+	// over the bytes of the forwarded text, and whether the media price was cut to the bill. Three counts, no text
+	// (#1533). Known is false when the request has no Result. Not serialized: the store writes it.
+	Ratio accrec.RatioCounts `json:"-"`
 	// DeclDigest is the declaration set this request carried (tool_declarations.digest).
 	DeclDigest string `json:"decl_digest,omitempty"`
 
@@ -457,8 +467,9 @@ type Event struct {
 	// ManualPing marks a keep-alive row the USER asked for (POST /api/me/cache/ping). It stays a
 	// KeepAlive row — real spend, a real refresh of the provider's entry — and carries strategy id
 	// "manual"; this flag is what every strategy ledger filters on, so a button press never lands
-	// in a strategy's net. ManualSavedUSD is the cache write it avoided (gross; 0 when the ping
-	// read nothing). Its cost is CostUSD, as for any ping.
+	// in a strategy's net. ManualSavedUSD is an ESTIMATE of the cache write it avoided (gross). Only a row
+	// written before #1460 holds one; a newer row holds 0, because the accountant credits the rescue on the
+	// thread's next real request. Its cost is CostUSD, as for any ping.
 	ManualPing     bool    `json:"manual_ping,omitempty"`
 	ManualSavedUSD float64 `json:"manual_saved_usd,omitempty"`
 	// SinceLastMs is the gap from this session's previous REAL request, in milliseconds.
@@ -501,9 +512,10 @@ type Event struct {
 	// client drops a search sent beside another tool call, and the model searches again),
 	// DeferLoaded the distinct tools they loaded, and DeferWrongGuesses the wrong guesses as
 	// tooldefer.WrongGuesses counts them: a tool this request deferred that a search loaded and no
-	// earlier message had loaded. DeferGrossUSD and DeferNetUSD are the ledger's
-	// prices (tooldefer.Price): gross is what the deferred definitions would have cost, net takes
-	// off the names list and the search costs. Both 0 when the model has no price.
+	// earlier message had loaded. DeferGrossUSD, DeferCostUSD and DeferNetUSD are the accountant's
+	// figure for the tooldefer component (#1441), set by PriceMode: net is the figure (the definitions left out, the
+	// tier re-rate, less the names list and the search turns), gross is its saved side, cost is gross less net. All 0
+	// when the request has no accountant figure (an unpriced model, a held estimate).
 	DeferTokens          int `json:"defer_tokens,omitempty"`
 	DeferListTokens      int `json:"defer_list_tokens,omitempty"`
 	DeferSearches        int `json:"defer_searches,omitempty"`
@@ -517,16 +529,8 @@ type Event struct {
 	DeferLoaded           int     `json:"defer_loaded,omitempty"`
 	DeferWrongGuesses     int     `json:"defer_wrong_guesses,omitempty"`
 	DeferGrossUSD         float64 `json:"defer_gross_usd,omitempty"`
-	// DeferCostUSD is the ledger's own cost of the deferral, gross less the ledger's net: the names list and the
-	// searches. It is set from the ledger before PriceMode can move the net, and the Tools page reads it, because
-	// gross less the stored net is not a cost on a request the accountant priced.
-	DeferCostUSD float64 `json:"defer_cost_usd,omitempty"`
-	DeferNetUSD  float64 `json:"defer_net_usd,omitempty"`
-	// DeferSearchUSD is the part of the ledger's cost that no body shows: the searches and the loaded
-	// definitions (tooldefer.Money.SearchCost). The accountant prices the deferral itself from the bodies (R56),
-	// so on a priced request PriceMode sets DeferNetUSD to the library's tooldefer row minus this cost, and takes
-	// that row out of the baseline. Not stored.
-	DeferSearchUSD float64 `json:"-"`
+	DeferCostUSD          float64 `json:"defer_cost_usd,omitempty"`
+	DeferNetUSD           float64 `json:"defer_net_usd,omitempty"`
 	// Backend is which of Bob's backends answered: "A", "B", "other" (the reply's marks match
 	// neither) or "" (not Bob's model route, or no id and no usage). A short label made from the
 	// reply's id shape and usage fields. The id itself is never stored.
@@ -595,6 +599,11 @@ type Event struct {
 	// CacheMissCause says what changed on a miss that is not hit, cold_start or ttl_expiry.
 	// Set only from a measured comparison (Cause* constants). "" when nothing was measured.
 	CacheMissCause string `json:"cache_miss_cause,omitempty"`
+	// PrefixCompared says that the thread had an earlier request to compare this one with, so an
+	// empty CacheMissCause means "nothing differed", not "nothing to compare with" (for example,
+	// the first request of a live thread after a restart). Not persisted: only the live metric
+	// llm_cache_misses_total reads it.
+	PrefixCompared bool `json:"-"`
 	// SystemHash is the system prompt's hash, for the prefix comparison only. Not persisted.
 	SystemHash string `json:"-"`
 
@@ -712,6 +721,9 @@ type CompRow struct {
 	Skipped     bool   `json:"skipped"`
 	SavedGross  int    `json:"saved_gross"`
 	SavedUnique int    `json:"saved_unique"`
+	// SavedBytes is the same removal as SavedGross in bytes (#1533): the sum of the component's changes, before minus
+	// after. A count. 0 is unknown.
+	SavedBytes int `json:"saved_bytes,omitempty"`
 	// SavedUSD is this component's share of the request's baseline delta, in dollars,
 	// priced at write time from the request's OWN model and the tier the request itself
 	// paid. Set by the accountant library (PriceMode); the per-component figures sum to the
@@ -830,6 +842,7 @@ func (e *Event) FromTrace(tr apply.Trace, uniqueSaved map[string]int) {
 	e.SplitStableTokens, e.SplitTailHash = tr.SplitStableTokens, tr.SplitTailHash
 	e.CacheTTL = tr.CacheTTL
 	e.FilteredDeclTokens = tr.FilteredDeclTokens
+	e.FilteredDeclBytes = tr.FilteredDeclBytes
 	e.RestoredTokens = tr.RestoredTokens
 	if tr.Bypassed {
 		e.Mode = ModeBypass
@@ -838,6 +851,7 @@ func (e *Event) FromTrace(tr apply.Trace, uniqueSaved map[string]int) {
 	}
 	if tr.Run != nil {
 		e.TokensBefore, e.TokensAfter = tr.Run.TokensBefore, tr.Run.TokensAfter
+		opBytes := removedBytesByOperator(tr.Ops)
 		for _, r := range tr.Run.Components {
 			row := CompRow{
 				Component:  r.Component,
@@ -845,6 +859,7 @@ func (e *Event) FromTrace(tr apply.Trace, uniqueSaved map[string]int) {
 				Reverted:   r.Reverted,
 				Skipped:    r.Skipped,
 				SavedGross: r.Saved(),
+				SavedBytes: opBytes[accwire.Operator(r.Component)],
 				DurationMs: r.DurationMs,
 			}
 			row.Mutated = !r.Reverted && !r.Skipped
@@ -990,6 +1005,8 @@ func (e *Event) PriceCG(prices modelinfo.Pricer, main modelinfo.Price, mainPrice
 		e.CGLLMCostUSD, e.CGCostUnpriced = 0, true
 		return
 	}
+	// The calls bill at the rates of THEIR prompt size, as priceCost does for the request.
+	p = p.At(modelinfo.PromptTokens(e.CGFresh, e.CGCacheRead, e.CGCacheWrite))
 	e.CGLLMCostUSD = p.Cost(e.CGFresh, e.CGCacheRead, e.CGCacheWrite, e.CGOutput)
 	e.CGCostUnpriced = false
 }
@@ -1008,11 +1025,17 @@ func (e *Event) priceCost(p modelinfo.Price, accountingComplete bool) bool {
 	}
 	e.TokenAccounting = AccountingComplete
 	e.Currency = p.Unit()
+	// The request bills at the rates of ITS prompt size (a long prompt can sit in a dearer tier).
+	p = p.At(modelinfo.PromptTokens(e.FreshInput, e.CacheRead, e.CacheWrite))
 	// Resolve the tokenizer correction ONCE per request. It is kept for the read-time passes that
 	// price a stored row's tokens (ComponentSavedUSD); CostUSD below is untouched by it.
-	e.BilledTokenFactor, e.BilledTokenFactorMeasured = tokens.BilledDeltaFactor(e.Model)
-	// See Price.CostWithCacheWrite1h for the one-hour write premium this folds in.
-	e.CostUSD = p.CostWithCacheWrite1h(e.FreshInput, e.CacheRead, e.CacheWrite, e.OutputTokens, e.CacheWrite1h)
+	e.BilledTokenFactor, e.BilledTokenFactorMeasured = tokens.LegacyFactor(e.Model)
+	// The accountant prices the bill (RequestCost): the rates of the prompt size, every write at the 5-minute
+	// rate, and the one-hour part with its premium on top. The proxy's live cost and the keeper's ping cost
+	// call the same function, so the three give the same bits.
+	e.CostUSD, _ = accountant.RequestCost(accountant.RequestCostInput{Model: e.Model,
+		Billed: accountant.Usage{Input: int(e.FreshInput), CacheRead: int(e.CacheRead), CacheWrite: int(e.CacheWrite), CacheWrite1h: int(e.CacheWrite1h)},
+		Output: int(e.OutputTokens), PromptTokens: modelinfo.PromptTokens(e.FreshInput, e.CacheRead, e.CacheWrite)}, modelinfo.OnePrice{Model: e.Model, Price: p})
 	if e.FallbackRateCostUSD = p.FallbackCost(e.CacheRead); e.FallbackRateCostUSD > e.CostUSD {
 		e.FallbackRateCostUSD = e.CostUSD // a part of the cost, never more (dash's min is for ints)
 	}
@@ -1092,10 +1115,12 @@ func (e *Event) sweepWarmRewriteUSD(p modelinfo.Price, component string) float64
 	if e.CacheWrite > 0 && e.CacheWrite < n {
 		n = e.CacheWrite
 	}
-	if n <= 0 || p.CacheWrite <= p.CacheRead {
+	if n <= 0 {
 		return 0
 	}
-	return float64(n) * (p.CacheWrite - p.CacheRead)
+	// The accountant owns the miss formula: the write rate minus the read rate, never below zero.
+	usd, _ := accountant.MissCost(accountant.MissInput{Model: e.Model, Prefix: n, PromptTokens: modelinfo.PromptTokens(e.FreshInput, e.CacheRead, e.CacheWrite)}, modelinfo.OnePrice{Model: e.Model, Price: p})
+	return usd
 }
 
 // SummarizerComponents is THE list of pipeline components whose removals are EARLIER transcript:
@@ -1194,28 +1219,18 @@ func (e *Event) AttributeCache(seenSession, seenModel bool, sinceLastMs int64, t
 // CachePrefixChangeReason marks the miss as caused by a changed prefix.
 func (e *Event) CachePrefixChangeReason() { e.CacheMissReason = CachePrefixChange }
 
-// AgentFor classifies a client User-Agent into an agent family so the dashboard
-// can filter by application.
-func AgentFor(ua string) string { return agentFromUserAgent(ua) }
-
-// agentFromUserAgent classifies the client into an agent family so the dashboard
-// can filter by application. Unknown clients keep their raw first token rather
-// than being lumped into "other" — a filter is useless if everything is "other".
-func agentFromUserAgent(ua string) string {
-	l := strings.ToLower(ua)
-	for _, known := range []string{"claude-code", "claude-cli", "codex", "cursor", "cline", "aider", "gemini-cli", "bob"} {
-		if strings.Contains(l, known) {
-			return known
+// removedBytesByOperator is the bytes each operator removed on this request: the sum of its operations' before size minus
+// after size, never below 0 for one operation. Trace.Ops holds only the changes that were applied and kept on the wire
+// (a change the writeback discarded is not in it, and neither is a rewrite that is not sent), so these bytes are paired
+// with what the request's ratio was measured on: the forwarded body. They are the sizes the accountant is given, in wire
+// bytes. A dry-run operation (observe mode) changed nothing and counts 0.
+func removedBytesByOperator(ops []accountant.Operation) map[string]int {
+	out := map[string]int{}
+	for _, op := range ops {
+		if op.Kind != accountant.KindRewrite || op.DryRun {
+			continue
 		}
+		out[op.Operator] += max(op.SizeBefore.Bytes-op.SizeAfter.Bytes, 0)
 	}
-	if l == "" {
-		return "unknown"
-	}
-	if i := strings.IndexAny(l, "/ "); i > 0 {
-		return l[:i]
-	}
-	if len(l) > 32 {
-		return l[:32]
-	}
-	return l
+	return out
 }

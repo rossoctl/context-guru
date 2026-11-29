@@ -8,6 +8,7 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
@@ -147,11 +148,16 @@ func newKeeperWith(h *Handler, o keepalive.Options) *keeper {
 func (h *Handler) dispatcher() *Dispatcher {
 	if h.dispatch == nil {
 		h.dispatch = NewDispatcher(h.client)
-		h.dispatch.price = func(ctx context.Context, _, model string, _ int64) (keepalive.Price, bool) {
+		h.dispatch.price = func(ctx context.Context, _, model string, promptTokens int64) (keepalive.Price, bool) {
 			if h.opts.Prices == nil {
 				return keepalive.Price{}, false
 			}
-			return h.opts.Prices.Price(ctx, model)
+			p, ok := h.opts.Prices.Price(ctx, model)
+			if !ok {
+				return p, false
+			}
+			// The rates of the prompt size the caller names (0 or unknown: the base rates).
+			return p.At(promptTokens), true
 		}
 	}
 	return h.dispatch
@@ -349,7 +355,10 @@ func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *T
 			k.depart(tn.ID, session, threadID)
 		}
 	}()
-	// NO AUDIT SINK, NO RETENTION. An audit control that --dashboard silently removes is not a
+	cl := agent.Identify(r.Header)
+	// NO AUDIT SINK, NO RETENTION, in hosted mode only (#1457; mayHold). In single-tenant mode the
+	// proxy holds only the user's own credential, in its own memory, with no sink needed. The rest
+	// of this note describes the hosted rule. An audit control that --dashboard silently removes is not a
 	// control, and this is the one that makes the whole credential arrangement reviewable. Given
 	// the choice between an unconditional second sink and refusing to hold anything we cannot
 	// account for, this takes the second: it is three lines instead of a parallel writer, and it
@@ -375,7 +384,7 @@ func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *T
 		(client != "" && k.endedAfter(tn.ID, client, startedAt)))
 	pol := tn.Cache
 	applied := ""
-	if ended || k.h == nil || k.h.rec == nil {
+	if ended || !k.mayHold() {
 		pol = keepalive.Policy{}
 	} else {
 		// A learned campaign (predictive.go) scores every finished response of its tenant, in
@@ -391,7 +400,7 @@ func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *T
 				arr = u.Live.Arrival
 			}
 			pdec, pdecOK = k.predictiveDecide(arr, !tn.Cache.KeepAlive, tn.ID, session, threadID,
-				string(provider), startedAt, body, r.UserAgent(), u)
+				string(provider), startedAt, body, cl, u)
 		}
 		// The wait-cause windows, today's reading against the wide one, are keepalive.ResolveWithWindows.
 		// This host supplies the tracker, the request's usage and its own strategy, campaign and override.
@@ -400,7 +409,7 @@ func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *T
 			Account: pol, Tracked: tracked, OpenAI: provider == bschemas.OpenAI,
 			Subagent: keepalive.IsSubagentThread(threadID), Open: open, Prefix: u.CacheRead + u.CacheWrite,
 			CauseOf: func(o *keepalive.TaskCounts) string {
-				return k.Keeper.WaitingFor(wkey, u.ToolUseNames, u.ToolUseIncomplete, u.StopReason, usageOK, o)
+				return k.Keeper.WaitingFor(wkey, cl, u.ToolUseNames, u.ToolUseIncomplete, u.StopReason, usageOK, o)
 			},
 			OneHourTier: func() bool {
 				return k.Keeper.OneHourTier(wkey, body, keepalive.Usage{FreshInput: u.FreshInput, CacheRead: u.CacheRead,
@@ -429,7 +438,7 @@ func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *T
 		Usage: keepalive.Usage{FreshInput: u.FreshInput, CacheRead: u.CacheRead,
 			CacheWrite: u.CacheWrite, Output: u.Output, CacheWrite1h: u.CacheWrite1h,
 			StopReason: u.StopReason},
-		UsageOK: usageOK, PrefixRewritten: u.PrefixRewritten, ToolUseNames: u.ToolUseNames, ToolUseIncomplete: u.ToolUseIncomplete, OpenTasks: open, Policy: pol, Tag: applied, Agent: r.UserAgent(), Preset: tn.Preset,
+		UsageOK: usageOK, PrefixRewritten: u.PrefixRewritten, ToolUseNames: u.ToolUseNames, ToolUseIncomplete: u.ToolUseIncomplete, OpenTasks: open, Policy: pol, Tag: applied, Identity: cl, Preset: tn.Preset,
 		Header: r.Header, Store: tn.Store, Emitter: tn.Pipe.Emitter(),
 		Hold: func() dispatch.Ref { return k.d.hold(key, up, r.Header) }}
 	plan := &keepalive.PlanInForce{}
@@ -463,20 +472,25 @@ func (k *keeper) readSetsTTL(provider bschemas.ModelProvider, endpoint, route, m
 	return k != nil && k.Keeper != nil && k.Keeper.ReadSetsTTL(provider, endpoint, route, model, pinged)
 }
 
-// canPing reports whether the keep-alive can ping a thread of this session on this tenancy: the kill
-// switch is off, an audit sink exists, the provider is not OpenAI (the sweep's question is Anthropic
-// only), and the resolved policy (account, manager strategy, session override) is on. It is the
+// canSweepAtPing reports whether the sweep can ask its question at a keep-alive ping of a thread of this
+// session on this tenancy. It is not the keeper's own "can ping" answer: the keeper also pings OpenAI
+// (the Responses route, GPT-5.6+), and this is false for OpenAI because the sweep's question is
+// Anthropic only. It is true when the kill switch is off, the host may hold a credential (mayHold: an
+// audit sink exists, or the proxy is single-tenant), the provider is not OpenAI, and the resolved
+// policy (account, manager strategy, session override) is on. It is the
 // record-time gate, evaluated before the request goes out and without a campaign decision (that one
 // needs the response), so a thread a learned campaign would turn on later gets a plain ping. That is
 // the safe direction: nothing extra is kept for it.
-func (k *keeper) canPing(tn *Tenancy, session, threadID string, provider bschemas.ModelProvider) bool {
-	if k == nil || tn == nil || k.h == nil || k.h.rec == nil || keepAliveDisabled() ||
+func (k *keeper) canSweepAtPing(tn *Tenancy, session, threadID string, provider bschemas.ModelProvider) bool {
+	if k == nil || tn == nil || !k.mayHold() || keepAliveDisabled() ||
 		provider == bschemas.OpenAI || session == "" {
 		return false
 	}
 	// The wait cause is not known yet, so the windows count, as before #858: for an unknown wait the
 	// pessimistic answer is the safe one. A tool wait outside a window then registers no conversation copy
-	// and still gets its plain ping; it loses only the sweep substitute. A copy is content kept in memory.
+	// for the ping and still gets its plain ping; it loses only the sweep substitute. A copy is content kept
+	// in memory. (With the sweep's warm on, a copy may exist for the warm question alone; a ping never
+	// reads it.)
 	pol, _ := k.resolvePolicy(tn, session, provider, tn.Cache, predDecision{}, false)
 	return keepalive.CanKeepAlive(pol, func() bool {
 		return k.Keeper.ToolSeen(keepalive.Key{Tenant: tn.ID, Session: session, Thread: threadID})
@@ -644,4 +658,15 @@ func (h *Handler) DashWaitPolicy() func(tenantID string) keepalive.Policy {
 		}
 		return keepalive.EffectiveWaitPlan(c, strategies, tn.ID, now, campaignOn)
 	}
+}
+
+// mayHold reports whether this proxy may keep a caller's credential in memory for pings. The rule
+// is keepalive.MayHoldCredentials: hosted (multi-tenant) mode needs an audit sink, which is a
+// recorder here; a single-tenant proxy does not. The hosted signal is the tenant source, the same
+// one the rest of the proxy reads (Options.Tenants). A nil host holds nothing.
+func (k *keeper) mayHold() bool {
+	if k == nil || k.h == nil {
+		return false
+	}
+	return keepalive.MayHoldCredentials(func() bool { return k.h.opts.Tenants != nil }, k.h.rec != nil)
 }

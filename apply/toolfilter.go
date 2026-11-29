@@ -109,6 +109,7 @@ import (
 
 	"github.com/rossoctl/context-guru/internal/skills"
 	"github.com/rossoctl/context-guru/internal/tokens"
+	"github.com/rossoctl/context-guru/schema"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -121,16 +122,17 @@ import (
 // remove holds exact declaration names, plus the bare form `mcp__<server>` which stands for
 // every tool of that MCP server — the unit a user actually adds and removes.
 func filterDeclarations(body []byte, remove []string) (out []byte, removedTokens, removed int) {
-	return filterDeclarationsWithAdapter(body, remove, chatEnvelopeAdapter{})
+	out, removedTokens, removed, _ = filterDeclarationsWithAdapter(body, remove, chatEnvelopeAdapter{})
+	return
 }
 
-func filterDeclarationsWithAdapter(body []byte, remove []string, wire envelopeAdapter) (out []byte, removedTokens, removed int) {
+func filterDeclarationsWithAdapter(body []byte, remove []string, wire envelopeAdapter) (out []byte, removedTokens, removed, removedBytes int) {
 	if len(remove) == 0 {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
 	tools := gjson.GetBytes(body, "tools")
 	if !tools.IsArray() {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
 	names, servers := removeSets(remove)
 	arr := tools.Array()
@@ -140,16 +142,17 @@ func filterDeclarationsWithAdapter(body []byte, remove []string, wire envelopeAd
 	cand := make([]bool, len(arr))
 	any := false
 	for i, t := range arr {
-		n := declName(t)
+		n := schema.ToolDeclName(t)
 		if n == "" {
 			continue
 		}
-		if names[n] || (servers[mcpServer(n)] && mcpServer(n) != "") {
+		lt := labelledMCPType(t)
+		if names[n] || (servers[mcpServer(n)] && mcpServer(n) != "") || (lt != "" && names[lt]) {
 			cand[i], any = true, true
 		}
 	}
 	if !any {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
 	// A pending call for a tool we are about to un-declare: leave this request alone.
 	//
@@ -162,14 +165,14 @@ func filterDeclarationsWithAdapter(body []byte, remove []string, wire envelopeAd
 	// turn an account switches the filter ON mid-session, which re-anchors once by
 	// definition.
 	if wire.pendingCallFor(body, names, servers) {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
 	// Pass 2: the prose gate (hazard 2 above), on candidates only.
 	prose := wire.proseRegion(body)
 	forced := forcedToolName(body)
 	kept := make([]string, 0, len(arr))
 	for i, t := range arr {
-		n := declName(t)
+		n := schema.ToolDeclName(t)
 		switch {
 		case !cand[i]:
 		case n == forced:
@@ -185,19 +188,30 @@ func filterDeclarationsWithAdapter(body []byte, remove []string, wire envelopeAd
 			continue
 		}
 		removedTokens += tokens.Count(t.Raw)
+		removedBytes += len(t.Raw) // the declaration as serialized in the body, the unit of the accountant's ratio (#1533)
 		removed++
 	}
 	// An empty `tools` is not the same request with less in it — a body that declares a
 	// catalogue and a body that declares none are different shapes to the provider, and
 	// some reject the empty array outright. Never produce one.
 	if removed == 0 || len(kept) == 0 {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
 	next, err := sjson.SetRawBytes(body, "tools", []byte("["+strings.Join(kept, ",")+"]"))
 	if err != nil {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
-	return next, removedTokens, removed
+	return next, removedTokens, removed, removedBytes
+}
+
+// labelledMCPType is the type of a Responses `mcp` tool that names itself by `server_label`, or "".
+// Before the label was the name, such a tool was matched by its type, so a configured entry "mcp"
+// removed every one of them. That entry keeps working.
+func labelledMCPType(t gjson.Result) string {
+	if schema.ToolFnName(t) != "" || t.Get("mcp_server_name").String() != "" || t.Get("server_label").String() == "" {
+		return ""
+	}
+	return t.Get("type").String()
 }
 
 // removeSets splits the configured list into exact names and whole-server entries, and drops the
@@ -246,23 +260,6 @@ func mcpServer(n string) string {
 		return ""
 	}
 	return rest[:i]
-}
-
-// declName reads a tool declaration's name in either dialect. Anthropic server tools
-// (`web_search_*`, the mcp_toolset connector) name themselves through `type` or
-// `mcp_server_name` instead, and are matched the same way the inventory reports them so a
-// suggestion and a removal talk about the same string.
-func declName(t gjson.Result) string {
-	if n := t.Get("name").String(); n != "" {
-		return n
-	}
-	if n := t.Get("function.name").String(); n != "" {
-		return n
-	}
-	if n := t.Get("mcp_server_name").String(); n != "" {
-		return n
-	}
-	return t.Get("type").String()
 }
 
 // forcedToolName is the tool `tool_choice` requires, in either dialect, or "".
@@ -464,10 +461,11 @@ func identByte(prose string, i int) bool {
 // Fails open on everything: no listing, no terminator, a body shape it does not recognise, a
 // re-encode that errors — all return the input untouched and a saving of zero.
 func filterSkillListing(body []byte, remove []string) (out []byte, removedTokens, removed int) {
-	return filterSkillListingWithAdapter(body, remove, chatEnvelopeAdapter{})
+	out, removedTokens, removed, _ = filterSkillListingWithAdapter(body, remove, chatEnvelopeAdapter{})
+	return
 }
 
-func filterSkillListingWithAdapter(body []byte, remove []string, wire envelopeAdapter) (out []byte, removedTokens, removed int) {
+func filterSkillListingWithAdapter(body []byte, remove []string, wire envelopeAdapter) (out []byte, removedTokens, removed, removedBytes int) {
 	drop := map[string]bool{}
 	for _, r := range remove {
 		if n := strings.TrimPrefix(r, skills.RemovePrefix); n != r && n != "" {
@@ -475,18 +473,18 @@ func filterSkillListingWithAdapter(body []byte, remove []string, wire envelopeAd
 		}
 	}
 	if len(drop) == 0 {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
 	// Which message holds the listing, and — when its content is an array — which block. The
 	// FIRST match. skills.Locate is the one finder, and dash's reader calls it too, so the page and
 	// the filter describe the same listing on a body that somehow carries two.
 	path, text := wire.skillListingPath(body)
 	if path == "" {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
 	i := strings.Index(text, skills.Header)
 	if i < 0 {
-		return body, 0, 0 // path said there was one: refuse rather than guess
+		return body, 0, 0, 0 // path said there was one: refuse rather than guess
 	}
 	head := text[:i+len(skills.Header)]
 	rest := text[i+len(skills.Header):]
@@ -503,22 +501,23 @@ func filterSkillListingWithAdapter(body []byte, remove []string, wire envelopeAd
 		}
 	}
 	if len(drop) == 0 {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
 	for _, e := range l.Entries {
 		if drop[e.Name] {
 			removedTokens += tokens.Count(l.Text(e))
+			removedBytes += jsonStringLen(l.Text(e)) // as the body writes it: the escapes count
 		}
 	}
 	next, n := l.Without(drop)
 	if n == 0 {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
 	nb, err := sjson.SetBytes(body, path, head+next+tail)
 	if err != nil {
-		return body, 0, 0
+		return body, 0, 0, 0
 	}
-	return nb, removedTokens, n
+	return nb, removedTokens, n, removedBytes
 }
 
 // skillListingPath finds the listing: the sjson path of the string that holds it, and that
@@ -533,4 +532,16 @@ func skillListingPath(body []byte) (string, string) {
 
 func (chatEnvelopeAdapter) skillListingPath(body []byte) (string, string) {
 	return skills.Locate(body) // the one rule, shared with dash's reader
+}
+
+// jsonStringLen is the bytes a string takes inside a JSON string in the body (the quotes not counted), written by the
+// same encoder the body is rewritten with (sjson), so control characters and quotes count as escapes and non-ASCII
+// text counts as its UTF-8 bytes.
+func jsonStringLen(s string) int {
+	const frame = len(`{"k":""}`)
+	b, err := sjson.SetBytes([]byte(`{}`), "k", s)
+	if err != nil {
+		return len(s)
+	}
+	return len(b) - frame
 }

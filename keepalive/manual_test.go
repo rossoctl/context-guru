@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/tidwall/gjson"
@@ -62,7 +63,7 @@ func TestPingNowSendsOneOrdinaryPingAndReportsItAsManual(t *testing.T) {
 	k, sink, clock := manualKeeper(t)
 	fd := fakeOf(k)
 
-	res, err := k.PingNow(ManualRequest{Key: sess1, MinGap: 30 * time.Second, RewriteUSD: 0.18})
+	res, err := k.PingNow(ManualRequest{Key: sess1, MinGap: 30 * time.Second})
 	if err != nil {
 		t.Fatalf("PingNow: %v", err)
 	}
@@ -84,8 +85,8 @@ func TestPingNowSendsOneOrdinaryPingAndReportsItAsManual(t *testing.T) {
 		t.Fatalf("reports = %d, want 1", len(reps))
 	}
 	r := reps[0]
-	if !r.Manual || r.Strategy != "manual" || r.RewriteUSD != 0.18 || r.CostUSD != res.CostUSD {
-		t.Errorf("report = %+v, want Manual, strategy \"manual\", the avoided rewrite and the ping's cost", r)
+	if !r.Manual || r.Strategy != "manual" || r.CostUSD != res.CostUSD {
+		t.Errorf("report = %+v, want Manual, strategy \"manual\", and the ping's cost; the answer says pending; the report holds no estimate", r)
 	}
 }
 
@@ -151,7 +152,7 @@ func TestPingNowHonoursThePerPingCeiling(t *testing.T) {
 	k, _, _ := manualKeeper(t)
 	k.mu.Lock()
 	for _, e := range k.live {
-		e.pingUSD = e.pol.Ceiling() + 1
+		e.missUSD, e.pingUSD = 1, 2 // a ping that costs more than the miss it protects
 	}
 	k.mu.Unlock()
 	if _, err := k.PingNow(ManualRequest{Key: sess1}); !errors.Is(err, ErrTooCostly) {
@@ -207,15 +208,15 @@ func TestPingNowCreditsNothingWhenThePingMissed(t *testing.T) {
 	fakeOf(k).setResp(func(DispatchRequest) (Usage, int, error) {
 		return Usage{CacheWrite: 48576, Output: 1}, http.StatusOK, nil
 	})
-	res, err := k.PingNow(ManualRequest{Key: sess1, RewriteUSD: 0.18})
+	res, err := k.PingNow(ManualRequest{Key: sess1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Usage.CacheRead != 0 {
 		t.Fatalf("usage = %+v", res.Usage)
 	}
-	if r := sink.all()[0]; r.RewriteUSD != 0 {
-		t.Errorf("a ping that wrote credited a rewrite of %v", r.RewriteUSD)
+	if r := sink.all()[0]; r.CacheWrite == 0 || r.CacheRead != 0 {
+		t.Errorf("report = %+v, want a ping that wrote", r)
 	}
 }
 
@@ -230,7 +231,7 @@ func TestPingNowMovesTheRefreshClockWhenThePingReWrote(t *testing.T) {
 		return Usage{CacheWrite: 48576, Output: 1}, http.StatusOK, nil
 	})
 	at := clock.advance(20 * time.Second)
-	if _, err := k.PingNow(ManualRequest{Key: sess1, RewriteUSD: 0.18}); err != nil {
+	if _, err := k.PingNow(ManualRequest{Key: sess1}); err != nil {
 		t.Fatal(err)
 	}
 	k.mu.Lock()
@@ -423,4 +424,37 @@ func TestAPressOnAStoppedThreadChecksTheRouteAndTheCredential(t *testing.T) {
 			t.Errorf("state = %+v, want pingable", st)
 		}
 	})
+}
+
+// A ping row names the client agent.Identify found for the request, not the first token of its
+// User-Agent. A Pi request carries an OpenAI SDK User-Agent, and its ping row says "pi".
+// A host that sets no Identity gets the generic label.
+func TestPingReportCarriesTheIdentifiedClient(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		id   agent.Client
+		want string
+	}{
+		{"pi", agent.Identify(http.Header{"User-Agent": {"OpenAI/JS 5.0"}, "X-Context-Guru-Client": {"pi"}}), "pi"},
+		{"codex", agent.Identify(http.Header{"Originator": {"codex_cli_rs"}}), "codex"},
+		{"no identity", agent.Client{}, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, fd, clock := testKeeper(t)
+			fd.setPrices(proxyPricer{fixedPrice{modelinfo.Price{Input: 3e-6, Output: 15e-6, CacheRead: 3e-7, CacheWrite: 3.75e-6}}})
+			sink := &reportSink{}
+			for _, d := range []time.Duration{-time.Second, 0} {
+				k.Record(Record{Key: sess1, StartedAt: clock.now().Add(d), Body: []byte(kaBody), Provider: "anthropic",
+					Route: "/v1/messages", Status: http.StatusOK, Usage: Usage{CacheRead: 48576, CacheWrite: 1200},
+					UsageOK: true, Policy: kaPolicy(), Header: kaHeader(), Emitter: sink, Identity: tc.id, Hold: fakeOf(k).hold(sess1)})
+			}
+			if _, err := k.PingNow(ManualRequest{Key: sess1, MinGap: 30 * time.Second}); err != nil {
+				t.Fatal(err)
+			}
+			reps := sink.all()
+			if len(reps) != 1 || reps[0].Agent != tc.want {
+				t.Fatalf("reports = %+v, want one with Agent %q", reps, tc.want)
+			}
+		})
+	}
 }

@@ -303,7 +303,7 @@ func TestFinishObserveWritesTheShadowStore(t *testing.T) {
 	live, shadow := newStore(), newStore()
 	Finish(Fin{
 		Store: live, Shadow: shadow, Mode: components.ModeObserve, Session: "", ThreadID: thread.Primary,
-		UsageOK: true, Billed: 500,
+		UsageOK: true, Billed: 500, RatioTokens: 30, RatioBytes: 60,
 		ObserveSession: func() string { return "sid" },
 		ObserveThread:  func(string) thread.Result { return thread.Result{ID: "obs"} },
 	})
@@ -312,6 +312,9 @@ func TestFinishObserveWritesTheShadowStore(t *testing.T) {
 	}
 	if billedOf(shadow, store.BilledThreadPrefix+thread.Key("sid", "obs")) != "500" {
 		t.Error("shadow thread record must use the resolved observe thread")
+	}
+	if billedOf(shadow, store.RatioThreadPrefix+thread.Key("sid", "obs")) != "30:60" {
+		t.Error("shadow thread ratio missing: observe mode would keep the table")
 	}
 	if billedOf(live, store.BilledPrefix+"sid") != "" {
 		t.Error("the live store must stay clean in observe mode")
@@ -376,5 +379,74 @@ func TestFinishOrderPinsCountersBeforeBilledInput(t *testing.T) {
 	})
 	if got := join(log); got != "touch ledger counters" {
 		t.Errorf("the counters run after the ledger and before the billed-input writes: %s", got)
+	}
+}
+
+func TestRatesCarryTheTiers(t *testing.T) {
+	p := modelinfo.Price{Input: 5, Output: 30, CacheRead: 0.5, CacheWrite: 6.25}.WithTiers("gpt-5.6")
+	got := RatesOf(p)
+	if line, ok := got.LineBelow(300_000); !ok || line != 272_000 {
+		t.Fatalf("line = %d %v", line, ok)
+	}
+	if r := got.At(300_000); r.Input != 10 || r.CacheRead != 1 || r.Output != 45 {
+		t.Fatalf("rates above the line = %+v", r)
+	}
+	if _, ok := RatesOf(modelinfo.Price{Input: 5, Output: 30}).LineBelow(900_000); ok {
+		t.Fatal("a flat price has no line")
+	}
+}
+
+// TokenRates.At and Price.At pick the same tier on every prompt size, the lines and just either side.
+func TestRatesAtMatchesPriceAt(t *testing.T) {
+	for _, m := range []string{"gpt-5.6", "claude-haiku-5-5", "claude-sonnet-5-5"} {
+		p := modelinfo.Price{Input: 5, Output: 30, CacheRead: 0.5, CacheWrite: 6.25}.WithTiers(m)
+		r := RatesOf(p)
+		for _, n := range []int64{0, 1, 99_999, 100_000, 100_001, 271_999, 272_000, 272_001, 1_000_000} {
+			q := p.At(n)
+			want := components.TokenRates{Input: q.Input, Output: q.Output, CacheRead: q.CacheRead, CacheWrite: q.CacheWrite}
+			if got := r.At(n); got != want {
+				t.Fatalf("%s at %d: %+v, want %+v", m, n, got, want)
+			}
+		}
+	}
+}
+
+// #1510: a panic in one step after the response costs that step only. Every later step still runs.
+func TestFinishRunsLaterStepsAfterAPanic(t *testing.T) {
+	for _, panicIn := range []string{"touch", "ledger", "counters"} {
+		t.Run(panicIn, func(t *testing.T) {
+			ran := map[string]bool{}
+			step := func(name string) func() {
+				return func() {
+					ran[name] = true
+					if name == panicIn {
+						panic("boom " + name)
+					}
+				}
+			}
+			Finish(Fin{Store: store.NewMemory(store.Options{}), Session: "s", ThreadID: "t", UsageOK: true, Billed: 7,
+				Touch: step("touch"), Ledger: step("ledger"), Counters: step("counters")})
+			for _, n := range []string{"touch", "ledger", "counters"} {
+				if !ran[n] {
+					t.Errorf("step %s did not run after a panic in %s", n, panicIn)
+				}
+			}
+		})
+	}
+}
+
+// The thread's request ratio is kept for its next turn (#1533), only on a response with usage, and only when
+// the host has one.
+func TestFinishKeepsTheRequestRatioForTheNextTurn(t *testing.T) {
+	st := newStore()
+	key := store.RatioThreadPrefix + thread.Key("s", "t1")
+	Finish(Fin{Store: st, Session: "s", ThreadID: "t1", UsageOK: true, Billed: 100, RatioTokens: 3000, RatioBytes: 6000})
+	if got := billedOf(st, key); got != "3000:6000" {
+		t.Fatalf("ratio = %q, want 3000:6000", got)
+	}
+	Finish(Fin{Store: st, Session: "s", ThreadID: "t1", UsageOK: true, Billed: 100}) // a host with no ratio
+	Finish(Fin{Store: st, Session: "s", ThreadID: "t1", UsageOK: false, Billed: 100, RatioTokens: 1, RatioBytes: 2})
+	if got := billedOf(st, key); got != "3000:6000" {
+		t.Fatalf("ratio = %q, want the last known one to stay", got)
 	}
 }

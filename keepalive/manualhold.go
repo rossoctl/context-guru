@@ -52,7 +52,8 @@ const (
 	ReasonNotOptedIn  = "not opted in" // no automatic keep-alive and the request did not ask to be held
 	ReasonTooLarge    = "too large"    // the body is over the per-body limit (Policy.BodyLimit)
 	ReasonExpired     = "expired"      // it was held, and the hold ran out
-	ReasonOverBudget  = "over budget"  // one ping would cost more than the per-ping ceiling
+	ReasonOverBudget  = "over budget"  // one ping would cost more than the operator's own per-ping cap (keepalive_max_usd_per_ping)
+	ReasonNotWorth    = "not worth it" // the planned pings cost at least as much as the one cache miss they protect (the value rule)
 	ReasonUnsupported = "unsupported"  // a shape that cannot be pinged cheaply (thinking enabled, an unsupported route)
 	// The reasons on an account whose automatic keep-alive is ON (issue #662). None of these is
 	// "not opted in": that stays for a request that carried no opt-in and met no automatic policy.
@@ -176,15 +177,6 @@ func (k *Keeper) stoppedAndBlockedLocked(e *kaEntry, now time.Time) bool {
 		k.credIsDeadLocked(e.tenant, e.cred, e.model, now))
 }
 
-// entryCeiling is the per-ping ceiling this entry answers to: its policy's, or the one a manual-only
-// entry was admitted under.
-func (e *kaEntry) entryCeiling() float64 {
-	if e.manualOnly {
-		return e.ceiling
-	}
-	return e.pol.Ceiling()
-}
-
 // autoReleaseReason is why the keeper is letting go of an AUTOMATIC entry on its own: stopped by a
 // miss or a refusal, its planned pings spent, or no longer passing the gates. Called with k.mu held.
 func (e *kaEntry) autoReleaseReason() string {
@@ -276,4 +268,25 @@ func (k *Keeper) holdFor(ttl1h bool) time.Duration {
 		return ManualHoldMax1h
 	}
 	return k.holdMax()
+}
+
+// WarmFacts is what the keeper itself knows of one held thread's cache: the last moment its entry was
+// known refreshed, and the lifetime it was written with. A host with no dashboard reads it for the cold
+// gate of the Ping button (ManualPingBlock), where a host with a dashboard reads its thread table. ok is
+// false when the thread is not held. It returns times only: no body and no credential. Nil-safe.
+func (k *Keeper) WarmFacts(key Key) (lastTouch time.Time, ttl time.Duration, ok bool) {
+	if k == nil || key.Session == "" {
+		return time.Time{}, 0, false
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	e, held := k.live[key.id()]
+	if !held {
+		return time.Time{}, 0, false
+	}
+	last := e.refreshedAt
+	if last.IsZero() {
+		last = e.startedAt
+	}
+	return last, e.cacheTTL(), true
 }

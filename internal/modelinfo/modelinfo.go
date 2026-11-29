@@ -91,6 +91,11 @@ type Price struct {
 	// premium), and the operator Table applies the same rule. The 1-hour tier is billed only by
 	// Claude models, which use their published multiples.
 	CacheReadFallback bool `json:"-"`
+
+	// Tiers hold the rates a request bills above a prompt size (see PriceTier and At). Empty means
+	// one flat rate. A zero entry is unused. A fixed array, so Price stays comparable with ==.
+	// Not part of the wire form, so a price's JSON does not change.
+	Tiers [MaxTiers]PriceTier `json:"-"`
 }
 
 // CacheReadFor is the cache-READ rate per token for a model. This is the ONE place the rule lives.
@@ -157,29 +162,6 @@ func (p Price) Cost(fresh, cacheRead, cacheWrite, output int64) float64 {
 	// multiply and an add (FMA, as on arm64). Every platform then gives the same bits (#1128).
 	return float64(float64(fresh)*p.Input) + float64(float64(cacheRead)*p.CacheRead) +
 		float64(float64(cacheWrite)*p.CacheWrite) + float64(float64(output)*p.Output)
-}
-
-// CostWithCacheWrite1h is Cost plus the one-hour cache-write premium.
-//
-// Cost knows a single write rate — the 5-minute one, at roughly 1.25x base input — so tokens
-// the provider billed at the 1-hour tier (2.0x) are short by the difference. Derived from the
-// documented multiplier rather than from a second configured rate, because no gateway
-// publishes one: 2.0x input, minus whatever the 5m write rate is, on exactly the tokens the
-// response says were written at 1h.
-//
-// Hoisted here so dash's Event.Price and the host-level keep-alive mechanism's own cost
-// bookkeeping (proxy/keepalive.go's record1) price the SAME request shape identically instead
-// of each inlining this formula — the two had drifted apart once already (see issue #382's
-// review) when the keep-alive mechanism was decoupled from dash's event type.
-// dash.tierUSD (dash/accountant_price.go) reads the same premium (CacheWrite1hPremium).
-func (p Price) CostWithCacheWrite1h(fresh, cacheRead, cacheWrite, output, cacheWrite1h int64) float64 {
-	cost := p.Cost(fresh, cacheRead, cacheWrite, output)
-	if cacheWrite1h > 0 {
-		if premium := p.CacheWrite1hPremium(); premium > 0 {
-			cost += float64(float64(cacheWrite1h) * premium) // no FMA; see Cost
-		}
-	}
-	return cost
 }
 
 // CacheWrite1hPremium is what a token written at the 1-hour tier costs on top of the 5-minute

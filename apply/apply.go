@@ -23,8 +23,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"reflect"
 	"slices"
@@ -37,6 +39,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/internal/logging"
@@ -286,6 +289,9 @@ type Trace struct {
 	// CLIENT declared (it reads the pristine body), so a figure computed from it would keep
 	// reporting a saving for a request the filter had declined to touch.
 	FilteredDeclTokens int
+	// FilteredDeclBytes is the bytes the filter took out of the body: the same removal in the unit the accountant's
+	// request ratio converts (#1533). A count. 0 when nothing went.
+	FilteredDeclBytes int
 	// FilteredDecls is how many declarations went, for the component's own report.
 	FilteredDecls int
 	// HeadTTL1h says this request asked for the provider's ONE-HOUR cache tier on its head
@@ -371,6 +377,51 @@ func ExplicitSession(header string, body []byte, host ...string) string {
 		r := md.Get(k)
 		return r.Str, r.Type == gjson.String
 	}, host...)
+}
+
+// SessionHeader is the header a client or its plugin names the session with. It wins over every other id.
+const SessionHeader = "x-context-guru-session"
+
+// ExplicitSessionFor is the explicit session id for one request, for a host that has the request headers.
+// The order is fixed here, so every host gets the same answer:
+//
+//  1. the SessionHeader header;
+//  2. the body's own ids (session.Explicit), when the header is empty;
+//  3. the id of the agent that owns the route (route.SessionID(h), for example Bob's X-Task-Id);
+//  4. the client's own id from its headers (cl.SessionID: Codex session-id, OpenCode x-opencode-session-id).
+//
+// 3 and 4 come after every other id. A route with no agent id and a client with no id give the header
+// unchanged. cl is agent.Identify(h), computed once per request by the host.
+//
+// route may be nil (a host that has no route agent). A panic in route.SessionID gives no id for it:
+// the request keeps the session it has without one (fail open). In Cortex there is no route agent:
+// pass nil, and pass the host's own session id (pctx.SessionID) as the header value when it is set.
+func ExplicitSessionFor(h http.Header, route agent.Agent, cl agent.Client, body []byte) string {
+	sess := h.Get(SessionHeader)
+	id := routeSessionID(h, route)
+	if id == "" {
+		id = cl.SessionID
+	}
+	if id == "" {
+		return sess
+	}
+	return ExplicitSession(sess, body, id)
+}
+
+// routeSessionID is route.SessionID(h), fail open.
+func routeSessionID(h http.Header, route agent.Agent) (id string) {
+	if route == nil {
+		return ""
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			// The panic's type only: its message could hold a header value.
+			slog.Error("context-guru: recovered from panic in the agent's session id; using none",
+				"agent", fmt.Sprintf("%T", route), "panic", fmt.Sprintf("%T", rec))
+			id = ""
+		}
+	}()
+	return route.SessionID(h)
 }
 
 // BodyOpts is the full entry point: everything BodyFull takes plus the operating mode
@@ -495,7 +546,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	// here, from the one configured list, and both report into the same two counters — the
 	// component's ledger says "declarations no longer sent", and a reader does not care which of
 	// the two shapes each one had.
-	body, toolSchema, filteredTokens, filteredDecls := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
+	body, toolSchema, filteredTokens, filteredDecls, filteredBytes := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
 
 	// Mixed TTL: ask for the one-hour tier on the head's existing breakpoints. Here for the
 	// third time for the same reason as the two rewrites above — it edits `tools` and
@@ -514,7 +565,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		// set above, and a bypassed request that also lacks a messages array must still
 		// report itself as bypassed rather than as "no messages".
 		res.Body, res.Changed = body, toolSchema || filteredDecls > 0 || headTTL1h
-		tr.FilteredDeclTokens, tr.FilteredDecls = filteredTokens, filteredDecls
+		tr.FilteredDeclTokens, tr.FilteredDecls, tr.FilteredDeclBytes = filteredTokens, filteredDecls, filteredBytes
 		return res
 	}
 
@@ -555,7 +606,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	norm, slots := normalize(provider, msgs)
 	if len(norm) == 0 {
 		res.Body, res.Changed = body, systemSplit || toolSchema || filteredDecls > 0 || headTTL1h // keep the envelope rewrites even with nothing to compact
-		tr.FilteredDeclTokens, tr.FilteredDecls = filteredTokens, filteredDecls
+		tr.FilteredDeclTokens, tr.FilteredDecls, tr.FilteredDeclBytes = filteredTokens, filteredDecls, filteredBytes
 		return res
 	}
 
@@ -642,7 +693,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			// The Bob IDE's X-Task-Id header is an explicit id, like the session header. So the
 			// grace alias of a Bob IDE session is the content hash.
 			// alias (above) is always the bare content hash. It keys the cold decision's own
-			// clocks (aliasSeen, sessionTTL, RecordCacheTouch).
+			// clocks (aliasSeenState, sessionTTL, RecordCacheTouch).
 			graceAlias := graceAliasID(o.Tenant, body, norm)
 			graceAliasKey := thread.Key(graceAlias, tr.Thread.ID)
 			graceAliasParentKey := inheritKey(graceAlias, threadParent, threadInherits)
@@ -672,25 +723,44 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			// timestamp sitting unread in the store. Four turns, header present on 2 and 3:
 			// ColdCache came out [false false false TRUE] with the entry 60 s old.
 			//
-			// Reading a key we also write is safe: aliasSeen reads BEFORE it writes and runs
+			// Reading a key we also write is safe: aliasSeenState reads BEFORE it writes and runs
 			// once per request, so the value is the previous turn's, never this one's.
 			// #770: the alias session's own clocks (cg:seen:, cg:ttl:) may be on disk only,
-			// so load them before aliasSeen reads. alias and sessionID are declared above,
+			// so load them before aliasSeenState reads. alias and sessionID are declared above,
 			// beside the grace keys — the merge keeps #770's call on the bare-hash alias.
 			if alias != sessionID {
 				loadSessionState(st, alias)
 			}
 			seen, seq := aliasSeenWrite(st, alias, nowMs)
-			if seq > 0 { // seq is 0 when no clock was written (no store)
+			if seq > 0 { // seq is 0 when the request took no clock step (bypassed)
 				tr.TouchAtMs, tr.TouchSeq = nowMs, seq // this request's own clock, as a confirm names it
 			}
 			aliasAt := seen.at
+			// A store that keeps nothing never held the ping's clock (#1350). The host's own record of the ping
+			// stands in for it, asked only then: with a real store the stored clock is the one record. It joins
+			// the clocks the way the carried ping does: it can only move prevAt later and only extend the lifetime
+			// to the ping's hour, so it makes a cold verdict warm and never the other way.
+			storeOffPingAt := int64(0)
+			if !store.Keeps(st) {
+				if at, ok := o.freePingFor(alias); ok && at <= nowMs {
+					storeOffPingAt = at
+				}
+			}
 			touchOneHour := lastTouchOneHour(seen.at, seen.oneHour, prevAt)
 			// The carried ping counts under the same guard: the alias clock must be the latest clock, or a
 			// request that wrote no alias clock (a bypassed one) has moved the entry since.
 			carriedAt := int64(0)
 			if seen.carriedAt > 0 && seen.at >= prevAt {
 				carriedAt = seen.carriedAt
+			}
+			if storeOffPingAt > 0 {
+				// Counted as a carried ping: a failed request after it touched nothing, so its hour runs on.
+				if carriedAt == 0 || storeOffPingAt > carriedAt {
+					carriedAt = storeOffPingAt
+				}
+				if storeOffPingAt > prevAt {
+					prevAt = storeOffPingAt
+				}
 			}
 			if aliasAt > prevAt {
 				prevAt = aliasAt
@@ -833,7 +903,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		ExistingBreakpoints: bps.Total(),
 		Mode:                mode,
 		PrefixAsk:           o.PrefixAsk,
-		CanKeepAlive:        canKeepAliveFor(o.CanKeepAlive, sessionID, tr.Thread.ID),
+		CanSweepAtPing:      canSweepAtPingFor(sweepAtPingOf(o), sessionID, tr.Thread.ID),
 		CacheTTLMs:          ttlMs,
 		CacheTTLMinimum:     ttlMinimum,
 		// Set BEFORE the run, so cachesplit's own report is right at the source and every
@@ -845,6 +915,8 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		FilteredDecls: filteredDecls,
 		Restored:      restore.restored(),
 	}
+	c.CanKeepAlive = c.CanSweepAtPing // the deprecated field, for a component that still reads it
+	c.PrevRatioTokens, c.PrevRatioBytes = prevRatioThread(st, sessionID, tr.Thread.ID)
 	tr.Session, tr.CacheAware, tr.MaxCachedIdx, tr.Messages = sessionID, cacheAware, maxCachedIdx, len(norm)
 	tr.Breakpoints = bps
 	// The cache TTL TIER this request asked for. cacheTTL() has always computed it — it is an
@@ -861,7 +933,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		tr.CacheTTL = ttlTier(provider, body)
 	}
 	tr.SplitStableTokens, tr.SplitTailHash = splitStableTokens, splitTailHash
-	tr.FilteredDeclTokens, tr.FilteredDecls = filteredTokens, filteredDecls
+	tr.FilteredDeclTokens, tr.FilteredDecls, tr.FilteredDeclBytes = filteredTokens, filteredDecls, filteredBytes
 	// The eligible (attempted) denominator: what age/supersession offloaders were
 	// allowed to touch. Everything before MaxCachedIdx is frozen for cache safety —
 	// the cost of that mechanism, reported next to its benefit.
@@ -1287,34 +1359,6 @@ func cacheIsCold(prevAtMs, nowMs int64, ttl time.Duration) bool {
 	return time.Duration(nowMs-prevAtMs)*time.Millisecond >= ttl+coldMargin
 }
 
-// aliasSeen records activity against a content-derived session id and returns when that id
-// was last seen, or 0 if never. It is the second clock the cold decision consults.
-//
-// Deliberately NOT the Tracker: TurnAt runs the transcript length through modes.Boundary,
-// which counts a compaction reset, so recording a second key per request double-counted that
-// metric. This needs only a timestamp, and the store already holds per-session state.
-//
-// Pinned against LRU (store.SeenPrefix) because losing it makes a warm prefix read cold.
-//
-// ponytail: degrades to 0 on a store that cannot persist, which just restores the old
-// single-clock behaviour. Move it into the Tracker (with a read-only accessor) if the alias
-// clock ever needs the boundary too.
-func aliasSeen(st store.Store, alias string, nowMs int64) int64 {
-	at, _ := aliasSeenTier(st, alias, nowMs)
-	return at
-}
-
-// aliasSeenTier is aliasSeen that also returns the tier of the touch it replaced: true when that touch was a
-// keep-alive request that left the entry at the 1-hour tier (RecordCacheTouchAliasTier).
-//
-// A REAL request writes the plain clock, with no tier. So the tier lives exactly until the next real
-// request, as the clock does, and one record carries the time and the tier of the last touch: they cannot
-// disagree.
-func aliasSeenTier(st store.Store, alias string, nowMs int64) (prev int64, prevOneHour bool) {
-	v := aliasSeenState(st, alias, nowMs)
-	return v.at, v.oneHour
-}
-
 // seenState is what a cg:seen: value says about the last touch.
 type seenState struct {
 	at      int64 // the time of the last touch
@@ -1331,7 +1375,16 @@ type seenState struct {
 	seq int64
 }
 
-// aliasSeenState reads the last touch and writes this request's own touch. The write keeps the 1-hour ping
+// aliasSeenState records activity against a content-derived session id and returns the last touch of that id (zero
+// if never seen). It is the second clock the cold decision consults. It is deliberately NOT the Tracker: TurnAt runs
+// the transcript length through modes.Boundary, which counts a compaction reset, so recording a second key per
+// request double-counted that metric. The state is pinned against LRU (store.SeenPrefix) because losing it makes a
+// warm prefix read cold. On a store that cannot persist it degrades to zero.
+//
+// The tier lives exactly until the next real request, as the clock does: a REAL request writes the plain clock,
+// with no tier, so one record carries the time and the tier of the last touch.
+//
+// It reads the last touch and writes this request's own touch. The write keeps the 1-hour ping
 // that stood before it as a CARRIED tier: a real request that fails (429, 5xx, a cancel) touches nothing at the
 // provider, so the ping's hour must outlive it. The host ends the carry when it learns the request was
 // accepted (ConfirmRealTouch, the keeper's Record). The store value is the ONE record of the fact: the keeper
@@ -1341,17 +1394,21 @@ func aliasSeenState(st store.Store, alias string, nowMs int64) (prev seenState) 
 	return prev
 }
 
-// touchSeq numbers the real requests that write a clock in this process. A carry holds the number of the request
-// that wrote it. Two processes on one store could draw the same number: that needs the same millisecond too, and
+// touchSeq numbers the real requests that take the clock step in this process (with no store the step writes
+// nothing, but the request still has its number). A carry holds the number of the request that wrote it. Two processes on one store could draw the same number: that needs the same millisecond too, and
 // errs toward the old behavior (a shared confirm), not toward a new failure.
 var touchSeq atomic.Int64
 
-// aliasSeenWrite is aliasSeenState that also returns the number of this request's write (0 when none was made).
+// aliasSeenWrite is aliasSeenState that also returns the number of this request's clock step (0 when the request
+// took none: a bypassed one). With no store the step writes nothing, but the request still has its number.
 func aliasSeenWrite(st store.Store, alias string, nowMs int64) (prev seenState, seq int64) {
-	if st == nil || nowMs <= 0 {
+	if nowMs <= 0 {
 		return seenState{}, 0
 	}
-	seq = touchSeq.Add(1)
+	seq = touchSeq.Add(1) // the request went through the clock step, also when there is no store to write to
+	if st == nil {
+		return seenState{}, seq
+	}
 	k := store.SeenPrefix + alias
 	if b, ok := st.Get(k); ok {
 		prev = parseSeenState(b)
@@ -1503,7 +1560,7 @@ func RouteTag(route string) string {
 // # Why the alias and not the session id
 //
 // Because the provider's entry is keyed on CONTENT, and this must land on the key apply's own
-// aliasSeen will read. Computing it here, from the same schema.SessionHead + session.Scoped pair,
+// aliasSeenState will read. Computing it here, from the same schema.SessionHead + session.Scoped pair,
 // is what makes the two impossible to drift apart — a second derivation of a cache key is how the
 // cold decision and the dashboard came to disagree once already.
 //
@@ -1854,10 +1911,10 @@ func SessionIDFor(tenant, explicitSess string, provider bschemas.ModelProvider, 
 // call it only when there is state to write.
 func EnforcedSessionIDFor(pipe *components.Pipeline, tenant, explicitSess, api string, provider bschemas.ModelProvider, bypass bool, body []byte) string {
 	if schema.IsResponses(schema.WireFor(string(provider), api)) {
-		out, _, _, _ := transformEnvelope(body, pipe, bypass, responsesEnvelopeAdapter{})
+		out, _, _, _, _ := transformEnvelope(body, pipe, bypass, responsesEnvelopeAdapter{})
 		return SessionIDFor(tenant, explicitSess, provider, out)
 	}
-	out, _, _, _ := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
+	out, _, _, _, _ := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
 	return SessionIDFor(tenant, explicitSess, provider, out)
 }
 
@@ -1908,6 +1965,37 @@ func RecordBilledInputThread(st store.Store, session, threadID string, tokens in
 		return
 	}
 	st.Put(store.BilledThreadPrefix+thread.Key(session, threadID), []byte(strconv.FormatInt(tokens, 10)))
+}
+
+// RecordRatioThread stores the request ratio of a finished turn for its thread (#1533): the provider's billed tokens
+// of the forwarded text and its bytes (accountant.Ratio.Text). Call it next to RecordBilledInputThread. A turn with
+// no ratio writes nothing, and the previous one stays.
+func RecordRatioThread(st store.Store, session, threadID string, tokens, bytes int) {
+	if st == nil || session == "" || tokens <= 0 || bytes <= 0 {
+		return
+	}
+	st.Put(store.RatioThreadPrefix+thread.Key(session, threadID), []byte(strconv.Itoa(tokens)+":"+strconv.Itoa(bytes)))
+}
+
+// prevRatioThread reads back what RecordRatioThread stored, or 0, 0 (unknown).
+func prevRatioThread(st store.Store, session, threadID string) (tokens, bytes int) {
+	if st == nil {
+		return 0, 0
+	}
+	b, ok := st.Get(store.RatioThreadPrefix + thread.Key(session, threadID))
+	if !ok || len(b) == 0 {
+		return 0, 0
+	}
+	t, by, found := strings.Cut(string(b), ":")
+	if !found {
+		return 0, 0
+	}
+	tn, err1 := strconv.Atoi(t)
+	bn, err2 := strconv.Atoi(by)
+	if err1 != nil || err2 != nil || tn <= 0 || bn <= 0 {
+		return 0, 0
+	}
+	return tn, bn
 }
 
 // prevBilledInputThread reads back what RecordBilledInputThread stored, or 0 (unknown).

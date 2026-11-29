@@ -71,7 +71,12 @@ func replayDigests(t *testing.T, dir string) []string {
 func TestReplayBooksTheSameFigures(t *testing.T) {
 	got := strings.Join(replayDigests(t, t.TempDir()), " ")
 	t.Log("digests:", got)
-	const want = "46db83a84bd9642b c2887c4941382b80 ed73a8c7240dabf6 a1ca4676152f8123 1cf6bfca006c491d b158a0f0834f4210"
+	// Accountant v0.10.0 (#121) adds the field Check.Claims to the marshaled Result. Cases 0, 1, 2 and 5 carry a
+	// ratio_range check, so their digests changed. No booked figure changed.
+	// Accountant v0.11.0 (#126) adds Result.MessageTokens and PricedOp.SavedMessages and CausedMessages, so all six
+	// digests changed again. With those three fields cut out, the digests are the same as at v0.10.0, so no booked
+	// figure changed.
+	const want = "02d72204cd970df1 56fc871a41bc7751 1309964574cab962 d971c4871fd610a2 11491f0785c3d540 44b694c4f36e1fc1"
 	if got != want {
 		t.Fatalf("booked figures changed:\n got  %s\n want %s", got, want)
 	}

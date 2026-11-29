@@ -1795,6 +1795,7 @@ PING_REASONS = {
     "not opted in": "Ping isn't enabled for this install yet; it turns on in your next session (or run /context-guru:install)",
     "below limits": "keep-alive is on, but this thread is below its minimum size or limits",
     "over budget": "one ping would cost more than the per-ping limit",
+    "not worth it": "the planned pings would cost more than the cache miss they protect",
     "too large": "context too large to hold for Ping",
     "unsupported": "Ping cannot hold this session (extended thinking, or a route Ping does not support)",
     "pings used": "the planned keep-alive pings have run out",
@@ -1821,7 +1822,11 @@ def ping_lines(code: int, doc: dict | None, reason: str = "") -> list[str]:
     ping_reason, which says WHY a 409 "not held" happened."""
     doc = doc or {}
     if code == 200 and doc.get("sent"):
-        return [f"Kept warm: saved {dollars(doc.get('saved_usd', 0))} net (ping cost {dollars(doc.get('ping_usd', 0))})."]
+        cost = dollars(doc.get('ping_usd', 0))
+        if "saved_usd" not in doc:
+            # A server since #1460 credits the saving on the thread's next real request, so it sends no estimate.
+            return [f"Kept warm: ping cost {cost}. Saving pending: it is counted on the next request."]
+        return [f"Kept warm: saved {dollars(doc.get('saved_usd', 0))} net (ping cost {cost})."]  # an older server
     err = doc.get("error")
     if code == 409 and err == "not held" and reason:
         return [f"Can't ping: {PING_REASONS.get(reason, PING_REASON_OTHER)}."]

@@ -137,6 +137,7 @@ nav:
       - Architecture: design.md
       - Reversibility & recovery: how-to/recover-context.md
       - Data dependence & storage off: data-dependence.md
+      - Client coverage: client-coverage.md
       - When your agent compacts: how-to/agent-compaction.md
       - Measuring savings: how-to/measure-savings.md
       - Keep an idle prompt cache warm: how-to/cache-keepalive.md
@@ -154,7 +155,6 @@ nav:
       - extract_llm: components/extract_llm.md
       - skeleton: components/skeleton.md
       - summarize: components/summarize.md
-      - coref: components/coref.md
       - Advanced & experimental Offload components: components/advanced-offload.md
       - The DSL filter engine: components/dsl.md
       - Examples: examples/live-captures.md

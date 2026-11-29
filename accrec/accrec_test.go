@@ -63,6 +63,13 @@ func TestBilledTTL(t *testing.T) {
 	if BilledTTL(tiers, "k", exact1h, 100, 100) {
 		t.Error("a write billed at 1h lowered the TTL")
 	}
+	// A mixed write (a 1-hour head, a 5-minute tail) keeps the 1-hour tier, and a read-only turn after it too.
+	if BilledTTL(tiers, "head", exact1h, 20_157+158, 20_157) {
+		t.Error("a mixed write lowered the 1-hour head to 5m")
+	}
+	if BilledTTL(tiers, "head", exact1h, 0, 0) {
+		t.Error("a read-only turn after a mixed write lowered the head")
+	}
 	if BilledTTL(NewTierStore(), "new", exact1h, 0, 0) {
 		t.Error("a thread with no earlier write lowered the asked tier")
 	}
@@ -97,8 +104,8 @@ func TestPingSavingsRules(t *testing.T) {
 	manual := r
 	manual.Manual, manual.Window = true, time.Unix(1_700_000_100, 0)
 	s2 := &sink{put: map[string]accountant.PingFacts{}}
-	if _, ok := PingSavings(manual, s2, PingCalls{}); !ok || s2.priced != 1 || len(s2.put) != 0 {
-		t.Errorf("a manual ping: priced=%d stored=%d, want 1 and 0", s2.priced, len(s2.put))
+	if _, ok := PingSavings(manual, s2, PingCalls{}); !ok || s2.priced != 1 || len(s2.put) != 1 {
+		t.Errorf("a manual ping: priced=%d stored=%d, want 1 and 1", s2.priced, len(s2.put))
 	}
 	if _, ok := PingSavings(r, nil, PingCalls{}); !ok {
 		t.Error("a nil sink must be allowed")

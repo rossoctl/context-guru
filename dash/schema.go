@@ -258,10 +258,8 @@ CREATE TABLE IF NOT EXISTS requests (
   defer_wrong_guesses INTEGER NOT NULL DEFAULT 0,
   defer_gross_usd     REAL    NOT NULL DEFAULT 0,
   defer_net_usd       REAL    NOT NULL DEFAULT 0,
-  -- The ledger's own cost of the deferral: the names list and the searches, gross less the ledger's net.
-  -- defer_net_usd is the deferral lever, which on a request the accountant priced is the library's figure less
-  -- the search cost, so gross less net no longer says what the deferral cost. Filled by the migration for rows
-  -- written before this column existed (see backfillDeferCost).
+  -- The deferral's cost: the names list and the search turns, gross less net (the accountant's one figure, #1441).
+  -- Filled by the migration for rows written before this column existed (see backfillDeferCost).
   defer_cost_usd      REAL    NOT NULL DEFAULT 0,
   -- C, the client's own compaction point in billed tokens, and its source, written only when the
   -- user's own client setting set it (#948). 0 and '' otherwise: the table value is read back from
@@ -340,6 +338,16 @@ CREATE TABLE IF NOT EXISTS requests (
   -- saving for a request the filter had declined to touch. 0 therefore means "nothing was
   -- removed here", which is the honest reading on every row that predates the feature.
   filtered_decl_tokens INTEGER NOT NULL DEFAULT 0,
+  -- The request ratio and the byte counts that convert a removal with it (#1533). Counts, no text. Nullable with no
+  -- default: NULL is "not measured" (a row from before them, or a request with no accountant Result), never 0.
+  -- body_text_bytes and body_billed_tokens are the accountant's Result.Ratio.Text: the bytes of the forwarded text and
+  -- the provider's billed tokens for it. ratio_capped is Result.Ratio.Capped. sweep_expand_bytes is
+  -- sweep_expand_tokens in bytes. filtered_decl_bytes is filtered_decl_tokens in bytes.
+  body_text_bytes INTEGER,
+  body_billed_tokens INTEGER,
+  ratio_capped INTEGER,
+  sweep_expand_bytes INTEGER,
+  filtered_decl_bytes INTEGER,
   -- The digest of the declaration SET this request carried (tool_declarations.digest), so a
   -- declaration's cost can be priced on exactly the requests that carried it. '' on rows
   -- written before it existed, where the set is inferred from the tool count instead.
@@ -474,7 +482,11 @@ CREATE TABLE IF NOT EXISTS request_components (
   -- folding them into the gates column made this row blind in proportion to how well the
   -- component was doing: a turn that removed twelve outputs showed an empty cell, while a turn
   -- that refused everything showed a full one.
-  events       TEXT    NOT NULL DEFAULT ''
+  events       TEXT    NOT NULL DEFAULT '',
+  -- The bytes this component removed from the request (#1533): the sum of its changes' before-size minus after-size,
+  -- the unit the accountant's request ratio converts. A count. NULL is "not measured" (a row from before the column),
+  -- never 0 bytes. saved_gross is the same removal in the host's own tokens.
+  saved_bytes  INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_rc_request ON request_components(request_id);
 CREATE INDEX IF NOT EXISTS idx_rc_comp    ON request_components(component);
@@ -775,12 +787,15 @@ CREATE INDEX IF NOT EXISTS idx_tooluses_tenant ON tool_uses(tenant_id, last_ts D
 -- only through a declaration row the reader is already scoped to (see declTextJoin), and two
 -- accounts that share a row share bytes that are equal by construction — nothing about either
 -- account is inferable from it, and no count or hash is served. It does mean a shared row must
--- outlive one account's purge, which is the trap any future reference counting would fall into.
+-- outlive one account's purge, which is why the delete below counts the other users first.
 --
--- Nothing deletes from here. A row is at most 12.7 KB and the table is bounded by the number
--- of distinct declaration texts the deployment has ever seen (225 in 5.3 days), not by
--- traffic — so the GC trigger that removes a session's declarations may orphan a row, and
--- reference counting to reclaim 0.2 MB would be a second eviction path to get wrong.
+-- A row goes when the last declaration row that names it goes. The trigger trg_tool_inventory_gc
+-- (additiveDDL2) does it, in the same transaction that deletes the session's declarations, so
+-- retention, a size trim, an archive move and a tenant purge all remove the text with no path of
+-- their own. A row that another session or account still names stays: that is the shared case the
+-- paragraph above describes. Rows orphaned before this rule are swept once at start
+-- (sweepOrphanDeclarationText). Stored prompt text is customer data, so it must not outlive the
+-- requests it came from (#689).
 CREATE TABLE IF NOT EXISTS declaration_text (
   hash    TEXT PRIMARY KEY,
   text_gz BLOB    NOT NULL,
@@ -836,10 +851,30 @@ CREATE INDEX IF NOT EXISTS idx_requests_limits_tenant
   ON requests(tenant_id, ts DESC) WHERE limit_seen = 1;
 CREATE INDEX IF NOT EXISTS idx_requests_limits_ts
   ON requests(ts DESC) WHERE limit_seen = 1;
+-- Which declaration_text rows still have a user (#689). The purge below looks a row up by its
+-- hash across every tenant and session, so without this index each lookup scans the widest table
+-- in the schema. Partial: a row with no stored text costs nothing here.
+CREATE INDEX IF NOT EXISTS idx_tooldecl_text_hash
+  ON tool_declarations(text_hash) WHERE text_hash IS NOT NULL;
+-- DROP then CREATE IF NOT EXISTS: a plain IF NOT EXISTS alone would keep an old trigger, and a plain
+-- CREATE after the DROP fails when two opens race. A database opened by an older build already has the
+-- trigger without the declaration_text step, and IF NOT EXISTS would keep that one for ever.
+DROP TRIGGER IF EXISTS trg_tool_inventory_gc;
 CREATE TRIGGER IF NOT EXISTS trg_tool_inventory_gc AFTER DELETE ON requests
 WHEN NOT EXISTS (SELECT 1 FROM requests
   WHERE session_id = OLD.session_id AND tenant_id = OLD.tenant_id)
 BEGIN
+  -- The stored prompt text goes first, while this session's declaration rows still name it.
+  -- A text row goes only when no OTHER (tenant, session) declaration row names the same hash:
+  -- the key is the content, so two accounts or two sessions can share one row, and one
+  -- account's purge must not remove the bytes another still reads.
+  DELETE FROM declaration_text
+    WHERE hash IN (SELECT text_hash FROM tool_declarations
+                    WHERE session_id = OLD.session_id AND tenant_id = OLD.tenant_id
+                      AND text_hash IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM tool_declarations o
+                       WHERE o.text_hash = declaration_text.hash
+                         AND NOT (o.session_id = OLD.session_id AND o.tenant_id = OLD.tenant_id));
   DELETE FROM tool_declarations
     WHERE session_id = OLD.session_id AND tenant_id = OLD.tenant_id;
   DELETE FROM tool_uses
@@ -902,6 +937,15 @@ var additiveColumns = []struct{ table, column, ddl string }{
 	{"requests", "split_stable_tokens", "INTEGER NOT NULL DEFAULT 0"},
 	{"requests", "split_tail_hash", "INTEGER NOT NULL DEFAULT 0"},
 	{"requests", "filtered_decl_tokens", "INTEGER NOT NULL DEFAULT 0"},
+	// The request ratio and the byte counts that convert a removal with it (#1533). Nullable, no default: NULL is
+	// "not measured" (a row written before them, or a request with no accountant Result), never 0 bytes.
+	// body_text_bytes and body_billed_tokens are Result.Ratio.Text; ratio_capped is Result.Ratio.Capped.
+	// sweep_expand_bytes is sweep_expand_tokens in bytes; filtered_decl_bytes is filtered_decl_tokens in bytes.
+	{"requests", "body_text_bytes", "INTEGER"},
+	{"requests", "body_billed_tokens", "INTEGER"},
+	{"requests", "ratio_capped", "INTEGER"},
+	{"requests", "sweep_expand_bytes", "INTEGER"},
+	{"requests", "filtered_decl_bytes", "INTEGER"},
 	{"requests", "decl_digest", "TEXT NOT NULL DEFAULT ''"},
 	{"requests", "session_alias", "TEXT NOT NULL DEFAULT ''"},
 	{"requests", "price_estimated", "INTEGER NOT NULL DEFAULT 0"},
@@ -969,6 +1013,8 @@ var additiveColumns = []struct{ table, column, ddl string }{
 	{"request_components", "saved_first_usd", "REAL NOT NULL DEFAULT 0"},
 	{"request_components", "saved_replay_usd", "REAL NOT NULL DEFAULT 0"},
 	{"request_components", "priced_by", "TEXT NOT NULL DEFAULT ''"},
+	// The bytes the component removed (#1533). Nullable, no default: NULL is not measured.
+	{"request_components", "saved_bytes", "INTEGER"},
 	// extract_llm_sweep's quality signals and answer cost (#404 PR C). Additive with a default of 0:
 	// a row from before the sweep applied anything reads as "no sweep activity", which is true.
 	// sweep_expands / sweep_expand_tokens are the part of expands / expand_tokens that restored a

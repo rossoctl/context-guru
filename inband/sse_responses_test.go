@@ -199,7 +199,9 @@ func TestStatelessResponses(t *testing.T) {
 		`{"input":[]}`:               false,
 		`{"store":true}`:             false,
 		`{"store":false,"previous_response_id":"resp_1"}`: false,
-		`{"store":"false"}`: false,
+		`{"store":false,"previous_response_id":""}`:       true,
+		`{"store":false,"previous_response_id":null}`:     true,
+		`{"store":"false"}`:                               false,
 	} {
 		if got := StatelessResponses([]byte(body)); got != want {
 			t.Errorf("%s: got %v want %v", body, got, want)
@@ -252,5 +254,32 @@ func TestResponsesSpliceSumsUsage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// conversation and item_reference hold history at the provider, so the request is not stateless (#1298).
+func TestStatelessResponsesServerHeldHistoryForms(t *testing.T) {
+	for _, body := range []string{
+		`{"store":false,"conversation":"conv_1"}`,
+		`{"store":false,"conversation":{"id":"conv_1"}}`,
+		`{"store":false,"input":[{"type":"item_reference","id":"msg_1"}]}`,
+	} {
+		if StatelessResponses([]byte(body)) {
+			t.Errorf("%s: reported stateless", body)
+		}
+	}
+}
+
+// The payload of an event comes from the shared SSE rules: CRLF, several data lines, [DONE] (#1499).
+func TestSSEEventPayloadRules(t *testing.T) {
+	for ev, want := range map[string]string{
+		"event: x\r\ndata: {\"a\":1}\r\n\r\n": `{"a":1}`,
+		"data: {\"a\":\ndata: 1}\n\n":         "{\"a\":\n1}",
+		"data: [DONE]\n\n":                    "",
+		"event: ping\n\n":                     "",
+	} {
+		if got := sseEventPayload([]byte(ev)); got != want {
+			t.Errorf("%q: got %q, want %q", ev, got, want)
+		}
 	}
 }

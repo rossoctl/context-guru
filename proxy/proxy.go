@@ -34,7 +34,6 @@ import (
 	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/agent/bob"
-	"github.com/rossoctl/context-guru/agent/codex"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/compactionpoint"
@@ -75,7 +74,7 @@ import (
 type Options struct {
 	// ClaudeCompact is the user's own Claude Code auto-compact setting, read ONCE at start-up in
 	// local mode (ReadClaudeCompact, #948). The zero value changes nothing. Ignored when Tenants
-	// is set. It applies only to requests whose User-Agent is Claude Code (dash.AgentFor gives
+	// is set. It applies only to requests whose User-Agent is Claude Code (agent.Identify gives
 	// "claude-code" or "claude-cli"). All other requests use the table.
 	ClaudeCompact compactionpoint.ClaudeCode
 	// BobCompact and CodexCompact are the same for Bob Shell and Codex CLI (#963), read once at
@@ -465,14 +464,13 @@ func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opt
 	h := &Handler{agentFor: agent.ForPath, pipe: pipe, store: st, agg: agg, opts: opts, client: c,
 		tracker: tr, rec: opts.Dashboard, recorder: opts.Record,
 		sent: newSentStash()}
-	// The tracker needs a dashboard: the Result is attached to the recorded event.
-	if opts.Dashboard != nil {
-		h.savings = newSavingsTracker()
-		if opts.AccountantState != "" {
-			h.savings.restore(opts.AccountantState, time.Now())
-			h.stateStop, h.stateDone = make(chan struct{}), make(chan struct{})
-			go h.savings.keepSaved(opts.AccountantState, h.stateStop, h.stateDone)
-		}
+	// The accountant runs on every request, with or without a dashboard (#1451): the dashboard only stores and
+	// shows the Result. The state file is saved only when AccountantState is set, which needs a dashboard database.
+	h.savings = newSavingsTracker()
+	if opts.AccountantState != "" {
+		h.savings.restore(opts.AccountantState, time.Now())
+		h.stateStop, h.stateDone = make(chan struct{}), make(chan struct{})
+		go h.savings.keepSaved(opts.AccountantState, h.stateStop, h.stateDone)
 	}
 	// The restart grace decides by the thread's own last cache refresh — its last request or
 	// a keep-alive ping that read the cache — and not by this process's start (#766). The
@@ -640,7 +638,7 @@ func (h *Handler) Mux() *http.ServeMux {
 		"metrics query timed out").ServeHTTP)
 	m.HandleFunc("GET /expand", h.expand)
 	// The dashboard mounts /dashboard/ (embedded UI) and /api/* (JSON + SSE) only
-	// when enabled, so an unconfigured proxy's route table is byte-identical to before.
+	// when enabled. With no dashboard, the one /api route that stays is the Ping button (below, #1457).
 	if h.api != nil {
 		h.api.Mount(m)
 	}
@@ -658,9 +656,11 @@ func (h *Handler) Mux() *http.ServeMux {
 		// save-more tools (#869): tool deferral's per-tool view and its keep / search actions.
 		m.HandleFunc("GET /api/save-more/tools", h.saveMoreToolsReport)
 		m.HandleFunc("POST /api/save-more/tools/apply", h.saveMoreToolsApply)
-		// The Ping button (manualping.go): same principal as /api/adapt/*, so a single-tenant proxy has it too.
-		h.mountManualPing(m)
 	}
+	// The Ping button (manualping.go): same principal as /api/adapt/*, so a single-tenant proxy has it too.
+	// Mounted with no dashboard as well (#1457): a single-tenant proxy keeps a thread warm without one. A
+	// hosted proxy with no recorder answers it with a 404 (keeper.mayHold).
+	h.mountManualPing(m)
 	// Bob (BobShell) gateway. Bob is OpenAI-compatible but calls Bob-specific
 	// paths: its model call is POST /inference/v1/chat/completions (reduced like
 	// any OpenAI chat), and its control-plane calls (/admin/v1/profile,
@@ -798,38 +798,8 @@ const bobModelPath = bob.ModelPath
 // header unchanged, as a route no agent owns does. So an agent that does not override SessionID
 // changes nothing on its route. (The body's own ids, such as Bob Shell's metadata.taskId, are read
 // downstream either way: sessionIDFrom.)
-func (h *Handler) explicitSessionOf(r *http.Request, upPath string, body []byte) string {
-	sess := r.Header.Get("x-context-guru-session")
-	id := agentSessionID(r, h.agentFor(upPath))
-	if id == "" {
-		id = codexSessionID(r.Header)
-	}
-	if id == "" {
-		return sess
-	}
-	return apply.ExplicitSession(sess, body, id)
-}
-
-// codexSessionID is Codex's own session id (agent/codex), by the caller's headers and not by the
-// route, so a host with other paths gets the same answer. "" for any other caller. The proxy only
-// passes its headers here (#1311).
-func codexSessionID(h http.Header) string {
-	f, _ := codex.Identify(h)
-	return f.SessionID
-}
-
-// agentSessionID is a.SessionID, fail open: a panic in the agent gives "", no agent id, so the
-// request keeps the session it has without one.
-func agentSessionID(r *http.Request, a agent.Agent) (id string) {
-	defer func() {
-		if rec := recover(); rec != nil {
-			// The panic's type only: its message could hold a header value.
-			logging.From(r.Context()).Error("context-guru: recovered from panic in the agent's session id; using none",
-				"agent", fmt.Sprintf("%T", a), "panic", fmt.Sprintf("%T", rec))
-			id = ""
-		}
-	}()
-	return a.SessionID(r.Header)
+func (h *Handler) explicitSessionOf(r *http.Request, cl agent.Client, upPath string, body []byte) string {
+	return apply.ExplicitSessionFor(r.Header, h.agentFor(upPath), cl, body)
 }
 
 func isBobProfile(r *http.Request) bool { return bob.IsProfile(r.Method, r.URL.Path) }
@@ -848,6 +818,7 @@ func stripProfileRegion(b []byte) ([]byte, bool) { return bob.StripProfileRegion
 // overrides (when Options.PipelineFor is set): ?preset=<name> or header
 // x-context-guru-pipeline: comp1,comp2. Session/bypass honor the usual headers.
 func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
+	cl := identify(r) // once per request; passed down
 	// Hosted mode authenticates AND METERS this endpoint too. It runs the pipeline over a
 	// caller-supplied transcript and can invoke the cheap model, so leaving it open would
 	// be both an unmetered compute endpoint and a way to write into whichever state store
@@ -866,7 +837,7 @@ func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
 	// Unconditional: every caller of this endpoint wants exactly this — a body already
 	// larger than maxRequestBytes is the normal, intended input here (its whole job is to
 	// shrink whatever it's given), never a reason to reject up front.
-	body, ok := readGatedBody(w, r, true)
+	body, ok := readGatedBody(w, r, cl, true)
 	if !ok {
 		return
 	}
@@ -928,11 +899,11 @@ func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
 	// eval measures a different component than the one that ships. That is the same class of
 	// divergence as the window this handler used to hard-code as unknown, a few lines above —
 	// and it went unnoticed for the same reason, because both are silent.
-	cp := h.newCapture(r, string(provider), "/compact", tn)
+	cp := h.newCapture(r, cl, string(provider), "/compact", tn)
 	cp.notePreset(effPreset)
 	cp.noteModel(gjson.GetBytes(body, "model").String())
 	// C resolved ONCE: the gate below and the row the dashboard reads must carry the same figure.
-	cpoint := h.compactionPointFor(r, body, window)
+	cpoint := h.compactionPointFor(r, cl, body, window)
 	cp.noteCompactionPoint(cpoint.Tokens(window), string(cpoint.Source))
 	start := time.Now()
 	// cp.llmCtx: our own compaction-model spend under this context is charged to THIS
@@ -1260,6 +1231,7 @@ func failAuthAs(w http.ResponseWriter, err error, reason refusalReason, tenantID
 
 func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick func(*Tenancy) string, api string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		cl := identify(r) // once per request; passed down
 		// Authenticate FIRST, before reading a body or doing any work. In hosted mode
 		// an unauthenticated caller must not be able to make the proxy buffer 32 MiB.
 		tn, err := h.authenticate(r)
@@ -1301,10 +1273,10 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			h.refuseRoute(w, r, tn, err)
 			return
 		}
-		// Not unconditional: only the agent's OWN compaction request (agent/all.IsClientCompaction,
+		// Not unconditional: only the agent's OWN compaction request (agent.IsClientCompaction with the request's Client,
 		// checked inside readGatedBody) may read past maxRequestBytes here — everything
 		// else still gets refused at the default ceiling exactly as before.
-		body, ok := readGatedBody(w, r, false)
+		body, ok := readGatedBody(w, r, cl, false)
 		if !ok {
 			return
 		}
@@ -1320,7 +1292,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		// /compact — identical requests, no agent nondeterminism, no repeated LLM spend.
 		captureRequest(string(provider), body)
 		// Once, so the pipeline, the expand repair and the wire recorder use one id.
-		explicitSess := h.explicitSessionOf(r, static.path, body)
+		explicitSess := h.explicitSessionOf(r, cl, static.path, body)
 		// Rewrite the messages via the shared apply path; fail open. Supply the
 		// LLM clients NeedsModel components may call: the per-request "incoming"
 		// model (the route's upstream + the gateway's real key + the request's
@@ -1333,7 +1305,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		// triggers scale with the model; 0 when unknown (absolutes apply).
 		window, windowExact := h.resolveWindow(r.Context(), body)
 		// C beside the window, resolved once for both the enforced and the observed path.
-		cpoint := h.compactionPointFor(r, body, window)
+		cpoint := h.compactionPointFor(r, cl, body, window)
 		bypassed := strings.EqualFold(r.Header.Get("x-context-guru-bypass"), "true")
 		// The agent's OWN compaction request (thread.IsAgentCompaction) is NOT bypassed. Only the
 		// header above bypasses. The request goes through the normal pipeline, like any other.
@@ -1357,7 +1329,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		// compactions pass through. The counter is a report with Skipped set because the
 		// aggregator counts a report that is not skipped as a run that mutated the request, and
 		// this one mutates nothing.
-		agentCompaction := isClientCompaction(r, body)
+		agentCompaction := isClientCompaction(cl, body)
 		bypassed, gate := lifecycle.CompactionGate(bypassed, agentCompaction, len(body), maxRequestBytes)
 		if gate != "" {
 			if h.agg != nil {
@@ -1369,9 +1341,15 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		}
 		// Start the dashboard capture (nil when the dashboard is off). It only holds
 		// values the request path already computed; nothing here does I/O.
-		cp := h.newCapture(r, string(provider), up.path, tn)
-		cp.noteModel(gjson.GetBytes(body, "model").String())
-		cp.noteReadSets(up.base, h.keeper.readSetsTTL)
+		capStart := time.Now()
+		cp := h.newCapture(r, cl, string(provider), up.path, tn)
+		if cp != nil {
+			cp.start = capStart // one moment for the dashboard row and the accountant's At
+		}
+		// ac is what the accountant runs on: cp, or a lean capture when the dashboard is off (#1451).
+		ac := h.accCapture(cp, capStart, string(provider), up.path, tn)
+		ac.noteModel(gjson.GetBytes(body, "model").String())
+		ac.noteReadSets(up.base, h.keeper.readSetsTTL)
 		cp.noteCompactionPoint(cpoint.Tokens(window), string(cpoint.Source))
 		cp.noteAgentCompaction(agentCompaction)
 		// The request's own metadata (effort, thinking, sampling, tool_choice, shape),
@@ -1402,7 +1380,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			Orig: orig,
 			MakeThreadOf: func() func(string) thread.Result {
 				return func(sess string) thread.Result {
-					return h.threadFor(r, tn.ID, sess, orig, agentCompaction, lg)
+					return h.threadFor(r, cl, tn.ID, sess, orig, agentCompaction, lg)
 				}
 			},
 			// A client that received our own expand tool_use answered it itself, with an error. The
@@ -1446,7 +1424,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			},
 			Applied: func(tr apply.Trace, added time.Duration) {
 				cp.noteCG(float64(added.Microseconds()) / 1000.0)
-				cp.noteTrace(tr)
+				ac.noteTrace(tr)
 			},
 			Observed: func(th thread.Result, tr apply.Trace, added time.Duration) {
 				// The thread is known before the savings tracker is told of the request: the first
@@ -1464,15 +1442,15 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				// wide form): the body is only this turn. The record would compare that delta with the
 				// last full body as a client edit, and price a prefix the proxy cannot see. The event
 				// is marked instead, so the dashboard says why it has no saving (#899).
-				if cp != nil && cp.savings != nil && tr.Session != "" && schema.IsResponses(wire) &&
-					schema.ServerHeldHistory(orig, true) {
-					cp.accServerHeldHistory = true
-				} else if cp != nil && cp.savings != nil && tr.Session != "" {
-					cp.accBegin(accountant.RequestMeta{
+				if ac != nil && ac.savings != nil && tr.Session != "" && schema.IsResponses(wire) &&
+					schema.ServerHeldHistory(orig) {
+					ac.accServerHeldHistory = true
+				} else if ac != nil && ac.savings != nil && tr.Session != "" {
+					ac.accBegin(accountant.RequestMeta{
 						RequestID: "r" + strconv.FormatUint(h.accSeq.Add(1), 10),
 						Session:   tr.Session,
 						Model:     gjson.GetBytes(orig, "model").String(),
-						At:        cp.start,
+						At:        ac.start,
 						// The proxy has no subscription detection, so every request is billed as api.
 						Billing: accountant.Billing{Mode: accountant.BillingAPI},
 						// The first request after the agent's own compaction (R55). The wire does not yet
@@ -1501,7 +1479,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			// Per THREAD of the session (#423): the main agent, each subagent and each fork have
 			// their own cache entry, and only this request's thread was refreshed.
 			Arrive: func(session, threadID string) {
-				cp.noteKeepAlive(h.keeper.arriveAt(tn.ID, session, threadID))
+				ac.noteKeepAlive(h.keeper.arriveAt(tn.ID, session, threadID))
 				if cp != nil {
 					cp.predArrival = h.predRT().arrive(tn.ID, session, threadID, time.Now())
 				}
@@ -1522,8 +1500,8 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				// Deferral adds its names list to the messages after the pipeline reported its
 				// operations. Report it as an operation of its own, after theirs (#908).
 				if di != nil && !bytes.Equal(preDefer, b) {
-					if cp != nil {
-						cp.accPreDefer = preDefer
+					if ac != nil {
+						ac.accPreDefer = preDefer
 					}
 					tr.Ops = append(tr.Ops[:len(tr.Ops):len(tr.Ops)], accwire.For(preDefer).MessageOps(accwire.OpToolDefer, preDefer, b)...)
 				}
@@ -1533,13 +1511,13 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			// the provider bills the injected tool declarations, so the library's bytes-to-tokens
 			// ratio must count them too. They are appended to `tools`, so no message moves and the
 			// operations' positions stay valid.
-			Done: func(th thread.Result, b []byte, tr apply.Trace) { cp.accEnd(th, b, tr.Ops) },
+			Done: func(th thread.Result, b []byte, tr apply.Trace) { ac.accEnd(th, b, tr.Ops) },
 		})
 		if prep.Panic != nil {
 			lg.Error("context-guru: recovered from panic before forward; sending original", "panic", prep.Panic)
 			// The original goes upstream, so no operation of the savings record is on the wire: drop
 			// the record, and the event books no saving.
-			cp.accDrop()
+			ac.accDrop()
 		}
 		body = prep.Body
 		preBody, anchor, tr, added, threadID, threadOf := prep.PreBody, prep.Anchor, prep.Trace, prep.Added, prep.ThreadID, prep.ThreadOf
@@ -1551,8 +1529,8 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		if threadID != thread.Primary {
 			slg = slg.With("thread", threadID)
 		}
-		h.serve(w, r, provider, up, preBody, body, bypassed, cp, tn, tr.Session, threadID, threadOf, anchor, slg,
-			h.newRecCtx(provider, orig, tn, explicitSess), di, tr.TouchAlias, tr.TouchAtMs, tr.TouchSeq)
+		h.serve(w, r, cl, provider, up, preBody, body, bypassed, cp, ac, tn, tr.Session, threadID, threadOf, anchor, slg,
+			h.newRecCtx(provider, orig, tn, explicitSess, cl), di, tr.TouchAlias, tr.TouchAtMs, tr.TouchSeq)
 	}
 }
 
@@ -1613,7 +1591,7 @@ var maxRequestBytes int64 = 32 << 20 // 32 MiB
 
 // maxCompactionRequestBytes is the ceiling readGatedBody extends to for the two cases whose
 // entire point is a body already larger than maxRequestBytes: the agent's own compaction
-// request (agent/all.IsClientCompaction — see agentcompaction.go; it goes through the pipeline like any
+// request (agent.IsClientCompaction with the request's Client — see agentcompaction.go; it goes through the pipeline like any
 // other request) and the standalone /compact endpoint, whose whole job is to
 // receive and shrink a body that is, by definition, already large. Matches the existing
 // generous-but-bounded precedent already used in this package for a comparable purpose
@@ -1632,7 +1610,7 @@ var maxCompactionRequestBytes int64 = 128 << 20 // 128 MiB
 //
 // Returns ok=false once a response has already been written; the caller must return
 // immediately without writing anything further.
-func readGatedBody(w http.ResponseWriter, r *http.Request, unconditionalOverride bool) (body []byte, ok bool) {
+func readGatedBody(w http.ResponseWriter, r *http.Request, cl agent.Client, unconditionalOverride bool) (body []byte, ok bool) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
 	if err != nil {
 		http.Error(w, "read body", http.StatusBadRequest)
@@ -1651,7 +1629,7 @@ func readGatedBody(w http.ResponseWriter, r *http.Request, unconditionalOverride
 		refuseTooLarge(w, maxCompactionRequestBytes)
 		return nil, false
 	}
-	if !unconditionalOverride && !isClientCompaction(r, body) {
+	if !unconditionalOverride && !isClientCompaction(cl, body) {
 		refuseTooLarge(w, maxRequestBytes)
 		return nil, false
 	}
@@ -1743,7 +1721,7 @@ var errNoUpstream = errors.New("no upstream configured")
 // anchor, when non-nil, is where this turn's in-band expands are restored on later turns
 // (expand.fixed_restore, #407): the client never sees the call or its result, so nothing in its
 // next request would otherwise carry the content.
-func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschemas.ModelProvider, up upstream, preBody, body []byte, bypassed bool, cp *capture, tn *Tenancy, session, threadID string, threadOf func(session string) thread.Result, anchor *expand.Anchor, lg *slog.Logger, rc recCtx, di *deferInfo, touchAlias string, touchAtMs, touchSeq int64) {
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client, provider bschemas.ModelProvider, up upstream, preBody, body []byte, bypassed bool, cp, ac *capture, tn *Tenancy, session, threadID string, threadOf func(session string) thread.Result, anchor *expand.Anchor, lg *slog.Logger, rc recCtx, di *deferInfo, touchAlias string, touchAtMs, touchSeq int64) {
 	wire := schema.WireFor(string(provider), up.path)
 	// The agent that owns the route may correct the shared parser's usage reading
 	// (readAgentUsage). On a route no agent owns, the neutral agent keeps that reading unchanged.
@@ -1867,9 +1845,14 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 		if sse && !sseBuffered {
 			ttfb = msSince(reqStart, sseFirstByte)
 		}
-		usage.Live = cp.liveFacts(ttfb)
-		usage.PrefixRewritten = cp.prefixRewritten()
+		// Fail open (#1510): each step of this defer costs its own figure only, so the steps after it still run.
+		failOpenAccountant("liveFacts", func() { usage.Live = cp.liveFacts(ttfb) })
+		// The rounds are final here. The accountant reads them when it prices, and the deferral ledger below can ask
+		// for the figure before finish runs.
+		failOpenAccountant("noteRounds", func() { ac.noteRounds(rounds) })
+		failOpenAccountant("prefixRewritten", func() { usage.PrefixRewritten = cp.prefixRewritten() })
 		billed := usage.FreshInput + usage.CacheRead + usage.CacheWrite
+		ratioTok, ratioBytes := ac.liveRatioText(usage, usageOK) // the thread's next warm gate reads it (#1533)
 		// lifecycle.Finish runs the steps after the response in their order: the keep-alive touch, the
 		// deferral ledger, the release of a deferred cache-aware summary, the warm sweep's question,
 		// and, only when usage is OK, the provider's own input count kept for this session's NEXT turn
@@ -1878,7 +1861,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 		// apply itself derived, which RecordBilledInput requires.
 		lifecycle.Finish(lifecycle.Fin{
 			Store: tn.Store, Shadow: tn.Shadow, Mode: tn.Mode, Session: session, ThreadID: threadID,
-			UsageOK: usageOK, Billed: billed, Forwarded: status/100 == 2, CacheRead: int(usage.CacheRead),
+			UsageOK: usageOK, Billed: billed, RatioTokens: ratioTok, RatioBytes: ratioBytes, Forwarded: status/100 == 2, CacheRead: int(usage.CacheRead),
 			// Hand the finished request to the keep-alive. At request end, so `body` is the bytes that actually
 			// went upstream on the final round (an expand round rewrites it) and the prefix a ping
 			// would replay is the one the provider just hashed. Costs nothing when no tenant has opted in.
@@ -1886,7 +1869,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 				cp.noteKeepAlivePlan(h.keeper.recordTouch(touchAlias, touchAtMs, touchSeq, tn, session, threadID, lastUpStart, body, up, r, provider, up.path, status, usage, usageOK, cp.earlyOpenTasks(h)))
 			},
 			Ledger: func() {
-				h.deferLedger(r.Context(), cp, di, usage, usageOK && status == http.StatusOK, deferSearches)
+				h.deferLedger(r.Context(), ac, di, usage, usageOK && status == http.StatusOK, deferSearches)
 			},
 			// The session id is derived HERE rather than on the request path, so observe keeps paying
 			// only the enqueue for its measurement. The id is the one the shadow pipeline derives
@@ -1894,7 +1877,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 			// as in the observe job. tr.Session is "" in observe mode, so the thread is resolved from
 			// the same inputs the off-path run's ThreadOf uses (agent header, then prefix continuity).
 			ObserveSession: func() string {
-				return apply.EnforcedSessionIDFor(tn.Pipe, tn.ID, h.explicitSessionOf(r, up.path, body), wire, provider, false, body)
+				return apply.EnforcedSessionIDFor(tn.Pipe, tn.ID, h.explicitSessionOf(r, cl, up.path, body), wire, provider, false, body)
 			},
 			ObserveThread: threadOf,
 			Counters: func() {
@@ -1913,9 +1896,8 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 				}
 			},
 		})
-		cp.noteRounds(rounds)
-		cp.finish(usage, usageOK, h.captureContentFor(tn), h.contentCap(), h.contentMax())
-		cp.stopEarlyScan() // the request is over: the scan's work in progress ends (a finished result stays)
+		ac.finish(usage, usageOK, h.captureContentFor(tn), h.contentCap(), h.contentMax())
+		failOpenAccountant("stopEarlyScan", cp.stopEarlyScan) // the request is over: the scan's work in progress ends (a finished result stays)
 		// THE one line per request. In a defer so every terminal path emits it exactly
 		// once — stream-through, buffered replay, the round-cap exit, an upstream failure
 		// (which also logged its own WARN with the reason).
@@ -1964,9 +1946,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 				h.recorder.Record(&recEvent{
 					traceID:   rc.traceID,
 					tenantID:  rc.tenantID,
+					client:    rc.client,
 					provider:  provider,
 					path:      r.URL.Path,
-					headers:   r.Header.Clone(), // a copy: the writer reads it after serve returns
+					headers:   record.AllowedHeaders(r.Header), // a filtered copy: the writer reads it after serve returns
 					status:    status,
 					reqBody:   rc.pristine,
 					respBody:  recBody,
@@ -2031,7 +2014,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 			lg.Warn("context-guru: upstream call failed", "upstream", up.base,
 				"round", round, "err", err)
 			status = http.StatusBadGateway
-			cp.noteUpstream(float64(time.Since(upStart).Microseconds())/1000.0,
+			ac.noteUpstream(float64(time.Since(upStart).Microseconds())/1000.0,
 				http.StatusBadGateway)
 			// And count it: this path does not go through failAuth, so without this the
 			// only 502s on the dashboard would be our own misconfiguration.
@@ -2062,7 +2045,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 		}
 		upMs := float64(time.Since(upStart).Microseconds()) / 1000.0
 		status = resp.StatusCode
-		cp.noteUpstream(upMs, resp.StatusCode)
+		ac.noteUpstream(upMs, resp.StatusCode)
 		cp.noteLimits(resp.Header)
 		if h.agg != nil {
 			h.agg.RecordUpstreamLatency(upMs, bypassed)
@@ -2083,7 +2066,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 			// is the only route to a recorded response, not an optimisation. Claude Code
 			// advertises neither expand nor adjudicate, so every turn of the session this
 			// feature exists to record arrives here.
-			first, u, why, ok := h.streamRecOn(w, resp, tee, ag, h.thinkCollector(provider, resp))
+			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, h.thinkCollector(provider, resp))
 			if !sseBuffered {
 				sseFirstByte = first
 			}
@@ -2182,7 +2165,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 			// carry an empty response and NO reason why, which is the one thing
 			// Turn.Incomplete exists to prevent. Recording it and marking it no_body_on_path
 			// is the honest outcome; see record.TurnFromCall.
-			first, u, why, ok := h.streamRecOn(w, resp, tee, ag, nil) // no Anthropic stream here: nothing to collect
+			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, nil) // no Anthropic stream here: nothing to collect
 			if !sseBuffered {
 				sseFirstByte = first
 			}
@@ -2209,7 +2192,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, provider bschema
 			// bail below ends the client's turn with a complete stream rather than cutting
 			// it off mid-message.
 		}
-		u, why, ok := responseUsageWhy(resp.Header.Get("Content-Type"), respBody, false)
+		u, why, ok := responseUsageWhy(cl, resp.Header.Get("Content-Type"), respBody, false)
 		if h.savings != nil {
 			u.Thinking = thinkcount.FromBody(resp.Header.Get("Content-Type"), respBody) // issue #1187
 		}
@@ -2456,7 +2439,7 @@ func setUpstreamAuth(dst http.Header, up upstream) {
 //
 // tee is nil when recording is off, which is the only state the shipped default has.
 func (h *Handler) streamRec(w http.ResponseWriter, resp *http.Response, tee *recTee) (firstByte time.Time, u Usage, why respfacts.Miss, ok bool) {
-	return h.streamRecOn(w, resp, tee, agent.Base{}, nil)
+	return h.streamRecOn(w, resp, tee, agent.Client{}, agent.Base{}, nil)
 }
 
 // thinkCollector is the Collector for a chat response the accountant prices, or nil. The thinking signatures
@@ -2473,7 +2456,7 @@ func (h *Handler) thinkCollector(provider bschemas.ModelProvider, resp *http.Res
 // streamRecOn is streamRec for a chat route. ag is the agent that owns the route: it may correct
 // the shared parser's usage reading (readAgentUsage). think, when not nil, is the thinking collector
 // (thinkCollector), and it reads every byte the client gets.
-func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *recTee, ag agent.Agent, think *thinkcount.Collector) (firstByte time.Time, u Usage, why respfacts.Miss, ok bool) {
+func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *recTee, cl agent.Client, ag agent.Agent, think *thinkcount.Collector) (firstByte time.Time, u Usage, why respfacts.Miss, ok bool) {
 	defer resp.Body.Close()
 	copyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
@@ -2508,7 +2491,7 @@ func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *r
 	// hidden block as `unreadable_body` rather than as the provider streaming no usage — and a
 	// block that was present but rejected stays a dialect finding, whatever the window did.
 	win := sn.bytes()
-	u, why, ok = responseUsageWhy(resp.Header.Get("Content-Type"), win, sn.spliced())
+	u, why, ok = responseUsageWhy(cl, resp.Header.Get("Content-Type"), win, sn.spliced())
 	{
 		// The request's context carries its logger. A test's hand-built response has no request.
 		ctx := context.Background()
@@ -2783,7 +2766,7 @@ func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
 	// extract_llm's OWN gross_saved_tokens. Multiplying snap.SavedTokens here would price
 	// the WHOLE pipeline's savings (format, dedup, cmdfilter, extract, …) against
 	// extract_llm's cost alone and display the component as comfortably POSITIVE on a
-	// preset like codesmart — inverting its own arithmetic in the one field an operator
+	// config with extract_llm — inverting its own arithmetic in the one field an operator
 	// reads. The rate-based signature makes that mistake unrepresentable.
 	perSavedTok := agentCacheReadPerMTok / 1e6
 	if h.opts.CacheMode == "off" {
