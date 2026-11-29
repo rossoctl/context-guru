@@ -73,8 +73,9 @@ pings of the strategy (2 for `auto`).
 - The numbers 8, +3, +1, 20k and 80k are the defaults. You can change them. See
   [the ping count follows the wait](cache-keepalive.md#the-ping-count-follows-what-the-thread-waits-for).
 - A **long wait** is a main agent in `human` or `unknown`. `background` and `teammate` return in
-  seconds to minutes, so they are not a long wait either, even though their ping count and prefix
-  floor match a tool wait (#2154). A tool wait (`own_tool`) is short. A subagent never has a long
+  seconds to minutes, so they are not a long wait either, even though their prefix floor matches a
+  tool wait (their ping count does not: `background` is Base + 3, `teammate` is Base) (#2154). A
+  tool wait (`own_tool`) is short. A subagent never has a long
   wait. Only `1-hour-on-wait` uses this term.
 
 ## Pings and cache lifetime at a glance

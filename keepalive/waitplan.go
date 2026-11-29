@@ -70,16 +70,17 @@ func WindowsApply(cause string, subagent bool) bool {
 // waitcause's. This only groups its values.
 //
 // BEHAVIOR CHANGE (#2154): background work and a teammate wait used to count as a long wait, same
-// as a person. Both return in seconds to minutes, not hours, so starting the 1-hour probe on them
-// bought nothing: the probe's own cold-start cost (resolveOneHourProbe) was paid on a wait that
-// was already over by the time a 1-hour ping could fire, and WaitingFor's existing "background"/
-// "teammate" causes already get the cheaper base ping count and the tool-wait floor (WaitPings,
-// WaitMinPrefix) on the 5-minute tier, with no change here. Affects: every thread on a strategy
-// with OneHourOnWait set, that waits on open background work or a teammate. Old: background and
-// teammate waits started the 1-hour probe. New: they stay on the 5-minute schedule, like a tool
-// wait. To turn off: this is not behind a flag; revert this function to re-add
-// waitcause.WaitingBackground and waitcause.WaitingTeammate to the switch below. Needs a human
-// developer's yes before merge (see CLAUDE.md, "No behavior change for an edge case").
+// as a person. Both return in seconds to minutes, not hours, so a 1-hour probe ping on them was a
+// full-prefix read paid on a wait that was already over by the time the probe could resolve.
+// WaitingFor's existing "background"/"teammate" causes already get the tool-wait floor
+// (WaitMinPrefix) on the 5-minute tier, unchanged here; their ping count (WaitPings) is its own,
+// not "cheaper" than a person's in every case (background is base+3, above a person's base+1).
+// Affects: every thread on a strategy with OneHourOnWait set, that waits on open background work
+// or a teammate. Old: background and teammate waits started the 1-hour probe. New: they stay on
+// the 5-minute schedule, like a tool wait. To turn off: this is not behind a flag; revert this
+// function to re-add waitcause.WaitingBackground and waitcause.WaitingTeammate to the switch
+// below. Needs a human developer's yes before merge (see CLAUDE.md, "No behavior change for an
+// edge case").
 func LongWait(cause string, subagent bool) bool {
 	if subagent {
 		return false
