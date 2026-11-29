@@ -33,8 +33,10 @@ func TestLongWaitGroupsTheWaitCauses(t *testing.T) {
 		want  bool
 	}{
 		{waitcause.WaitingHuman, false, true},
-		{waitcause.WaitingTeammate, false, true},
-		{waitcause.WaitingBackground, false, true},
+		// #2154: background work and a teammate wait are not long waits. Both return in seconds to
+		// minutes, so starting the 1-hour probe on them bought nothing.
+		{waitcause.WaitingTeammate, false, false},
+		{waitcause.WaitingBackground, false, false},
 		{waitcause.WaitingUnknown, false, true},
 		// MAIN AGENT ONLY: a subagent thread is never long, whatever its cause.
 		{waitcause.WaitingBackground, true, false},
