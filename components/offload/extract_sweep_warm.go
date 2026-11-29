@@ -22,13 +22,14 @@ import (
 //
 // The cold apply (extract_sweep_apply.go) removes old outputs only when the cache is gone anyway. A
 // session that never goes idle never has such a request. The warm path gives it a way, behind an
-// economic gate, and it is OFF by default and in no preset.
+// economic gate. It is OFF by default; only the Bob plugin's bob-ultrahigh turns it on.
 //
 //	WHEN to ask   a rule: on a warm request, at most once every warm_every_n requests of a thread, and
 //	              only when old outputs could pay back a rewrite even if every one were dropped.
 //	WHAT to drop  the model: the same question as the ping's, with a file clause for file reads.
 //	FROM WHERE   the ping registry's existing copy of the conversation. The warm path keeps no copy of
-//	              its own, so it asks only on threads the keep-alive can ping (the 80k floor applies).
+//	              its own. On a thread the keep-alive cannot ping, the registry keeps one only while a
+//	              warm question is due, and only the warm question reads it (#1191, #1193).
 //	WHERE it runs AFTER the request is forwarded, in the background. The agent sees no added delay.
 //	WHERE it waits IN PROCESS MEMORY ONLY (warmThreads). The owner's rule: the waiting answer is never
 //	              written to the Store. A restart loses it, and that fails open: nothing is dropped.
@@ -60,7 +61,7 @@ const (
 	// Opus calls every large cache drop read back exactly the fixed size and nothing partial. A drop
 	// WITHIN the look-back still finds the entry just before it, so only the tail from the drop is
 	// written again.
-	warmLookbackBlocks = 20
+	warmLookbackBlocks = schema.LookbackBlocks
 
 	// warmHeldMaxAge is how long a waiting answer lives. Past it the answer is dropped, not applied: the
 	// conversation has moved on. It matches the ping registry's bound.
@@ -74,7 +75,7 @@ const (
 	maxWarmThreads  = 256
 	// maxBilledRatio bounds the billed-over-local ratio the gate trusts. A figure outside [1, max] came
 	// from another thread's turn or a bad sample, and the gate refuses instead of acting on it.
-	maxBilledRatio = 8.0
+	maxBilledRatio = tokens.MaxBilledRatio
 )
 
 // Wait-cause weights on the expected warm turns (#453). A thread whose last wake was its own tool's
@@ -516,11 +517,27 @@ func warmRatios(model string, prevBilled, prevLocal int) (content, full float64,
 	if full < 1 || full > maxBilledRatio {
 		return 0, 0, false
 	}
-	content, _ = tokens.BilledDeltaFactor(model)
+	content, _ = tokens.LegacyFactor(model)
 	if full < content {
 		content = full
 	}
 	return content, full, true
+}
+
+// warmLiveContent is the provider's tokens for each local token of the removed content, from the previous turn's own
+// request ratio (#1533): its billed tokens over the bytes of its forwarded text (prevTokens, prevBytes), times the
+// bytes the drops remove, over the local tokens they remove. It replaces the family table of warmRatios. ok is false
+// when any input is unknown, or the answer is outside 1..maxBilledRatio, as warmRatios treats the full ratio: the
+// caller then keeps the table (fail open).
+func warmLiveContent(prevTokens, prevBytes int, removedBytes float64, removedLocal int) (float64, bool) {
+	if prevTokens <= 0 || prevBytes <= 0 || removedBytes <= 0 || removedLocal <= 0 {
+		return 0, false
+	}
+	r := float64(prevTokens) / float64(prevBytes) * removedBytes / float64(removedLocal)
+	if r < 1 || r > maxBilledRatio {
+		return 0, false
+	}
+	return r, true
 }
 
 // warmWeight is the wait-cause weight, read off the request in hand (#453). The thread's last message
@@ -670,6 +687,11 @@ func cachedEnd(c *components.Ctx, req *bschemas.BifrostChatRequest) int {
 
 // contentBlocks counts the content items of one message, one block per item: each content block, or one
 // for a plain text, plus one per tool call. A message with nothing counts zero.
+//
+// It reads the typed chat messages that the sweep holds. apply's blocksAfter reads the wire JSON of the
+// request being sent and counts a message with no content as one block. The two answer different
+// questions on different inputs (a drop's distance in the normalized history, against a mark's
+// distance in the sent body), so they stay apart. The look-back size is the one, schema.LookbackBlocks.
 func contentBlocks(m bschemas.ChatMessage) int {
 	n := 0
 	if m.Content != nil {
@@ -764,6 +786,7 @@ func (e *ExtractSweep) warmGate(c *components.Ctx, req *bschemas.BifrostChatRequ
 		d.RatioContent, d.RatioFull = content, full
 		var rm []warmRemoval
 		removed, first := 0, -1
+		var removedBytes float64 // the bytes the drops remove, by the size of each output (Saves over Tokens)
 		for _, o := range res.Valid {
 			idx, found := rawToolMessage(req.Input, o.ToolUseID)
 			if !found {
@@ -771,12 +794,21 @@ func (e *ExtractSweep) warmGate(c *components.Ctx, req *bschemas.BifrostChatRequ
 			}
 			rm = append(rm, warmRemoval{idx, o.Saves})
 			removed += o.Saves
+			if o.Tokens > 0 {
+				removedBytes += float64(len(schema.MessageText(req.Input[idx]))) * float64(o.Saves) / float64(o.Tokens)
+			}
 			if first < 0 || idx < first {
 				first = idx
 			}
 		}
 		if first < 0 {
 			return false, "no_valid_drop"
+		}
+		// The removed content in the provider's tokens, from the previous turn's own request ratio (#1533). With no
+		// such ratio, or one that gives a ratio out of range, the table answer above stands.
+		if live, ok := warmLiveContent(c.PrevRatioTokens, c.PrevRatioBytes, removedBytes, removed); ok {
+			content = min(live, full)
+			d.RatioContent, d.RatioContentLive = content, true
 		}
 		read, write := e.warmGateRates(c)
 		rewritten, deep := warmRewrite(req, first, cachedEnd(c, req), rm)
@@ -790,6 +822,10 @@ func (e *ExtractSweep) warmGate(c *components.Ctx, req *bschemas.BifrostChatRequ
 		in := warmEconIn{Removed: removed, Rewritten: rewritten,
 			RatioContent: content, RatioFull: full, Read: read, Write: write, Turns: turns}
 		saving, rewrite := warmEcon(in)
+		if wa.tier != nil {
+			// A cut aimed below a price-tier line: the saving is the step down in the read rate (extract_sweep_tier.go).
+			saving, rewrite, in.Turns = e.tierEcon(c, wa.tier, in, c.PrevBilledInputThread)
+		}
 		d.TurnsModel, d.TurnsRaw, d.Cut, d.GrowthPerTurn, d.TurnsWhy = te.Model, te.Raw, te.Cut, te.GrowthPerTurn, te.Why
 		d.RemovedLocal, d.RemovedBilled = removed, int(float64(removed)*content)
 		d.RewrittenLocal, d.RewrittenBilled = rewritten, int(float64(rewritten)*full)
@@ -1095,18 +1131,25 @@ func noteWarmTrigger(reason string) {
 // ---------------------------------------------------------------------------------------------------
 // The question, after the forward.
 
+// warmDue reports whether a warm question is due on the thread: registered and not yet started.
+func warmDue(key string) bool {
+	warmMu.Lock()
+	defer warmMu.Unlock()
+	t := warmThreads[key]
+	return t != nil && t.warmPending()
+}
+
 // warmPending reports whether a trigger is waiting for its request to be forwarded.
 func (t *warmThread) warmPending() bool {
 	return !t.pendingAt.IsZero() && time.Since(t.pendingAt) < warmPendingMax
 }
 
 // registerWarm notes that a question should run once this request has been forwarded. It keeps no copy
-// of the conversation: a thread the keep-alive cannot ping has no registry copy to ask from, so it gets
-// no warm question, and that is counted (sweep_warm_not_registered). The host calls ResolveWarmQuestion
-// when the response is in; the question then reads the registry's copy, which this request's own
-// registerPing has just refreshed.
+// of the conversation: a thread with no registry copy to ask from gets no warm question, and that is
+// counted (sweep_warm_not_registered). The host calls ResolveWarmQuestion when the response is in; the
+// question then reads the registry's copy, which this request's own registerPing has just refreshed.
 func (e *ExtractSweep) registerWarm(c *components.Ctx, tkey string) {
-	if c.PrefixAsk == nil || c.CanKeepAlive == nil || !c.CanKeepAlive() {
+	if c.PrefixAsk == nil || !e.keepsCopy(c) {
 		sweepWarmNotRegistered.Add(1)
 		return
 	}
@@ -1140,11 +1183,21 @@ func runWarmQuestion(tkey string, forwarded bool, turnRead int) {
 	}
 	if !ok || !t.warmPending() {
 		warmMu.Unlock()
+		// No question starts for this request, also when its due window ended during a long forward.
+		// The warm question's own copy then has no reader (#1193 review round 2).
+		sweepPingMu.Lock()
+		reg := sweepPingCand[tkey]
+		sweepPingMu.Unlock()
+		dropWarmOnly(tkey, reg)
 		return
 	}
 	t.pendingAt = time.Time{}
 	if !forwarded {
 		warmMu.Unlock()
+		sweepPingMu.Lock()
+		reg := sweepPingCand[tkey]
+		sweepPingMu.Unlock()
+		dropWarmOnly(tkey, reg)
 		return
 	}
 	t.asking = true
@@ -1173,12 +1226,14 @@ func runWarmQuestion(tkey string, forwarded bool, turnRead int) {
 	}
 	if latched {
 		release()
+		dropWarmOnly(tkey, reg)
 		sweepWarmAlreadyAsked.Add(1)
 		return
 	}
 	if _, ok := getHeld(reg.ctx.Store, tkey); ok {
 		reg.asked.Store(false) // no question was paid for; the registry copy stays askable at the ping
 		release()
+		dropWarmOnly(tkey, reg)
 		sweepWarmAlreadyAsked.Add(1)
 		return
 	}
@@ -1186,6 +1241,7 @@ func runWarmQuestion(tkey string, forwarded bool, turnRead int) {
 		registeredAt: reg.registeredAt, warm: true, minAge: reg.e.warmMinAge}
 	go func() {
 		defer release()
+		defer dropWarmOnly(tkey, reg) // the warm question was its only reader
 		// FAIL OPEN: a panic in collection, the ask or the hold ends this goroutine and nothing else.
 		defer func() {
 			if r := recover(); r != nil {
@@ -1414,7 +1470,9 @@ type WarmDecision struct {
 	// RatioFull and RatioContent are the billed-over-local ratios the gate used.
 	RatioFull    float64 `json:"ratio_full"`
 	RatioContent float64 `json:"ratio_content"`
-	Deep         bool    `json:"deep"`
+	// RatioContentLive says RatioContent came from the previous turn's own request ratio, not from the family table (#1533).
+	RatioContentLive bool `json:"ratio_content_live,omitempty"`
+	Deep             bool `json:"deep"`
 	// Proposed is how many drops the held answer carried into the recheck, and Dropped is what the recheck
 	// removed from them, by reason (output_gone, content_changed, referenced_later, expanded, conversation_shorter).
 	// Without it a refused apply read as "no valid drop" with no way to say why 59 to 87% of the judge's

@@ -17,9 +17,11 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/rossoctl/context-guru/dash"
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/campaign"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
-	"github.com/rossoctl/context-guru/kvcache"
+	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/predictive"
 )
 
@@ -30,7 +32,7 @@ import (
 //
 //	off     loaded but inert
 //	shadow  decides on live traffic, logs and scores what it WOULD have done, changes nothing
-//	active  sets the number of keep-alive pings per request (CachePolicy.MaxPings). The spacing stays the tenant's own interval, or campaignKeepAlive5mIdle when none is set;
+//	active  sets the number of keep-alive pings per request (CachePolicy.MaxPings). The spacing stays the tenant's own interval, or the shipped 240 s (config.DefaultKeepAliveIdle) when none is set;
 //	        kvcache.DefaultPingIdle is only the spacing the decision is scored at
 //
 // The decision costs microseconds and needs only what the proxy sees when a response ends, so it runs inline in keeper.record.
@@ -44,10 +46,7 @@ const (
 	campaignModeShadow = "shadow"
 	campaignModeActive = "active"
 
-	// The closed-form replay constants of scripts/campaign/cgpredict.py (plan_eval): the provider cliff, the scheduling lateness, a ping's duration, and the fitted benefit scale.
-	cfTC, cfLate, cfPingDur = 296.5, 1.0, 2.0
-	// cfScale and cfPingScale are scripts/campaign/engine_calibration.json (benefit_scale, ping_scale); a test keeps them equal.
-	cfScale, cfPingScale = 0.948, 1.346
+	// The replay constants (campaign.Cliff, campaign.BenefitScale, ...) live in the campaign library package.
 
 	predPendingMax = 4096
 	predResolveTTL = 2 * time.Hour
@@ -277,20 +276,18 @@ func (pc *predCampaign) resolveLocked(p predPending, gap float64, returned bool)
 
 // resolveStopLocked is resolveLocked when the client ended the session stop seconds after the response ended: pings that would start later are never sent.
 func (pc *predCampaign) resolveStopLocked(p predPending, gap float64, returned bool, stop float64) {
-	fired, rescued := planOutcome(p.k, p.x, float64(p.endMs-p.startMs)/1000, gap, returned, stop)
+	sc := campaign.ScoreDecision(p.k, p.x, float64(p.endMs-p.startMs)/1000, gap, returned, stop, p.ping, p.stake)
+	fired, rescued, net := sc.Fired, sc.Rescued, sc.NetUSD
 	st := &pc.stats
 	st.Resolved++
 	st.WouldPings += int64(fired)
-	cost := cfPingScale * float64(fired) * p.ping
-	st.EstPingUSD += cost
-	net := -cost
+	st.EstPingUSD += sc.PingUSD
 	if returned {
 		st.Returned++
 	}
 	if rescued {
 		st.Rescues++
-		st.EstRescUSD += cfScale * p.stake
-		net += cfScale * p.stake
+		st.EstRescUSD += sc.RescUSD
 	}
 	st.EstNetUSD += net
 	if pc.logf != nil {
@@ -324,7 +321,7 @@ func (pc *predCampaign) sweepLocked(nowMs int64) {
 }
 
 // decide runs the campaign for one finished response. ok=false means no campaign applies (the caller proceeds exactly as before).
-func (k *keeper) predictiveDecide(a *predictive.Arrival, optedOut bool, tenantID, session, thread, provider string, startedAt time.Time, body []byte, userAgent string, u Usage) (d predDecision, ok bool) {
+func (k *keeper) predictiveDecide(a *predictive.Arrival, optedOut bool, tenantID, session, thread, provider string, startedAt time.Time, body []byte, cl agent.Client, u Usage) (d predDecision, ok bool) {
 	// A campaign must never change what the keeper does by failing: any panic in the model or the tracker means "no campaign applies" for this response.
 	defer func() {
 		if r := recover(); r != nil {
@@ -332,20 +329,34 @@ func (k *keeper) predictiveDecide(a *predictive.Arrival, optedOut bool, tenantID
 			d, ok = predDecision{}, false
 		}
 	}()
-	return k.predictiveDecideInner(a, optedOut, tenantID, session, thread, provider, startedAt, body, userAgent, u)
+	return k.predictiveDecideInner(a, optedOut, tenantID, session, thread, provider, startedAt, body, cl, u)
 }
 
-func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, tenantID, session, thread, provider string, startedAt time.Time, body []byte, userAgent string, u Usage) (predDecision, bool) {
+func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, tenantID, session, thread, provider string, startedAt time.Time, body []byte, cl agent.Client, u Usage) (predDecision, bool) {
 	pc := k.pred.forTenant(tenantID)
 	if pc == nil || u.CacheRead+u.CacheWrite <= 0 {
 		return predDecision{}, false
 	}
 	model := gjson.GetBytes(body, "model").String()
+	// The decision (Choose, the segment test, the pending stake and ping) runs on the same economics as
+	// the replay (campaign.PriceDecision): the rates of the request's own prompt size, and a ping priced
+	// at its own. A tiered model decides on the tiers that replay saw.
+	//
+	// The MODEL INPUTS keep the rates that the model was trained on. The training data (scripts/campaign/dpbuild.py)
+	// reads each model's base rates (p_in, p_out, p_read, p_write5m), so the Response carries the base
+	// rates (the price at size 0), and its CostUSD is the stored bill of the request (below).
+	// One price lookup for the whole response, with no memo and no closure that outlives the call: the
+	// lookup answers from memory, and a memo would keep an old rate after the price list changes.
+	mp, priced := k.h.livePrice(model)
+	var dp campaign.DecisionPrices
 	var pIn, pOut, pRead, pWrite float64
-	if p := k.h.opts.Prices; p != nil && model != "" {
-		if price, ok := p.Price(context.Background(), model); ok && !price.Zero() {
-			pIn, pOut, pRead, pWrite = price.Input, price.Output, price.CacheRead, price.CacheWrite
+	if priced {
+		at := func(_ string, n int64) (float64, float64, float64, float64, bool) {
+			q := mp.At(n)
+			return q.Input, q.Output, q.CacheRead, q.CacheWrite, true
 		}
+		dp, _ = campaign.PriceDecisionHead(at, model, u.CacheRead+u.CacheWrite, modelinfo.PromptTokens(u.FreshInput, u.CacheRead, u.CacheWrite), u.CacheWrite1h > 0, keepalive.MixedHead(u.CacheWrite, u.CacheWrite1h))
+		pIn, pOut, pRead, pWrite, _ = at(model, 0)
 	}
 	now := k.now()
 	pc.mu.Lock()
@@ -357,7 +368,7 @@ func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, ten
 	if a == nil { // the request started before the campaign was loaded, or on a path that did not carry its arrival
 		a = pc.tr.Arrive(predictive.Request{Tenant: tenantID, Session: session, Thread: thread, TsMs: startedAt.UnixMilli()})
 	}
-	if pRead <= 0 || pWrite <= pRead {
+	if !campaign.Priced(pRead, pWrite) {
 		pc.mu.Lock()
 		pc.stats.NoPrice++
 		pc.mu.Unlock()
@@ -366,10 +377,13 @@ func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, ten
 	lf := u.Live
 	if lf == nil { // a path that did not hand over the capture's facts: read what the body says
 		lf = &LiveFacts{Messages: int(gjson.GetBytes(body, "messages.#").Int()), Tools: int(gjson.GetBytes(body, "tools.#").Int()), Thinking: gjson.GetBytes(body, "thinking.type").String(),
-			Stream: gjson.GetBytes(body, "stream").Bool(), Agent: dash.AgentFor(userAgent), MaxTokens: int(gjson.GetBytes(body, "max_tokens").Int())}
+			Stream: gjson.GetBytes(body, "stream").Bool(), Agent: cl.ModelAgent(provider), MaxTokens: int(gjson.GetBytes(body, "max_tokens").Int())}
 	}
 	nowMs := now.UnixMilli()
-	cost := float64(u.FreshInput)*pIn + float64(u.CacheRead)*pRead + float64(u.CacheWrite)*pWrite + float64(u.Output)*pOut
+	var cost float64
+	if priced {
+		cost = billedCostOf(mp, model, startedAt, u)
+	}
 	resp := &predictive.Response{
 		Request: predictive.Request{Tenant: tenantID, Session: session, Thread: thread, Model: model, TsMs: startedAt.UnixMilli()},
 		EndMs:   nowMs, DecMs: nowMs, Provider: provider, CacheTTL: lf.CacheTTL, Effort: lf.Effort, MaxTokens: lf.MaxTokens, SystemBlocks: lf.SystemBlocks,
@@ -378,15 +392,12 @@ func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, ten
 		StopReason: u.StopReason, Agent: lf.Agent, Thinking: lf.Thinking, Stream: lf.Stream, PIn: pIn, POut: pOut, PRead: pRead, PWrite5m: pWrite,
 	}
 	pc.tr.Ended(a, resp)
-	pingCost := resp.PingCost()
+	pingCost := dp.Ping
 	st := startedAt.UTC()
-	facts := predictive.Facts{Family: familyOf(model), StopReason: u.StopReason, Model: model, Agent: resp.Agent, PrefixTok: float64(resp.Prefix), PingCost: pingCost,
-		HourUTC: float64(st.Hour()), DowUTC: float64(st.Weekday())}
+	facts := campaign.NewFacts(model, u.StopReason, resp.Agent, int64(resp.Prefix), pingCost, st.Hour(), int(st.Weekday()))
 	pc.mu.Lock()
 	spec := pc.spec // an auto campaign's refresh swaps it (refreshAutoCampaigns)
 	pc.mu.Unlock()
-	rule := spec.RuleFor(&facts)
-	kk, idle := 0, kvcache.DefaultPingIdle.Seconds()
 	var row *predictive.Row
 	if pc.model != nil { // the tracker must see every response, whichever rule the segment applies
 		row = predictive.NewRow()
@@ -394,13 +405,7 @@ func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, ten
 	} else {
 		pc.tr.Release(a, resp) // plan-only campaign: no features, and no history to accumulate
 	}
-	switch rule.Kind {
-	case predictive.RuleModel:
-		d := predictive.Decide(pc.model, row, predictive.Econ{PrefixTok: float64(resp.Prefix), PWrite5m: pWrite, PRead: pRead, PingCost: pingCost})
-		kk, idle = d.K, pc.model.Rule().XS
-	case predictive.RulePlan:
-		kk, idle = spec.PlanOf(rule)
-	}
+	kk, idle := campaign.Choose(spec, pc.model, row, &facts, predictive.Econ{PrefixTok: float64(resp.Prefix), PWrite5m: dp.PWrite, PRead: dp.PRead, PingCost: pingCost})
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 	pc.stats.Decisions++
@@ -415,13 +420,29 @@ func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, ten
 	if pc.npend < predPendingMax {
 		pc.npend++
 		tk := session + "\x00" + thread
-		pc.pending[tk] = append(pc.pending[tk], predPending{endMs: resp.EndMs, startMs: startedAt.UnixMilli(), k: kk, x: idle, stake: float64(resp.Prefix) * (pWrite - pRead), ping: pingCost})
+		pc.pending[tk] = append(pc.pending[tk], predPending{endMs: resp.EndMs, startMs: startedAt.UnixMilli(), k: kk, x: idle, stake: dp.Stake, ping: pingCost})
 	}
 	return predDecision{campaign: pc, k: kk, idleS: idle, active: pc.meta.Mode == campaignModeActive && !optedOut}, true
 }
 
-func familyOf(model string) string {
-	return predictive.FamilyOf(model)
+// livePrice is the price of a model for one live decision: ok is false with no price source, no model, no
+// price, or a price with no rates. It answers from memory.
+func (h *Handler) livePrice(model string) (modelinfo.Price, bool) {
+	if h.opts.Prices == nil || model == "" {
+		return modelinfo.Price{}, false
+	}
+	p, ok := h.opts.Prices.Price(context.Background(), model)
+	return p, ok && !p.Zero()
+}
+
+// billedCostOf is the bill of one request, as the dashboard stores it (cost_usd) and as the model was
+// trained on: the rates of the request's own prompt size, and the 1-hour part of the write at the
+// 1-hour rate. The accountant prices it (accountant.RequestCost).
+func billedCostOf(p modelinfo.Price, model string, at time.Time, u Usage) float64 {
+	usd, _ := accountant.RequestCost(accountant.RequestCostInput{Model: model, At: at,
+		Billed: accountant.Usage{Input: int(u.FreshInput), CacheRead: int(u.CacheRead), CacheWrite: int(u.CacheWrite), CacheWrite1h: int(u.CacheWrite1h)},
+		Output: int(u.Output), PromptTokens: modelinfo.PromptTokens(u.FreshInput, u.CacheRead, u.CacheWrite)}, modelinfo.OnePrice{Model: model, Price: p})
+	return usd
 }
 
 // campaignStrategyID tags the pings a campaign bought on their dash rows.
@@ -429,31 +450,7 @@ func campaignStrategyID(id string) string { return "campaign:" + id }
 
 // apply writes an ACTIVE campaign's decision into the entry's policy. Account-level bounds (the per-ping dollar ceiling) are left alone.
 func (d predDecision) apply(pol CachePolicy) CachePolicy {
-	if !d.active {
-		return pol
-	}
-	if d.k <= 0 {
-		pol.KeepAlive = false
-		return pol
-	}
-	// The campaign decides HOW MANY pings, never their spacing: that stays the tenant's configured keep-alive interval (the shipped 240 s when none
-	// is configured), so a campaign never pings later than it (live, pings 275-280 s after a response miss the cache 19% of the time) nor more
-	// often than the tenant's own policy would.
-	idle := pol.Idle
-	if idle <= 0 {
-		idle = campaignKeepAlive5mIdle * time.Second
-	}
-	pol.KeepAlive, pol.Idle, pol.MaxPings = true, idle, d.k
-	// A campaign is scored on five-minute economics (cfTC, PWrite5m), so its k is a count of
-	// five-minute windows. On a thread billed at the one-hour tier the keeper swaps in the one-hour
-	// schedule (Policy.ForOneHour); k then only bounds it from above, as an override's does.
-	k1h := pol.MaxPings1h
-	if k1h <= 0 {
-		k1h = modelinfo.AnthropicDefaultKeepAliveMaxPings1h
-	}
-	pol.MaxPings1h = min(k1h, d.k)
-	pol.MinPrefixTokens, pol.PredictorID, pol.PredictorThreshold = 0, "", 0
-	return pol
+	return campaign.Apply(pol, d.k, d.active)
 }
 
 // listCampaignIDs returns campaign ids on disk, newest first.

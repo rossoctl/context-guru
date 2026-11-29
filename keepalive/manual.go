@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
 )
@@ -58,10 +59,9 @@ type ManualRequest struct {
 	Key Key
 	// MinGap is the least time between two manual pings of this thread; zero is no limit.
 	MinGap time.Duration
-	// RewriteUSD is what writing the thread's current context into a cold cache would cost: the
-	// credit when this ping keeps it warm. The host prices it (it knows the TTL tier the cache
-	// was written at); the keeper only carries it onto the report, and zeroes it when the ping
-	// read nothing, because then it avoided nothing.
+	// RewriteUSD is the host's estimate of the write a manual ping avoids.
+	//
+	// Deprecated: the keeper ignores it (#1460). The accountant credits the rescue on the thread's next real request.
 	RewriteUSD float64
 }
 
@@ -73,7 +73,9 @@ type ManualResult struct {
 	// CostUSD is the ping's own cost; Priced is false when the model has no rate.
 	CostUSD float64
 	Priced  bool
-	// AvoidedUSD is the rewrite the ping saved: ManualRequest.RewriteUSD if it read the cache, else 0.
+	// AvoidedUSD was the rewrite the ping saved.
+	//
+	// Deprecated: the keeper no longer sets it, so it is always 0 (#1460). The accountant credits the rescue on the thread's next real request.
 	AvoidedUSD float64
 }
 
@@ -101,7 +103,7 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 	}
 	// The scheduled path's cost guard applies to a press too: with no limiter configured the
 	// per-thread gap is the only other brake, and a huge prefix would pass it every 30 s.
-	if e.pingUSD > e.entryCeiling() {
+	if e.verdict() != VerdictOK {
 		k.mu.Unlock()
 		return ManualResult{}, ErrTooCostly
 	}
@@ -121,7 +123,7 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 		thread: e.thread, st: e.st, emitter: e.emitter, touchAlias: e.touchAlias,
 		// The gap this press serves began at the last real request; a press never moves it.
 		gapStart: e.gapStart}
-	endpoint, prefix, agent, preset := e.endpoint, e.prefix, e.agent, e.preset
+	endpoint, prefix, agent, preset := e.endpoint, e.prefix, e.agentLabel(), e.preset
 	k.mu.Unlock()
 	defer zero(raw)
 
@@ -145,8 +147,9 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 	// 1-hour ping, so any stale touch (an hour old, or on a route switched off) ends here, as at a real request
 	// (#1258). A refused or failed-early press never reaches this line.
 	k.mu.Lock()
-	delete(k.oneHourTouches, id)
+	delete(k.oneHourThreads, id)
 	k.mu.Unlock()
+	job.sentOneHour = apply.AllBreakpointsAskExtendedTTL(body)
 	start := k.now()
 	ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
 	resp, err := k.o.Dispatcher.Do(ctx, dispatch.Request{Purpose: dispatch.PurposeKeepAlivePing,
@@ -176,14 +179,11 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 		return res, &UpstreamError{Status: resp.Status}
 	}
 	res.CostUSD, res.Priced = k.pingCost(endpoint, job.model, prefix, u)
-	if u.CacheRead > 0 {
-		res.AvoidedUSD = r.RewriteUSD
-	}
 	if u.CacheRead > 0 || u.CacheWrite > 0 {
 		// A ping that read the entry refreshed it; one that wrote re-created it and started a fresh
 		// lifetime (#580). The same rule record1 applies, and the same two clocks it moves. The
 		// switch above returns on 429, 5xx, 4xx and on no usage, so in practice only a 2xx reaches here.
-		job.touch(job.provider, start.UnixMilli())
+		job.touch(job.provider, start.UnixMilli(), job.sentOneHour, oneHourRoute(job.provider, endpoint, job.route, job.model))
 		k.mu.Lock()
 		e.refreshedAt = start
 		// An automatic entry's schedule restarts from a ping that read the cache. A write does not
@@ -209,7 +209,7 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 			DurationMs: float64(k.now().Sub(start).Microseconds()) / 1000.0, TS: k.now().UnixMilli(),
 			Agent: agent, Preset: preset, StopReason: u.StopReason, FreshInput: u.FreshInput,
 			CacheWrite1h: u.CacheWrite1h, MaxTokens: pingOutputBudget(job.route) + job.vary%pingVary,
-			Manual: true, Strategy: ManualStrategyID, RewriteUSD: res.AvoidedUSD,
+			Manual: true, Strategy: ManualStrategyID,
 			Window: job.gapStart, Header: resp.Header,
 		})
 	}
@@ -246,4 +246,43 @@ func (k *Keeper) unclaimManual(id string, at time.Time) {
 		delete(k.manualAt, id)
 	}
 	k.mu.Unlock()
+}
+
+// ManualPingMinGap is the least time between two manual pings of the same thread.
+const ManualPingMinGap = 30 * time.Second
+
+// Why a manual ping is refused before the keeper is asked, from the host's view of the thread's cache.
+const (
+	ManualBlockAtOneHour = "at one hour"
+	ManualBlockCold      = "cold"
+)
+
+// ManualPingBlock is the cold gate of the Ping button. It reports why a press must not be sent, or ""
+// when it may be.
+//
+// A live free 1-hour ping comes first: the billed tier is 5 minutes, so the cold gate would give a
+// press 5 to 60 minutes after the ping the wrong reason ("cold") for an entry that is still warm
+// (#1259), and a press would move the entry back to 5 minutes. Then the cold gate: the entry is cold
+// when its last touch (lastTouch) plus the TTL it was written at has passed. oneHourLive is
+// Keeper.OneHourTouchLive.
+func ManualPingBlock(oneHourLive bool, lastTouch time.Time, ttl time.Duration, now time.Time) string {
+	if oneHourLive {
+		return ManualBlockAtOneHour
+	}
+	if !now.Before(lastTouch.Add(ttl)) {
+		return ManualBlockCold
+	}
+	return ""
+}
+
+// ManualSavedUSD is the money one manual ping kept by an estimate: the rewrite it avoided less its own cost.
+//
+// Deprecated: nothing books or shows it any more (#1460). The accountant credits the rescue on the thread's next
+// real request. It stays so that importers still build.
+func ManualSavedUSD(rewriteUSD float64, res ManualResult) float64 {
+	saved := rewriteUSD - res.CostUSD
+	if saved < 0 || res.AvoidedUSD == 0 {
+		return 0
+	}
+	return saved
 }

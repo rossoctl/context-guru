@@ -12,15 +12,17 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
-	"github.com/rossoctl/context-guru/internal/waitcause"
 	"github.com/rossoctl/context-guru/kvcache"
 	"github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
+	"github.com/rossoctl/context-guru/waitcause"
 	"github.com/tidwall/gjson"
 )
 
@@ -38,8 +40,9 @@ type kaEntry struct {
 	key             Key
 	tenant, session string
 	// client is Record.Client as it stood when this entry was created — the tenant-scoped id a
-	// client's hooks name this session by, when the host keys it differently (Codex's
-	// session-id header). "" when there is none. MarkEnded / EndedAfter and
+	// client's hooks name this session by, when the host keys it differently (a client
+	// that sends an id but is keyed by another; Codex no longer, since its session-id is the key).
+	// "" when there is none. MarkEnded / EndedAfter and
 	// RetireSessionStartedBefore match a session on either Key.Session or this.
 	client string
 	// cred is Record.Cred as it stood when this entry was created — the opaque credential id
@@ -117,11 +120,13 @@ type kaEntry struct {
 	held bool
 	// ref is the handle Record.Hold returned: what the Dispatcher sends this entry's pings with and
 	// what Release drops. Meaningful only while held.
-	ref                         dispatch.Ref
-	provider                    bschemas.ModelProvider
-	model, route, preset, agent string
-	pol                         Policy
-	pings                       int
+	ref                  dispatch.Ref
+	provider             bschemas.ModelProvider
+	model, route, preset string
+	// identity is the client the host named for the request (Record.Identity).
+	identity agent.Client
+	pol      Policy
+	pings    int
 	// turn is how many requests this session sent BEFORE the one that established this entry.
 	// 0 means the session's first request, which the gate skips.
 	turn int
@@ -174,8 +179,11 @@ type kaEntry struct {
 	// to 2 and the next ping is the 1-hour ping, with no substitute. Guarded by Keeper.mu.
 	oneHourSubstituted bool
 	// pingUSD is the projected cost of one ping on that prefix, from the model's own read
-	// rate. Checked against pol.MaxUSDPerPing before anything is sent.
+	// rate. Checked by Policy.PingVerdict (value rule, then any operator cap) before anything is sent.
 	pingUSD float64
+	// missUSD is the extra cost of a cache miss on this prefix (MissUSD), priced at the same tier. The
+	// value rule weighs the planned ping chain against it (Policy.PingVerdict). Zero when unpriced.
+	missUSD float64
 	// spent is what this session's pings have cost so far. Reported, never a cap — see
 	// Policy.MaxUSDPerPing for why the guard is per ping.
 	spent float64
@@ -364,7 +372,7 @@ func (e *kaEntry) isDone() bool { return waitcause.IsDone(e.toolUseNames, e.term
 // ~$8.8 of avoided misses, and 45 never came back, ~$5.8 of pings. A blanket gate would lose more
 // than it saves there.
 func (e *kaEntry) pingable() bool {
-	if e.turn < 1 || e.prefix < int64(e.pol.WaitMinPrefix(e.wait, IsSubagentThread(e.thread))) || e.pingUSD > e.pol.Ceiling() {
+	if e.turn < 1 || e.prefix < int64(e.pol.WaitMinPrefix(e.wait, IsSubagentThread(e.thread))) || e.verdict() != VerdictOK {
 		return false
 	}
 	// A thread whose last response ended with a terminal tool (StructuredOutput) is finished: no
@@ -425,11 +433,20 @@ type Record struct {
 	// the host has none, and the touch derives its key from Body, which is right only when the
 	// host sent the transcript unchanged. Tool deferral changes the head, so the proxy sets it.
 	TouchAlias string
-	Provider   bschemas.ModelProvider
-	Endpoint   string // upstream host, passed to Dispatcher.Price
-	Route      string // upstream path
-	Status     int
-	Usage      Usage
+	// TouchAtMs is the time that request wrote under TouchAlias (apply.Trace.TouchAtMs). Record ends only the carry
+	// written at that time (apply.ConfirmRealTouch). 0: the request wrote no clock, and nothing ends.
+	// A request that took no clock step (a bypassed one) has TouchAtMs 0: it ends neither the stored carry nor, with
+	// a store that keeps nothing, the keeper's own record of the ping (resolveOneHourProbe).
+	// A host that runs apply MUST pass Trace.TouchAtMs and Trace.TouchSeq. Without them the confirm is a no-op, and
+	// a free 1-hour ping stays under the clock until its hour ends, with no error.
+	TouchAtMs int64
+	// TouchSeq numbers that write (apply.Trace.TouchSeq), so the confirm is exact within one millisecond.
+	TouchSeq int64
+	Provider bschemas.ModelProvider
+	Endpoint string // upstream host, passed to Dispatcher.Price
+	Route    string // upstream path
+	Status   int
+	Usage    Usage
 	// Cred is an opaque credential id the host computes for the request's provider key; ""
 	// means a server-held key (never subject to the dead-credential mark, only ever the route
 	// breaker). The package scopes it by Key.Tenant itself, so the host passes the bare id with
@@ -437,10 +454,14 @@ type Record struct {
 	// (proxy/credmask.go credKey).
 	Cred string
 	// Client is the id the client itself names the session by, when the host keys it
-	// differently (Codex's session-id header). "" when there is none. MarkEnded and
+	// differently (a client that sends an id but is keyed by another; Codex no longer, since its
+	// session-id is the key). "" when there is none. MarkEnded and
 	// RetireSessionStartedBefore match on either Key.Session or Client.
-	Client  string
-	UsageOK bool
+	Client string
+	// Identity is the client agent.Identify named from the request headers. The zero value names no
+	// client; a wait for a person then reads "human" for an end_turn with nothing open (waitcause.HumanFallback).
+	Identity agent.Client
+	UsageOK  bool
 	// ToolUseNames is every tool_use name the response carried, in order. Read only to classify what
 	// the thread is about to wait on (waitcause.ClassifyWaitingFor), which the sweep's held answer
 	// stores (#404, #453). A field of Record, not of Usage, so Usage stays comparable.
@@ -453,7 +474,6 @@ type Record struct {
 	OpenTasks *TaskCounts
 	Policy    Policy // resolved by the host
 	Tag       string // host label returned by Arrive (proxy: the applied strategy id)
-	Agent     string
 	Preset    string
 	Header    http.Header // the request's headers; only PingHeaders' allow-list is read
 	Store     store.Store
@@ -540,6 +560,10 @@ type Keeper struct {
 	// turn that only READS the cache bills no write, so it carries no tier of its own and
 	// inherits this. Written beside turns, so it is bounded and reset exactly as turns is.
 	tier1h map[string]bool
+	// headTok remembers, per THREAD, the size of the 1-hour head of a mixed entry (a head-TTL thread): the
+	// tokens the last mixed write billed at the 1-hour tier. A turn that reads the head writes none at 1 hour,
+	// so it inherits this. It prices the miss (see headOf). Bounded and reset as tier1h is.
+	headTok map[string]int64
 	// toolSeen remembers, per THREAD (keyed like live), that a response of it called a tool (#858).
 	// Bounded and reset exactly as turns is.
 	toolSeen map[string]bool
@@ -554,11 +578,12 @@ type Keeper struct {
 	// oneHourProbes holds, per THREAD (keyed like live), the free probe the thread left for its return.
 	// Resolved and deleted by that thread's next real request. Bounded by MaxTurnKeys.
 	oneHourProbes map[string]oneHourProbe
-	// oneHourTouches holds, per THREAD (keyed like live), that its last touch was a free 1-hour ping, until
-	// its next real request or an hour from the ping. Read by OneHourTouches for the cache clock, and by PingNow, which refuses a press
-	// while the touch is live (#1259).
+	// oneHourThreads is the index of the threads whose last ping was a free 1-hour ping: per THREAD (keyed like
+	// live), where the one record of that fact lives (the store and the alias) and the route. It holds no tier and
+	// no time: the store's cg:seen: value is the only record of both. Read by OneHourTouches for the cache clock,
+	// and by PingNow, which refuses a press while the ping is live (#1259), each through apply.LiveOneHourPing.
 	// Bounded by MaxTurnKeys.
-	oneHourTouches map[string]oneHourTouch
+	oneHourThreads map[string]oneHourThread
 	// oneHourFirst holds, per THREAD (keyed like live), the main threads that write at 1 hour from now on
 	// (onehour.go: C from the first request, D from its first big cold rebuild, or the thread that paid the
 	// probe's rewrite). A thread not in it stays on auto. Bounded by MaxTurnKeys.
@@ -591,7 +616,8 @@ type Keeper struct {
 	// summarySubstituteFailed counts a substitute attempt that fell back to an ordinary ping
 	// because the call itself declined, timed out, errored, or came back empty.
 	summarySubstituteFailed atomic.Int64
-	// summarySubstituteOverBudget counts a substitute attempt refused BEFORE being dispatched
+	// summarySubstituteOverBudget counts a substitute attempt refused BEFORE being dispatched (over the operator's cap or not worth it, #1439:
+	// the name stays for dashboards)
 	// because its projected cost exceeded the keep-alive per-ping $ cap.
 	summarySubstituteOverBudget atomic.Int64
 	// summarySubstitutePhaseMismatch counts a `cache_state: pre_expiry` candidate declined
@@ -632,7 +658,7 @@ type Keeper struct {
 	// sweepAskFailed counts a question that left the process but never touched the cache, that
 	// never left, or that panicked: the ordinary ping went out instead.
 	sweepAskFailed atomic.Int64
-	// sweepOverBudget counts a question refused BEFORE sending because its projected cost exceeded
+	// sweepOverBudget (also counts a value refusal, #1439) counts a question refused BEFORE sending because its projected cost exceeded
 	// the per-ping ceiling.
 	sweepOverBudget atomic.Int64
 	// sweepBatchesLowered counts sweeps where the per-ping cost ceiling admitted fewer questions than the
@@ -660,7 +686,7 @@ func New(o Options) *Keeper {
 		o.Go = func(f func()) { go f() }
 	}
 	return &Keeper{o: o, stop: make(chan struct{}), done: make(chan struct{}),
-		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, oneHourProbes: map[string]oneHourProbe{}, oneHourTouches: map[string]oneHourTouch{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
+		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, headTok: map[string]int64{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, oneHourProbes: map[string]oneHourProbe{}, oneHourThreads: map[string]oneHourThread{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
 		routeFails: map[string]int{}, routeTripped: map[string]time.Time{}, credDead: map[string]time.Time{}}
 }
 
@@ -737,6 +763,7 @@ func (k *Keeper) Shutdown() {
 	k.bytes = 0
 	k.turns = map[string]int{}
 	k.tier1h = map[string]bool{}
+	k.headTok = map[string]int64{}
 	k.toolSeen = map[string]bool{}
 	k.lastVary = map[string]int{}
 }
@@ -872,15 +899,29 @@ func (k *Keeper) Record(r Record) {
 	key := r.Key.id()
 	// A thread that left a free 1-hour probe: this request is its return (onehour.go).
 	model := gjson.GetBytes(body, "model").String() // parsed once: the probe return and the rest of Record use it
-	k.resolveOneHourProbe(key, startedAt, u, usageOK, model, r.PrefixRewritten)
+	k.resolveOneHourProbe(key, startedAt, u, usageOK, model, r.PrefixRewritten, r.TouchAtMs > 0)
+	// An ACCEPTED real request is the next touch (#1350): it ends the tier carried in the stored clock, the
+	// one record of the fact (#1365). A request that failed never gets here, so the record stays. Where this is
+	// never reached (a timeout, a cancel, no Record call) it stays too, and ends an hour after the ping. The
+	// thread's index entry went with resolveOneHourProbe above: it only says where to look.
+	alias := r.TouchAlias
+	if alias == "" && (r.Store != nil || r.TouchAtMs > 0) {
+		alias = apply.TouchAliasFor(r.Key.Tenant, body, r.Provider)
+	}
+	if r.Store != nil {
+		apply.ConfirmRealTouch(r.Store, alias, r.TouchAtMs, r.TouchSeq)
+	}
+	// With a store that keeps nothing the ping's record is the keeper's own index entry, found by the same alias.
+	// The request may come under the other session-id shape, so the key-based end above can miss it. A request
+	// that took no clock step ends nothing, and a ping newer than the step stands, as on the stored path.
+	if r.TouchAtMs > 0 {
+		k.endStoreOffPings(alias, r.TouchAtMs)
+	}
 	k.checkOneHourFirstDowngrade(key, r.Provider, r.Endpoint, r.Route, model, body, u, usageOK)
 	if usageOK {
 		// What D needs before the next request: when this entry was last touched, how long it lives, and
 		// how big the prefix is. The end of the response is now.
-		ttl := 5 * time.Minute
-		if apply.AllBreakpointsAskExtendedTTL(body) {
-			ttl = time.Hour
-		}
+		ttl := cacheLifetime(r.Provider, model, apply.AllBreakpointsAskExtendedTTL(body))
 		k.mu.Lock()
 		k.noteTouchLocked(key, k.now(), ttl, u.CacheRead+u.CacheWrite)
 		k.mu.Unlock()
@@ -1013,6 +1054,7 @@ func (k *Keeper) Record(r Record) {
 	// below beside turns: a request the gates above refuse must not grow tier1h.
 	k.mu.Lock()
 	prev1h := k.tier1h[key]
+	head := mixedHead(k.headTok[key], u, usageOK)
 	k.mu.Unlock()
 	ttl1h := ResolveTier(body, u, usageOK, prev1h) && provider != bschemas.OpenAI
 	// Only a policy that is ON swaps to the one-hour schedule. ForOneHour never sets KeepAlive, so
@@ -1026,7 +1068,7 @@ func (k *Keeper) Record(r Record) {
 	// apart, so more pings would hold the credential for hours. A strategy that asks for the 1-hour head
 	// tier carries a 1-hour Idle even when the gateway granted 5 minutes; its count is the manager's.
 	guard := pol.WaitPlan && pol.On() && provider != bschemas.OpenAI
-	planned := guard && !ttl1h && pol.Idle < 300*time.Second
+	planned := guard && !ttl1h && pol.Idle < OneHourIdleFloor
 	wait, planBaseWait := "", ""
 	oneHour, planPings := false, 0
 	if guard {
@@ -1035,11 +1077,11 @@ func (k *Keeper) Record(r Record) {
 		if planned {
 			open = r.OpenTasks
 		}
-		wait = k.WaitingFor(r.Key, r.ToolUseNames, r.ToolUseIncomplete, u.StopReason, usageOK, open)
+		wait = k.WaitingFor(r.Key, r.Identity, r.ToolUseNames, r.ToolUseIncomplete, u.StopReason, usageOK, open)
 		if open != nil {
 			// Keep-alive never shortens: the plan is the larger count of the two causes, and the floor the
 			// lower one, whatever the extra-ping settings are. Today's cause is the tracker alone.
-			if base := k.WaitingFor(r.Key, r.ToolUseNames, r.ToolUseIncomplete, u.StopReason, usageOK, nil); base != wait {
+			if base := k.WaitingFor(r.Key, r.Identity, r.ToolUseNames, r.ToolUseIncomplete, u.StopReason, usageOK, nil); base != wait {
 				sub := IsSubagentThread(threadID)
 				// With only the background count merged this cannot fire today (background has the lowest
 				// floor); it keeps the rule true if the merge ever widens.
@@ -1084,6 +1126,7 @@ func (k *Keeper) Record(r Record) {
 	if emitter == nil {
 		emitter = components.NopEmitter{}
 	}
+	pingUSD, missUSD := k.projectedPingAndMissUSD(model, prefix, route, r.Endpoint, ttl1h || missAtOneHour(pol, oneHour, IsSubagentThread(threadID)), headOf(pol, ttl1h, oneHour, head))
 	e := &kaEntry{
 		key: r.Key, tenant: r.Key.Tenant, session: session, client: r.Client, thread: threadID, startedAt: startedAt, gapStart: startedAt,
 		cred: r.Cred, touchAlias: r.TouchAlias,
@@ -1091,13 +1134,14 @@ func (k *Keeper) Record(r Record) {
 		st:       r.Store,
 		emitter:  emitter,
 		provider: provider, model: model, route: route, preset: r.Preset,
-		agent: r.Agent, pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
+		identity: r.Identity, pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
 		wait:         wait,
 		oneHour:      oneHour,
 		planPings:    planPings,
 		recordedReal: time.Now(),
 		toolUseNames: r.ToolUseNames, usageOK: usageOK, terminal: terminalFor(k.o.TerminalTools, r.ToolUseIncomplete), endsAtText: provider != bschemas.OpenAI && endsAtTextTurn(body),
-		pingUSD: k.projectedPingUSD(model, prefix, route, r.Endpoint),
+		pingUSD: pingUSD,
+		missUSD: missUSD,
 		hdr:     hdr, tag: r.Tag,
 	}
 	e.refreshedAt = startedAt // the real request refreshed the provider's entry
@@ -1114,12 +1158,14 @@ func (k *Keeper) Record(r Record) {
 	// A write bills a tier; a read-only turn bills none and leaves the remembered one alone.
 	if usageOK && (u.CacheWrite > 0 || ttl1h) {
 		k.tier1h[key] = ttl1h
+		k.headTok[key] = head
 	}
 	if len(k.turns) > MaxTurnKeys {
 		// Reset both, keeping the current thread: dropping its tier here would send its next
 		// read-only turn back to the 5-minute schedule.
 		k.turns = map[string]int{key: k.turns[key]}
 		k.tier1h = map[string]bool{}
+		k.headTok = map[string]int64{}
 		k.toolSeen = map[string]bool{key: seen}
 		// Keep the step of every thread that still holds a live entry, and of this one: a live
 		// thread that lost its step would send its next ping at step 0, the same bytes as a ping 1
@@ -1136,6 +1182,7 @@ func (k *Keeper) Record(r Record) {
 		}
 		if usageOK && (u.CacheWrite > 0 || ttl1h) {
 			k.tier1h[key] = ttl1h
+			k.headTok[key] = head
 		}
 	}
 	// Drop any previous entry either way: it is stale now, and if the gate refuses this request
@@ -1152,8 +1199,8 @@ func (k *Keeper) Record(r Record) {
 	if !pol.On() || !e.pingable() {
 		if !pol.ManualHold {
 			reason := ReasonBelowLimits
-			if e.pingUSD > pol.Ceiling() {
-				reason = ReasonOverBudget
+			if v := e.verdict(); v != VerdictOK {
+				reason = v.Reason()
 			}
 			if pol.On() && e.isDone() {
 				reason = ReasonDone
@@ -1163,15 +1210,16 @@ func (k *Keeper) Record(r Record) {
 			e.clear() // hold no body and no credential for a session we will not ping
 			return
 		}
-		if e.pingUSD > pol.Ceiling() {
-			k.setReasonLocked(r.Key, ReasonOverBudget)
+		// A press is one ping against one miss, whatever the plan was.
+		if v := pol.PingVerdict(e.pingUSD, e.missUSD, 1); v != VerdictOK {
+			k.setReasonLocked(r.Key, v.Reason())
 			k.skipped.Add(1)
 			e.clear()
 			return
 		}
 		e.manualOnly = true
 		e.holdFor = k.holdFor(ttl1h)
-		e.ceiling = pol.Ceiling()
+		e.ceiling = pol.PingCap()
 		e.pol = Policy{ManualHold: true} // off: due, Plans, PendingPings and Sweep all read pol.On()
 	}
 	// The request passed every gate and got a schedule: report that plan (#1198). A refused or
@@ -1229,9 +1277,9 @@ func (k *Keeper) price(endpoint, model string, prefix int64) (Price, bool) {
 	return k.o.Dispatcher.Price(context.Background(), endpoint, model, prefix)
 }
 
-// projectedPingUSD is what one ping on this prefix will cost: the prefix at the model's own
-// cache-read rate, plus the route's output budget. Computed at record time so the guard can
-// refuse an expensive ping BEFORE sending it rather than reporting it afterwards.
+// projectedPingUSD is what one ping on this prefix will cost: PingUSD, with the route's output budget.
+// Computed at record time so the guard can refuse an expensive ping BEFORE sending it rather than
+// reporting it afterwards.
 //
 // Zero when the model is not priced, which lets the ping through — refusing to protect a cache
 // because a price list is incomplete would be the wrong failure, and the spend still lands on
@@ -1240,11 +1288,92 @@ func (k *Keeper) projectedPingUSD(model string, prefix int64, route, endpoint st
 	if model == "" || prefix <= 0 {
 		return 0
 	}
-	price, ok := k.price(endpoint, model, prefix)
+	price, ok := k.price(endpoint, model, pingPrompt(prefix))
 	if !ok || price.Zero() {
 		return 0
 	}
-	return float64(prefix)*price.CacheRead + float64(pingOutputBudget(route))*price.Output
+	return PingUSD(price, model, prefix, int64(pingOutputBudget(route)))
+}
+
+// projectedPingAndMissUSD is projectedPingUSD and projectedMissUSD on one price lookup: the record path
+// needs both for each response, so the price is read and boxed once.
+//
+// head above 0 is the 1-hour head of a mixed entry that lives: the miss is then the tail rewrite (MissUSDHead).
+func (k *Keeper) projectedPingAndMissUSD(model string, prefix int64, route, endpoint string, oneHour bool, head int64) (ping, miss float64) {
+	if model == "" || prefix <= 0 {
+		return 0, 0
+	}
+	price, ok := k.price(endpoint, model, pingPrompt(prefix))
+	if !ok {
+		return 0, 0
+	}
+	var rates accountant.SizedPricer = modelinfo.OnePrice{Model: model, Price: price} // boxed once
+	if !price.Zero() {
+		ping = pingUSDWith(rates, model, prefix, int64(pingOutputBudget(route)))
+	}
+	return ping, missUSDWith(rates, model, prefix, oneHour, head)
+}
+
+// projectedMissUSD is what one cache miss costs over a hit on this prefix, at the tier of the
+// ping's prompt size (MissUSD). oneHour picks the 1-hour write rate: the entry was billed at the
+// 1-hour tier, so its rewrite is too. Zero when the model is not priced (the guard then fails open).
+func (k *Keeper) projectedMissUSD(model string, prefix int64, endpoint string, oneHour bool) float64 {
+	if model == "" || prefix <= 0 {
+		return 0
+	}
+	price, ok := k.price(endpoint, model, pingPrompt(prefix))
+	if !ok {
+		return 0
+	}
+	return MissUSD(price, model, prefix, oneHour)
+}
+
+// mixedHead is the size of the 1-hour head of the thread's entry after this response (MixedHead of the write).
+// A read-only turn keeps prev, the head of the last write, and so does a response with no usage (it is not
+// pinged). A write all at 5 minutes keeps prev only when it read the head. Pure.
+func mixedHead(prev int64, u Usage, usageOK bool) int64 {
+	if !usageOK || u.CacheWrite <= 0 {
+		return prev
+	}
+	if h := MixedHead(u.CacheWrite, u.CacheWrite1h); h > 0 {
+		return h
+	}
+	if u.CacheWrite1h >= u.CacheWrite {
+		return 0 // all at 1 hour: no separate head
+	}
+	// All at 5 minutes. The head lives on only if this turn read it: the cache is prefix-contiguous, so a live
+	// head is part of the read. Otherwise it expired (or the gateway downgraded the rewrite), and the miss is
+	// priced for the whole prefix.
+	if prev > 0 && u.CacheRead >= prev {
+		return prev
+	}
+	return 0
+}
+
+// headOf is the head size the miss price may use, or 0 for the whole-prefix price. A miss is priced from the
+// tail only for a head-TTL thread on the 5-minute ping plan: the ping gap is shorter than 5 minutes, so the
+// 1-hour head lives at every miss that ping can prevent. A 1-hour thread, a 1-hour ping plan or an entry with no
+// remembered head keeps the whole-prefix price (the head's own expiry is then what a ping protects).
+func headOf(pol Policy, ttl1h, oneHourPing bool, head int64) int64 {
+	if head <= 0 || ttl1h || oneHourPing || !pol.HeadTTL1h || pol.Idle >= OneHourIdleFloor {
+		return 0
+	}
+	return head
+}
+
+// missAtOneHour says whether a miss on this entry would rewrite at the 1-hour tier though the provider has
+// not billed it so yet: the policy writes at 1 hour (HeadTTL1h; OneHourAlways on a main thread) or plans the 1-hour ping.
+// The dearer rate keeps the guard on the cautious side.
+func missAtOneHour(pol Policy, oneHourPing, subagent bool) bool {
+	// OneHourAlways is the MAIN agent only: a subagent keeps the 5-minute cache, so its miss is a 5-minute rewrite.
+	return pol.HeadTTL1h || (pol.OneHourAlways && !subagent) || oneHourPing
+}
+
+// verdict is the value rule for this entry's own plan: its planned ping count against one miss
+// (Policy.PingVerdict). A manual-only entry carries a zero policy, so it counts one ping and the
+// cap it was admitted under.
+func (e *kaEntry) verdict() Verdict {
+	return e.capPolicy().PingVerdict(e.pingUSD, e.missUSD, e.pol.MaxPings)
 }
 
 // summaryOutputBudgetGuess is the assumed output size of a keep-alive-substituted summary call,
@@ -1265,11 +1394,12 @@ func (k *Keeper) projectedSummaryUSD(model, endpoint string, prefix int64) float
 	if model == "" || prefix <= 0 {
 		return 0
 	}
-	price, ok := k.price(endpoint, model, prefix)
+	price, ok := k.price(endpoint, model, pingPrompt(prefix))
 	if !ok || price.Zero() {
 		return 0
 	}
-	return float64(prefix)*price.CacheRead + float64(summaryOutputBudgetGuess)*price.Output
+	usd, _ := accountant.PingCost(accountant.PingInput{Model: model, Prefix: prefix, Output: summaryOutputBudgetGuess, PromptTokens: pingPrompt(prefix)}, modelinfo.OnePrice{Model: model, Price: price})
+	return usd
 }
 
 // projectedRefreshExtraUSD is what a refresh costs OVER the ping it replaces (#1144): the summary
@@ -1367,6 +1497,7 @@ func (k *Keeper) Forget(tenantID string) {
 		delete(k.live, key)
 		delete(k.turns, key)
 		delete(k.tier1h, key)
+		delete(k.headTok, key)
 		delete(k.toolSeen, key)
 		offload.ClearKeepAliveCandidate(thread.Key(e.session, e.thread))
 	}
@@ -1576,6 +1707,10 @@ type pingJob struct {
 	// oneHour is e.oneHour, copied out under the lock. oneHourSent is set in fire when the body really
 	// went out relabelled (a body with no marker goes out as it is), and read by record1.
 	oneHour, oneHourSent bool
+	// sentOneHour is set in fire (and Press) from the body that really went out: every breakpoint asked
+	// the 1-hour tier. It is the tier the touch leaves the entry at (RecordCacheTouchAliasTier): a
+	// relabelled 1-hour ping, or a plain ping of a body that already writes at 1 hour.
+	sentOneHour bool
 	// vary is the output-budget step this ping was actually sent with (Keeper.nextVaryLocked), set
 	// in fire at dispatch time and read by record1 for the audit row.
 	vary int
@@ -1589,6 +1724,15 @@ type pingJob struct {
 	// gapStart is e.gapStart when the job was created: the idle gap this ping serves, reported as
 	// KeepAliveReport.Window. Unlike prevStartedAt it is the same for every ping of the gap.
 	gapStart time.Time
+}
+
+// agentLabel is the client label a ping row carries: the label agent.Identify named for the request
+// (Record.Identity). A host that set no Identity gets the generic label, as Identify of no headers does.
+func (e *kaEntry) agentLabel() string {
+	if e.identity.Label != "" {
+		return e.identity.Label
+	}
+	return agent.Identify(nil).Label
 }
 
 // fire sends one ping and accounts for it. Always fails open and quietly: the agent is not
@@ -1722,6 +1866,7 @@ func (k *Keeper) fire(j pingJob) {
 			k.mu.Unlock()
 		}
 	}
+	j.sentOneHour = apply.AllBreakpointsAskExtendedTTL(body)
 	start := k.now()
 	ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
 	resp, err := k.o.Dispatcher.Do(ctx, dispatch.Request{Purpose: dispatch.PurposeKeepAlivePing,
@@ -1763,10 +1908,7 @@ func (k *Keeper) fire(j pingJob) {
 	if status >= 200 && status < 300 && (u.CacheRead > 0 || max(u.CacheWrite, u.CacheWrite1h) > 0) {
 		// A ping that READ the entry refreshed it, and one that MISSED and re-wrote it started a fresh
 		// lifetime: either way the entry is warm now, and D must not call it gone from the last request alone.
-		ttl := 5 * time.Minute
-		if j.oneHourSent {
-			ttl = time.Hour
-		}
+		ttl := cacheLifetime(j.provider, j.model, j.sentOneHour)
 		k.mu.Lock()
 		k.noteTouchLocked(j.key.id(), k.now(), ttl, u.CacheRead+max(u.CacheWrite, u.CacheWrite1h))
 		k.mu.Unlock()
@@ -1897,7 +2039,7 @@ func (e *kaEntry) cacheTTL() time.Duration { return cacheLifetime(e.provider, e.
 // 30 minutes on OpenAI (the GPT-5.6+ minimum; the one-hour tier is never set there), else 1 hour
 // on the one-hour tier, else 5 minutes.
 func cacheLifetime(provider bschemas.ModelProvider, model string, ttl1h bool) time.Duration {
-	return modelinfo.CacheLifetime(string(provider), model, ttl1h)
+	return apply.EntryLifetime(apply.CacheFacts{Provider: provider, Model: model, BilledOneHour: ttl1h})
 }
 
 // giveBackFailedPing undoes Sweep's stamp for a ping that failed in transport, so the next sweep
@@ -1951,7 +2093,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 	// at record time and never mutated, but a retired entry is concurrent with this goroutine
 	// and the race detector is right to insist.
 	k.mu.Lock()
-	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agent
+	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agentLabel()
 	appliedStrategy, endpoint, prefix := e.tag, e.endpoint, e.prefix
 	k.mu.Unlock()
 	// A ping is not agent traffic, so it gets no cache-miss attribution and never touches
@@ -1987,7 +2129,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 	// runs after record1 returns. It is read rather than the masked kaEntry.body because the alias is
 	// derived from the transcript head, which a masked copy does not contain.
 	if status >= 200 && status < 300 && (u.CacheRead > 0 || u.CacheWrite > 0) {
-		j.touch(provider, startedAt.UnixMilli())
+		j.touch(provider, startedAt.UnixMilli(), j.sentOneHour, oneHourRoute(provider, endpoint, route, model))
 	}
 	cost, _ := k.pingCost(endpoint, model, prefix, u)
 	k.mu.Lock()
@@ -2030,7 +2172,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 	e := j.e
 	k.mu.Lock()
-	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agent
+	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agentLabel()
 	appliedStrategy, cost := e.tag, e.pingUSD
 	e.spent += cost
 	k.mu.Unlock()
@@ -2050,6 +2192,34 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 	}
 }
 
+// pingPrompt is the prompt size of a ping on a cached prefix: the prefix plus the fresh input the
+// ping carries (kvcache.DefaultPingInputTokens). A prefix exactly on a tier line sends a ping above it.
+func pingPrompt(prefix int64) int64 { return PingPrompt(prefix) }
+
+// PingPrompt is the prompt size of a ping on a cached prefix. A host that prices a ping outside the keeper
+// (the proxy's keep-alive control, the dashboard) calls it, so every price is read at the same tier.
+func PingPrompt(prefix int64) int64 { return prefix + kvcache.DefaultPingInputTokens }
+
+// billedPrompt is the prompt size that picks the price tier of a request that has run: what the
+// answer's usage billed (modelinfo.PromptTokens). When the usage has no input, it is the prefix
+// the request was planned with.
+func billedPrompt(u Usage, prefix int64) int64 {
+	if n := modelinfo.PromptTokens(int64(u.FreshInput), int64(u.CacheRead), int64(u.CacheWrite)); n > 0 {
+		return n
+	}
+	return prefix
+}
+
+// billedUSD is the bill of one request's usage: accountant.RequestCost, at the prompt size prompt that picks its
+// price tier (billedPrompt of the whole usage). It gives the same bits as the bill that dash.Event.Price stores, with the one-hour part of
+// a write at the one-hour rate. Zero for a price with no rates.
+func billedUSD(price Price, model string, prompt int64, u Usage) float64 {
+	usd, _ := accountant.RequestCost(accountant.RequestCostInput{Model: model,
+		Billed: accountant.Usage{Input: int(u.FreshInput), CacheRead: int(u.CacheRead), CacheWrite: int(u.CacheWrite), CacheWrite1h: int(u.CacheWrite1h)},
+		Output: int(u.Output), PromptTokens: prompt}, modelinfo.OnePrice{Model: model, Price: price})
+	return usd
+}
+
 // pingCost prices one ping's usage. The same gate dash.Event.Price used to apply before pricing
 // anything: no cost without a usable rate, and no cost claimed for a ping whose usage reported
 // nothing at all. priced is false when the model has no rate.
@@ -2057,14 +2227,14 @@ func (k *Keeper) pingCost(endpoint, model string, prefix int64, u Usage) (cost f
 	if model == "" {
 		return 0, false
 	}
-	price, ok := k.price(endpoint, model, prefix)
+	price, ok := k.price(endpoint, model, billedPrompt(u, prefix))
 	if !ok || price.Zero() {
 		return 0, false
 	}
 	if u.CacheRead > 0 || u.CacheWrite > 0 || u.Output > 0 {
-		// See modelinfo.Price.CostWithCacheWrite1h for the one-hour write premium this folds
-		// in — the same helper dash.Event.Price uses, so the two cannot drift apart again.
-		cost = price.CostWithCacheWrite1h(u.FreshInput, u.CacheRead, u.CacheWrite, u.Output, u.CacheWrite1h)
+		// The accountant prices the bill, with the one-hour write premium folded in — the same function
+		// dash.Event.Price uses, so the two cannot drift apart again.
+		cost = billedUSD(price, model, billedPrompt(u, prefix), u)
 	}
 	return cost, true
 }
@@ -2511,9 +2681,7 @@ func (k *Keeper) extraReadyLocked(e *kaEntry, now time.Time) bool {
 // already spent.
 //
 // WHEN A SUMMARY IS DUE, ONLY THE SUMMARY GOES, even if it declines. The sweep question then does not go
-// in that span. The owner's rule, 2026-10-30: "as for sweep after summary. dont do that. it can
-// probably have the sweep question pay a cache write like the problem with the ping... so we should
-// probably just do summary at that point". The sweep question takes the slot only when no summary is
+// in that span, because it would pay a cache write, like the ping problem. The sweep question takes the slot only when no summary is
 // registered for the thread at all.
 func (k *Keeper) fireExtra(j pingJob) {
 	claim := offload.ClaimPing(thread.Key(j.session, j.thread))
@@ -2595,10 +2763,19 @@ func (k *Keeper) fireSubstitute(j pingJob) bool {
 // touch records that this job's request refreshed the provider's entry at nowMs, on the clock the
 // request path reads. It uses the alias the host derived from the arriving request when there is
 // one; else it derives the key from the job's body (#902).
-func (j pingJob) touch(provider bschemas.ModelProvider, nowMs int64) {
+//
+// oneHour is the tier the request left the entry at: the cold decision counts the 1-hour lifetime from a
+// touch that left it there (#1350), and the 5-minute one from a touch that did not. A touch always states
+// its tier: the last touch is the one that counts, so a 5-minute touch after a 1-hour ping moves the entry
+// back (#1258).
+//
+// route is the route key (oneHourRoute) of the request. A 1-hour touch is stamped with its tag, so a switch-off of
+// that route ends this touch and never one another route wrote.
+func (j pingJob) touch(provider bschemas.ModelProvider, nowMs int64, oneHour bool, route string) {
+	tag := apply.RouteTag(route)
 	if j.touchAlias != "" {
-		apply.RecordCacheTouchAlias(j.st, j.touchAlias, nowMs)
+		apply.RecordCacheTouchAliasRoute(j.st, j.touchAlias, nowMs, oneHour, tag)
 		return
 	}
-	apply.RecordCacheTouch(j.st, j.tenant, j.raw, provider, nowMs)
+	apply.RecordCacheTouchAliasRoute(j.st, touchAliasOf(j), nowMs, oneHour, tag)
 }

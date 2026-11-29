@@ -2,6 +2,8 @@ package dash
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -570,15 +572,23 @@ func TestAMalformedRateIsDroppedWholeAndAModelNameMayContainSlashes(t *testing.T
 // kvcache cannot call back into this package. A shared table is the alternative to a shared
 // function, and this is that table.
 func TestPingScheduleMatchesTheKeepAliveTab(t *testing.T) {
-	for _, gap := range []float64{0, 1, 279, 280, 281, 559, 560, 600, 1800, 3600, 14400, 86400} {
-		for _, idle := range []float64{60, 280, 300, 3360} {
+	// The rule as the tab wrote it before it called kvcache: float seconds, floor division.
+	ref := func(gap, idle float64, k int) int {
+		if gap <= idle || idle <= 0 || k <= 0 {
+			return 0
+		}
+		return min(int(math.Floor((gap-idle)/idle))+1, k)
+	}
+	// A fractional gap at an exact multiple of idle can differ from the old float rule by one ping: kvcache,
+	// the real schedule, floors in integer nanoseconds. That case is pinned below, not compared with ref.
+	if got := PingsPerSpan(0.6, 0.2, 4); got != 3 || ref(0.6, 0.2, 4) != 2 {
+		t.Errorf("PingsPerSpan(0.6, 0.2, 4) = %d (old rule %d), want 3 (old 2)", got, ref(0.6, 0.2, 4))
+	}
+	for _, gap := range []float64{0, 0.3, 1, 279, 279.9, 280, 280.5, 281, 559, 560, 600, 1800, 3600, 14400, 86400} {
+		for _, idle := range []float64{0, 60, 240, 280, 299.9, 300, 3360, 3540} {
 			for k := 0; k <= 4; k++ {
-				want := PingsPerSpan(gap, idle, k)
-				got := kvcache.PingsPerSpan(time.Duration(gap)*time.Second,
-					time.Duration(idle)*time.Second, k)
-				if got != want {
-					t.Fatalf("gap=%.0f idle=%.0f k=%d: kvcache says %d, the keep-alive tab says %d",
-						gap, idle, k, got, want)
+				if got, want := PingsPerSpan(gap, idle, k), ref(gap, idle, k); got != want {
+					t.Fatalf("gap=%v idle=%v k=%d: PingsPerSpan says %d, the old rule says %d", gap, idle, k, got, want)
 				}
 			}
 		}
@@ -763,4 +773,39 @@ func TestKVCacheDatasetByThreadLinksWithinTheThread(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Both dataset reads, the single one and the sharded one, carry the row's stored wait cause
+// (requests.waiting_for) to kvcache.Request.WaitingFor. The campaign replay reads it for the prefix floor.
+func TestKVDatasetCarriesTheStoredWaitCause(t *testing.T) {
+	causes := []string{"background", "teammate", "human", ""}
+	var evs []*Event
+	for i, c := range causes {
+		e := kvEvent("t", fmt.Sprintf("s%d", i), "m", kvBase+int64(i)*1000, 1000, 0)
+		e.WaitingFor = c
+		evs = append(evs, e)
+	}
+	db := seedKV(t, evs...)
+	check := func(name string, rows []*kvcache.Request) {
+		t.Helper()
+		got := map[string]string{}
+		for _, r := range rows {
+			got[r.ConversationID] = r.WaitingFor
+		}
+		for i, c := range causes {
+			if got[fmt.Sprintf("s%d", i)] != c {
+				t.Errorf("%s: session s%d WaitingFor %q, want %q", name, i, got[fmt.Sprintf("s%d", i)], c)
+			}
+		}
+	}
+	one, _, err := db.kvCacheDatasetOne(allTenants(), KVCacheOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("single read", one)
+	sh, ok, err := db.kvCacheDatasetSharded(allTenants(), KVCacheOptions{})
+	if err != nil || !ok {
+		t.Fatalf("sharded read: ok=%v err=%v", ok, err)
+	}
+	check("sharded read", sh)
 }

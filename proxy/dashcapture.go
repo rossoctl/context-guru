@@ -2,30 +2,31 @@ package proxy
 
 import (
 	"context"
+	"github.com/rossoctl/context-guru/agent"
 	"maps"
 	"net/http"
-	"strconv"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	acmetrics "github.com/rossoctl/accountant/metrics"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cheapmodel"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/dash"
-	"github.com/rossoctl/context-guru/internal/compactionpoint"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
-	"github.com/rossoctl/context-guru/internal/waitcause"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/predictive"
+	"github.com/rossoctl/context-guru/reqfacts"
 	"github.com/rossoctl/context-guru/session"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/tooldefer"
-	"github.com/tidwall/gjson"
+	"github.com/rossoctl/context-guru/waitcause"
 )
 
 // The dashboard's capture point. It is a plain struct built from values the
@@ -72,7 +73,7 @@ type capture struct {
 	route     string
 	provider  string
 	model     string
-	agent     string
+	agent     agent.Client
 	project   string
 	start     time.Time
 	cgMs      float64
@@ -81,8 +82,9 @@ type capture struct {
 	expands   int
 	expandTok int
 	// The expands that restored a sweep marker, and what they returned. A subset of the two above.
-	sweepExpands   int
-	sweepExpandTok int
+	sweepExpands     int
+	sweepExpandTok   int
+	sweepExpandBytes int // the bytes of the restored text: the accountant's request ratio converts them (#1533)
 	// sweepFalseExp counts first expands of a sweep drop that no earlier signal had already counted.
 	sweepFalseExp int
 	// sweepExpandRules counts first expands of a sweep v3 drop by what chose it: a rule name, or "judge"
@@ -91,6 +93,10 @@ type capture struct {
 	// deferFacts is tool deferral's ledger entry for this request (noteDefer), nil when deferral
 	// did not change it.
 	deferFacts *deferFacts
+	// deferBook books the request's dollars in the /stats ledger from the accountant's figure (deferLedger sets it).
+	// It joins the accountant job, so it runs off the handler path: finishAccountant runs it after the join (no
+	// dashboard), finish runs it once the result is in (dashboard). Nil when deferral did not change the request.
+	deferBook func()
 	// sweepFalseExpWarm is the part of sweepFalseExp whose drop was applied on a warm request.
 	sweepFalseExpWarm int
 	// The response-side streaming facts, set by observeSSE from proxy.go's terminal defer.
@@ -172,12 +178,14 @@ type capture struct {
 	hosted bool
 	// kaRefreshedAt is when the provider's entry was last known refreshed (see kaArrival).
 	kaRefreshedAt time.Time
+	// kaRefreshedOneHour: the entry's last touch was a live free 1-hour ping (kaArrival).
+	kaRefreshedOneHour bool
 	// inv is the request's DECLARED inventory (tool / MCP / skill names and their token
 	// weights) plus the tool calls of its last tool-using turn — nil when the request
 	// declares no tools, and nil when the dashboard is off. Read on the request path with
 	// the pristine body, like meta; emitted at finish, where the session id is known.
 	inv *dash.Inventory
-	// savings is the handler's accountant tracker (nil without a dashboard); accReq is this
+	// savings is the handler's accountant tracker (nil only on a handler built without one); accReq is this
 	// request's record (nil when it was skipped); accDone guards a double finish.
 	savings *savingsTracker
 	// metrics receives each priced request for the push metrics (Options.MetricsSink; nil = off).
@@ -194,7 +202,11 @@ type capture struct {
 	endpoint string
 	readSets func(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool
 	accReq   *accountant.Request
-	// accServerHeldHistory is set for an OpenAI Responses request with previous_response_id: the provider
+	// accRes is the accountant's Result for this request, set once by accCompute (nil when the request books no figure).
+	accRes *accountant.Result
+	// accMu guards accCompute on a lean capture, where the ledger's hook and the finish goroutine can both call it. nil otherwise.
+	accMu *sync.Mutex
+	// accServerHeldHistory is set for an OpenAI Responses request with server-held history (previous_response_id, conversation, item_reference): the provider
 	// holds its history, so the accountant has no record of it.
 	accServerHeldHistory bool
 	// accNoResult says why no Result was attached when Compute was reached and gave none.
@@ -226,7 +238,7 @@ type capture struct {
 
 // newCapture starts a capture for one request, or returns nil when the dashboard
 // is off — every call site is nil-safe, so the disabled path costs one nil check.
-func (h *Handler) newCapture(r *http.Request, provider, route string, tn *Tenancy) *capture {
+func (h *Handler) newCapture(r *http.Request, cl agent.Client, provider, route string, tn *Tenancy) *capture {
 	defer timedSpan("newCapture")()
 	if h.rec == nil {
 		return nil
@@ -241,7 +253,7 @@ func (h *Handler) newCapture(r *http.Request, provider, route string, tn *Tenanc
 	return &capture{
 		rec: h.rec, pricer: h.opts.Prices, preset: tn.Preset, tenant: tn.ID,
 		route: route, provider: provider,
-		agent: r.UserAgent(), start: time.Now(),
+		agent: cl, start: time.Now(),
 		llm:      &cheapmodel.Sink{},
 		unique:   map[string]int{},
 		waits:    h.waits,
@@ -301,7 +313,7 @@ func (c *capture) noteTrace(tr apply.Trace) {
 		return
 	}
 	c.trace = tr
-	if tr.Run == nil {
+	if tr.Run == nil || c.rec == nil { // no dashboard: nothing marks a saving unique
 		return
 	}
 	for _, rep := range tr.Run.Components {
@@ -347,7 +359,7 @@ func (c *capture) noteThread(res thread.Result) {
 // noteWaitBody stashes the PRISTINE request body for issue #424's RECORD half, so finish()
 // can scan it (waitcause.Tracker.Observe) after the request has already gone upstream. This
 // is a slice-header copy — the request path pays nothing beyond this one field write, however
-// large the body: see internal/waitcause's own benchmark for what the scan itself costs, and
+// large the body: see waitcause's own benchmark for what the scan itself costs, and
 // why that cost belongs on finish()'s side of the line, not here. Call site: proxy.go, right
 // after noteThread, with `orig` — the body as the agent sent it, before any pipeline rewrite,
 // the same body threadFor already matches on.
@@ -415,130 +427,6 @@ func (c *capture) noteInventory(provider string, body []byte) {
 	c.inv = dash.ScanInventory(provider, body)
 }
 
-// The dialect map metaFromBody normalizes. Two dialects onto one set of columns, because a
-// column that means `reasoning_effort` for one client and nothing for another cannot be
-// aggregated:
-//
-//	Anthropic  max_tokens, temperature, top_p, stream, tools[], tool_choice{type},
-//	           system[] (blocks, or a bare string), thinking{type,budget_tokens},
-//	           output_config{effort}
-//	OpenAI     max_tokens / max_completion_tokens, temperature, top_p, stream, tools[],
-//	           tool_choice (a bare string, or {function:{name}}), reasoning_effort,
-//	           and no top-level system at all — it is a role=system message
-//
-// metaFromBody reads the request's metadata off the raw body in ONE structural pass.
-//
-// One pass, and it is measured rather than assumed. This runs on the request goroutine, so
-// the shape of the cost matters more than its absolute size:
-//
-//	one ForEach over the top-level object   0.55 ms/MB, 1 allocation
-//	one gjson path query per field (12)     2.7  ms/MB, ~5 allocations
-//
-// The per-field version re-scans past the whole `messages` array once per field, which is
-// 5x the work for a body of any interesting size — so the single pass wins, even though it
-// pays for one body-length copy (`gjson.ParseBytes` is `Parse(string(json))`). For scale:
-// the pipeline on this same path already runs seven whole-body path queries to count
-// breakpoints, and re-serializes the body outright when a component rewrites a message.
-// ponytail: costs one body-sized short-lived copy; swap for a zero-copy iterator if this
-// ever appears in a profile.
-//
-// The ForEach never parses `messages` — each value is skipped structurally by byte — so the
-// cost is linear in the body and independent of the transcript's depth or message count.
-//
-// Breakpoint counts are NOT read here: the pipeline already counts them to respect the
-// provider's cap of four, and they reach the event on the trace for free (see FromTrace).
-func metaFromBody(body []byte) dash.Meta {
-	m := metaFromBodyRefs(body)
-	// COPY EVERY STRING OUT OF THE BODY. gjson's String() returns a substring of `body` without
-	// copying, so a Meta built from it holds the WHOLE request body alive for as long as the Meta
-	// lives — and it lives far past the request: the event carries it to the writer, and the SSE
-	// hub keeps the last 256 events for late subscribers. On CG2, 256 kept events from
-	// 1,000-message sessions held 1-20 MB bodies each: four OOM kills at the 8 GiB limit on
-	// 2026-10-19/20. strings.Clone makes each field a few bytes of its own.
-	m.ReasoningEffort = strings.Clone(m.ReasoningEffort)
-	m.ThinkingMode = strings.Clone(m.ThinkingMode)
-	m.ToolChoice = strings.Clone(m.ToolChoice)
-	return m
-}
-
-// metaFromBodyRefs reads the fields. Its strings ALIAS body; only metaFromBody may return them.
-func metaFromBodyRefs(body []byte) dash.Meta {
-	var m dash.Meta
-	gjson.ParseBytes(body).ForEach(func(k, v gjson.Result) bool {
-		switch k.Str {
-		case "max_tokens", "max_completion_tokens":
-			// Either dialect's output cap. Anthropic's spelling wins if a body carries
-			// both, which is what an Anthropic-shaped upstream would honour too.
-			if m.MaxTokens == 0 || k.Str == "max_tokens" {
-				m.MaxTokens = int(v.Int())
-			}
-		case "temperature":
-			// Number-typed only, and by POINTER: "0" and absent are different facts, and a
-			// non-numeric value is a malformed request rather than a temperature.
-			if v.Type == gjson.Number {
-				f := v.Float()
-				m.Temperature = &f
-			}
-		case "top_p":
-			if v.Type == gjson.Number {
-				f := v.Float()
-				m.TopP = &f
-			}
-		case "stream":
-			m.Stream = v.Bool()
-		case "reasoning_effort": // OpenAI: top level
-			m.ReasoningEffort = v.String()
-		case "output_config": // Anthropic: nested, never top level
-			// Both accepted forms: the bare level string and {"type": "<level>"}.
-			if e := v.Get("effort"); e.Exists() {
-				if e.IsObject() {
-					m.ReasoningEffort = e.Get("type").String()
-				} else {
-					m.ReasoningEffort = e.String()
-				}
-			}
-		case "thinking":
-			m.ThinkingMode = v.Get("type").String()
-			m.ThinkingBudget = int(v.Get("budget_tokens").Int())
-		case "tool_choice":
-			m.ToolChoice = toolChoiceMode(v)
-		case "tools":
-			m.Tools = int(v.Get("#").Int())
-		case "system":
-			// A bare string is one block; an array is its length. A COUNT, never the text:
-			// the system prompt is a request's most sensitive content, and its shape is
-			// what explains a cache prefix. The text belongs to transcript capture, under
-			// that gate and that redaction.
-			if v.IsArray() {
-				m.SystemBlocks = int(v.Get("#").Int())
-			} else if v.Type == gjson.String && v.Str != "" {
-				m.SystemBlocks = 1
-			}
-		}
-		return true
-	})
-	return m
-}
-
-// toolChoiceMode normalizes the two dialects' tool_choice shapes to the forcing MODE.
-// OpenAI sends a bare string ("auto"|"none"|"required") or an object naming a function;
-// Anthropic sends an object ({"type":"auto"|"any"|"none"|"tool"}). The forced tool's name
-// is deliberately dropped: it is unbounded client text and no aggregate asks for it.
-func toolChoiceMode(v gjson.Result) string {
-	if v.Type == gjson.String {
-		return v.Str
-	}
-	if v.IsObject() {
-		if t := v.Get("type"); t.Type == gjson.String {
-			return t.Str
-		}
-		if v.Get("function.name").Exists() {
-			return "tool" // OpenAI's object form forces one named function
-		}
-	}
-	return ""
-}
-
 func (c *capture) noteCG(ms float64) {
 	defer c.timed("noteCG")()
 	if c != nil {
@@ -557,7 +445,7 @@ func (c *capture) noteKeepAlive(ka kaArrival) {
 	defer c.timed("noteKeepAlive")()
 	if c != nil {
 		c.kaPings, c.kaRefreshed, c.kaStrategy = ka.pings, ka.refreshed, ka.strategyID
-		c.kaRefreshedAt = ka.refreshedAt
+		c.kaRefreshedAt, c.kaRefreshedOneHour = ka.refreshedAt, ka.refreshedOneHour
 	}
 }
 
@@ -595,6 +483,7 @@ func (c *capture) noteSweepExpand(tokens int, note offload.SweepExpandNote) {
 	}
 	c.sweepExpands++
 	c.sweepExpandTok += tokens
+	c.sweepExpandBytes += note.Bytes
 	if note.First && !note.Overlap {
 		c.sweepFalseExp++
 		if note.Warm {
@@ -633,22 +522,26 @@ func addSweepExpandEvents(e *dash.Event, rules map[string]int) {
 	}
 }
 
-// deferFacts is what tool deferral did on one request, for the dashboard row (#869).
+// deferFacts is what tool deferral did on one request, for the dashboard row (#869). Its dollars are not here: the
+// accountant prices them (dash.Event.PriceMode). spend is the search-turn cost, which finish reports to the
+// accountant as spend operations before it prices the request.
 type deferFacts struct {
 	tokens, list, searches, dropped, loaded, wrong int
-	gross, net, search                             float64
+	spend                                          tooldefer.SearchSpend
+	spendOK                                        bool
+	model                                          string
 }
 
 // noteDefer records tool deferral's ledger entry for this request: the request facts as the ledger
-// booked them (r.WrongGuesses and r.DroppedSearches included), its price (zero when the model has
-// none) and how many different tools its searches loaded.
-func (c *capture) noteDefer(r tooldefer.Request, m tooldefer.Money, loaded int) {
+// booked them (r.WrongGuesses and r.DroppedSearches included) and how many different tools its searches loaded.
+func (c *capture) noteDefer(r tooldefer.Request, loaded int) {
 	defer c.timed("noteDefer")()
 	if c == nil {
 		return
 	}
 	c.deferFacts = &deferFacts{tokens: r.DeferredTokens, list: r.ListTokens, searches: r.Searches,
-		dropped: r.DroppedSearches, loaded: loaded, wrong: r.WrongGuesses, gross: m.Gross, net: m.Net, search: m.SearchCost}
+		dropped: r.DroppedSearches, loaded: loaded, wrong: r.WrongGuesses, model: r.Model}
+	c.deferFacts.spend, c.deferFacts.spendOK = r.SearchSpend()
 }
 
 // finish builds the event and hands it off. Called once, after the response has
@@ -677,6 +570,12 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	if c == nil {
 		return
 	}
+	if c.rec == nil {
+		// No dashboard: the accountant still runs (#1451), after the handler returns. finish runs in the handler's
+		// defer, so a synchronous wait would hold the next request on a keep-alive connection. No row waits for it.
+		go c.finishAccountant(usage, usageOK)
+		return
+	}
 	e := &dash.Event{
 		TS:       c.start.UnixMilli(),
 		TenantID: c.tenant,
@@ -686,7 +585,7 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 		Preset:   c.preset,
 		Status:   c.status,
 	}
-	e.Agent = dash.AgentFor(c.agent)
+	e.Agent = c.agent.Label
 	e.Project = c.project
 	e.Meta = c.meta
 	e.FromTrace(c.trace, c.unique)
@@ -764,15 +663,15 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 		rec := c.rec
 		e.LifecycleFn = func() *dash.LifecycleRow {
 			return rec.ObserveLifecycle(tenantID, sessionID, threadID, ts, endTS,
-				scanLifecycle(norm, waitBody), cacheW, cacheW1h)
+				reqfacts.ScanLifecycle(norm, waitBody), cacheW, cacheW1h)
 		}
 	}
 	e.BypassCount, e.BypassBytes = c.trace.BypassCount, len(waitBody)
 	e.WaitCause = func() dash.WaitCauseResult {
-		obs := waits.ObserveWith(tenantID, sessionID, threadID, waitBody, norm)
+		obs := waits.ObserveWith(tenantID, sessionID, threadID, waitBody, norm, waitcause.ForClient(c.agent))
 		waits.RecordOutcome(tenantID, sessionID, threadID, obs.MsgCount, status)
-		waitingFor, waitTool := waitcause.ClassifyWaitingForTerminal(
-			terminal, toolUseNames, stopReason, failedCall, usageOK, obs.OpenBackground, obs.OpenTeammate)
+		waitingFor, waitTool := waitcause.ClassifyWaitingForClient(
+			c.agent, terminal, toolUseNames, stopReason, failedCall, usageOK, obs.OpenBackground, obs.OpenTeammate)
 		res := dash.WaitCauseResult{
 			WaitingFor: waitingFor, WaitTool: waitTool, WakeCause: obs.WakeCause,
 			OpenBackground: obs.OpenBackground, OpenTeammate: obs.OpenTeammate,
@@ -794,26 +693,25 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 		if waitingFor != waitcause.WaitingUnknown {
 			res.WaitPrompt = waitcause.PromptNone
 			if waitingFor == waitcause.WaitingHuman {
-				res.WaitPrompt = waitcause.PromptOf(toolUseNames)
+				res.WaitPrompt = waitcause.PromptOfClient(c.agent, toolUseNames)
 			}
 		}
 		// The person's id, raw, for the writer to hash. Read here, on the writer goroutine.
 		res.Fanout, res.SpawnType = spawn.N, spawn.Type
-		res.UserKey = session.UserKey(gjson.GetBytes(waitBody, "metadata.user_id").String())
+		res.UserKey = session.UserKey(c.agent.UserID(waitBody))
 		return res
 	}
 	e.CGLatencyMs, e.UpstreamMs = c.cgMs, c.upstream
 	e.TTFBMs, e.SSEBuffered = c.sseTTFBMs, c.sseBuffered
 	e.Expands, e.ExpandTokens = c.expands, c.expandTok
 	e.SweepExpands, e.SweepExpandTokens, e.SweepFalseExpands = c.sweepExpands, c.sweepExpandTok, c.sweepFalseExp
-	addSweepExpandEvents(e, c.sweepExpandRules)
+	e.SweepExpandBytes = c.sweepExpandBytes
+	failOpenAccountant("sweep expand events", func() { addSweepExpandEvents(e, c.sweepExpandRules) })
 	if d := c.deferFacts; d != nil {
 		e.DeferTokens, e.DeferListTokens, e.DeferSearches = d.tokens, d.list, d.searches
 		e.DeferDroppedSearches = d.dropped
 		e.DeferLoaded, e.DeferWrongGuesses = d.loaded, d.wrong
-		e.DeferGrossUSD, e.DeferNetUSD, e.DeferSearchUSD = d.gross, d.net, d.search
-		// The ledger's own cost, taken here, before PriceMode can move the net onto the library's figure.
-		e.DeferCostUSD = d.gross - d.net
+		// The dollars are the accountant's: PriceMode sets them from its figure for the tooldefer component.
 	}
 	e.SweepFalseExpandsWarm = c.sweepFalseExpWarm
 	e.FreshInput, e.CacheRead = usage.FreshInput, usage.CacheRead
@@ -907,37 +805,42 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	// The gap for the TTL test is measured from the last request on the SAME model: a cache entry
 	// belongs to one model, so a request on another model between two requests on this one does
 	// not refresh it. SinceLastMs below keeps the per-thread gap.
-	cause, modelGap, known, lastWasSame, prevPromptTokens, prevOneHour := c.rec.ObservePrefix(e.SessionID, e.ThreadID, c.inherits, c.hasInherit,
-		dash.FactsOf(e), e.Status >= 200 && e.Status < 300)
-	//
-	// A keep-alive ping that READ the cache moved the provider's clock. The idle gap is
-	// measured from the last real request, so without this a 297 s gap with a ping at 289 s
-	// reads as an expiry on a turn that came 8 s after the refresh.
-	age := sinceMs
-	if known {
-		age = modelGap
-		// A ping refreshed the entry of the model that last ran in the thread. Cut the age only
-		// when that was this model. This holds after a failed request too, when the gap since
-		// the last good request differs from sinceMs.
-		if lastWasSame {
-			age = entryAgeMs(modelGap, e.TS, c.kaRefreshedAt)
+	// Fail open (#1510): a panic here costs the row its cache attribution only.
+	failOpenAccountant("cache attribution", func() {
+		cause, modelGap, known, lastWasSame, prevPromptTokens, prevOneHour := c.rec.ObservePrefix(e.SessionID, e.ThreadID, c.inherits, c.hasInherit,
+			dash.FactsOf(e), e.Status >= 200 && e.Status < 300)
+		//
+		// A keep-alive ping that READ the cache moved the provider's clock. The idle gap is
+		// measured from the last real request, so without this a 297 s gap with a ping at 289 s
+		// reads as an expiry on a turn that came 8 s after the refresh.
+		age := sinceMs
+		if known {
+			age = modelGap
+			// A ping refreshed the entry of the model that last ran in the thread. Cut the age only
+			// when that was this model. This holds after a failed request too, when the gap since
+			// the last good request differs from sinceMs.
+			if lastWasSame {
+				age = entryAgeMs(modelGap, e.TS, c.kaRefreshedAt)
+			}
+		} else {
+			age = entryAgeMs(sinceMs, e.TS, c.kaRefreshedAt)
 		}
-	} else {
-		age = entryAgeMs(sinceMs, e.TS, c.kaRefreshedAt)
-	}
-	e.AttributeCache(seenSession, seenModel, age, cacheAttributionTTLMs(e.Provider, e.Model, prevOneHour), cause, prevPromptTokens)
+		e.PrefixCompared = known
+		e.AttributeCache(seenSession, seenModel, age, c.attributionTTLMs(e.Provider, e.Model, prevOneHour), cause, prevPromptTokens)
+	})
 	e.SessionFirst, e.TailChanged = !seenSession, tailChanged
 	// The raw gap and what the keep-alive did during it, recorded on the row. The keep-alive's
 	// saving is the accountant library's rescue, not computed from these.
 	e.SinceLastMs = sinceMs
 	e.KeepAlivePings, e.KeepAliveRefreshed = c.kaPings, c.kaRefreshed
 	e.KeepAliveStrategyID = c.kaStrategy
-	c.fillStrategyMeta(e)
+	failOpenAccountant("strategy meta", func() { c.fillStrategyMeta(e) })
 
 	var price modelinfo.Price
 	priced := false
 	if c.pricer != nil && c.model != "" {
-		price, priced = c.pricer.Price(context.Background(), c.model)
+		// Fail open (#1510): on a panic price stays zero and priced false, so the row books unpriced.
+		failOpenAccountant("price main", func() { price, priced = c.pricer.Price(context.Background(), c.model) })
 	}
 	// Run the accountant BEFORE the event is priced. Only with usage: without it the thread
 	// state stays untouched and the event carries no result. Not after several upstream rounds
@@ -952,56 +855,40 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	defer c.savings.drop(c.accReq)
 	// accCompute is its own span: the accountant's compute is not the dashboard's capture work (#1059).
 	endAcc := timedSpan("accCompute")
-	if c.accReq != nil && usageOK && !c.accDone {
-		c.accDone = true
-		// A rejected request (a status that is not 0 and not 2xx) books no saving, in tokens or in
-		// dollars. The response body of a 4xx or 5xx can still carry a usage object, but the provider
-		// billed none of the request, so the library must not price a saving on it. DropUnbilledSavings
-		// zeroed the tokens above; skipping the compute leaves the event with no Result, so PriceMode
-		// books no dollars either (acc_fallback no_result, reason rejected_status). PingSavings refuses
-		// a non-2xx ping the same way. A status of 0 (the request never reached a provider) is not a rejection.
-		if c.rejected() {
-			c.accNoResult = "rejected_status"
-		} else if c.accNoResult == accDeferralUnplaced {
-			// accEnd found a deferral it could not describe to the library (billedBody). Computing on the bodies
-			// as they are would fail the sum check, so no figure is computed and the log line names the reason.
-		} else if c.rounds <= 1 {
-			c.accBilledTTL(usage)
-			if res, ok := c.savings.computeSafe(c.accReq, usage); ok {
-				e.SetAccountant(res)
-				c.observeMetrics(res, accountant.Usage{Input: int(usage.FreshInput), CacheRead: int(usage.CacheRead),
-					CacheWrite: int(usage.CacheWrite), CacheWrite1h: int(usage.CacheWrite1h)})
-			} else {
-				c.accNoResult = "compute_panicked"
-			}
-			// Pings went out in the gap this request ended, yet no ping facts were found for its thread:
-			// the credit for them is lost. Count it, so a host that does not wire the ping side shows.
-			if c.kaPings > 0 && c.accPingWindow == "" {
-				c.savings.noteRescueFactsMissing()
-			}
-			// The ping facts were read for this request; now that it is priced they are spent.
-			c.pings.drop(accPingKey(c.accMeta.Session, c.accThread), c.accPingWindow)
+	// The rules for which request books no figure are accrec.Recorder.Price's (see accCompute). A request with no
+	// figure leaves the event with no Result, so PriceMode books no dollars either (acc_fallback no_result).
+	// Fail open (#1504): this runs in the handler's terminal defer, so a panic in the accountant must cost the figure
+	// only. The row, stopEarlyScan and the log line still run after it, and the row books as no_result.
+	failOpenAccountant("finish", func() {
+		if res, ok := c.accCompute(usage, usageOK); ok {
+			e.SetAccountant(res)
 		}
-	}
-	// The thinking blocks this response made, with its thinking_tokens: when the client sends one back, the
-	// accountant prices it at its own count (issue #1187). Only a billed response: a rejected one made no block
-	// the client keeps.
-	if usageOK && !c.rejected() {
-		c.savings.recordThinking(usage.Thinking)
-	}
+		// The thinking blocks this response made, with its thinking_tokens: when the client sends one back, the
+		// accountant prices it at its own count (issue #1187). Only a billed response: a rejected one made no block
+		// the client keeps.
+		if usageOK && !c.rejected() {
+			c.savings.recordThinking(usage.Thinking)
+		}
+	})
 	endAcc()
-	e.SetAccountantContext(c.trace.OpsDropped, c.observe)
-	if c.accServerHeldHistory {
-		e.SetAccountantServerHeldHistory()
-	}
-	e.PriceMode(price, usageOK && priced)
-	if (c.accReq != nil || c.accServerHeldHistory) && e.AccountantFallback() != "" {
-		e.RecordAccountantFallback()
-		logFallback(e, c.noResultWhy(usageOK))
-	}
-	e.CGModel = cgModel
-	e.CGFresh, e.CGCacheRead, e.CGCacheWrite, e.CGOutput = cgIn, cgCacheRead, cgCacheWrite, cgOut
-	e.PriceCG(c.pricer, price, priced)
+	failOpenAccountant("finished", func() { c.savings.finished(c, usage, usageOK) })
+	c.runDeferBook() // recovers its own panic and books the request as unpriced
+	// Fail open (#1510): a panic in the price steps costs the row's figures only; the row is still recorded.
+	failOpenAccountant("price", func() {
+		e.SetAccountantContext(c.trace.OpsDropped, c.observe)
+		if c.accServerHeldHistory {
+			e.SetAccountantServerHeldHistory()
+		}
+		e.PriceMode(price, usageOK && priced)
+		if (c.accReq != nil || c.accServerHeldHistory) && e.AccountantFallback() != "" {
+			e.RecordAccountantFallback()
+			logFallback(e, c.noResultWhy(usageOK))
+		}
+		e.CGModel = cgModel
+		e.CGFresh, e.CGCacheRead, e.CGCacheWrite, e.CGOutput = cgIn, cgCacheRead, cgCacheWrite, cgOut
+		e.PriceCG(c.pricer, price, priced)
+
+	})
 
 	if !captureContent {
 		e.Content = nil
@@ -1046,32 +933,21 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	// e.Project rides along: invocations are recorded per folder, because one session works in
 	// several and a per-session folder cannot scope a per-project report.
 	// After the response, on the handler's defer: counter adds only (R46). A panic costs the metric.
-	c.inference.Observe(e, time.Since(c.start))
-	c.rec.RecordInventory(e.TenantID, e.SessionID, e.TS, c.inv, captureContent, e.Project)
-	c.rec.Record(e)
+	c.inference.Observe(e, time.Since(c.start)) // recovers its own panic
+	failOpenAccountant("inventory", func() { c.rec.RecordInventory(e.TenantID, e.SessionID, e.TS, c.inv, captureContent, e.Project) })
+	failOpenAccountant("record", func() { c.rec.Record(e) })
 }
 
-// entryAgeMs is how old the provider's cache entry was when the request arrived: the gap since
-// the last real request, cut short by a ping that refreshed the entry later than that request.
+// entryAgeMs is the library's apply.EntryAgeMs: the proxy passes facts, and the rule lives with the cold
+// check (#1350). attributionTTLMs, below, does the same for apply.BilledLifetimeMs.
 func entryAgeMs(sinceMs, tsMs int64, refreshedAt time.Time) int64 {
-	if refreshedAt.IsZero() || sinceMs <= 0 {
-		return sinceMs
-	}
-	if age := tsMs - refreshedAt.UnixMilli(); age >= 0 && age < sinceMs {
-		return age
-	}
-	return sinceMs
+	return apply.EntryAgeMs(sinceMs, tsMs, refreshedAt)
 }
 
-// cacheAttributionTTLMs is the lifetime of the entry this request tried to read. oneHour is the
-// tier the provider BILLED that entry at (the whole write at 1h on the thread's previous request),
-// not the tier a request asked for: a one-hour ask the provider billed at five minutes stays
-// five minutes. false (also "unknown") keeps the five-minute lifetime.
-func cacheAttributionTTLMs(provider, model string, oneHour bool) int64 {
-	if _, kind := apply.CacheLifetime(bschemas.ModelProvider(provider), model, nil); kind != apply.CacheLifetimeExact {
-		return 0
-	}
-	return modelinfo.CacheLifetime(provider, model, oneHour).Milliseconds()
+// attributionTTLMs passes the two facts to apply.BilledLifetimeMs, which decides the lifetime the miss verdict
+// judges against: the tier the last write was billed at, and whether the last touch was a live free 1-hour ping.
+func (c *capture) attributionTTLMs(provider, model string, prevOneHour bool) int64 {
+	return apply.BilledLifetimeMs(bschemas.ModelProvider(provider), model, prevOneHour, c != nil && c.kaRefreshedOneHour)
 }
 
 // LiveFacts are the request-side inputs of a learned keep-alive campaign, taken from the same places the dashboard row is filled from, so
@@ -1093,7 +969,7 @@ func (c *capture) liveFacts(ttfbMs float64) *LiveFacts {
 		return nil
 	}
 	return &LiveFacts{Messages: c.trace.Messages, Tools: c.meta.Tools, SystemBlocks: c.meta.SystemBlocks, MaxTokens: c.meta.MaxTokens,
-		Effort: c.meta.ReasoningEffort, Thinking: c.meta.ThinkingMode, CacheTTL: c.trace.CacheTTL, Agent: c.agent, Stream: c.meta.Stream, TTFBMs: ttfbMs, Arrival: c.predArrival}
+		Effort: c.meta.ReasoningEffort, Thinking: c.meta.ThinkingMode, CacheTTL: c.trace.CacheTTL, Agent: c.agent.ModelAgent(c.provider), Stream: c.meta.Stream, TTFBMs: ttfbMs, Arrival: c.predArrival}
 }
 
 // noteRounds records how many upstream rounds the request took (1 without an expand). Nil-safe.
@@ -1118,21 +994,11 @@ func (c *capture) accDrop() {
 // rejected is true when the provider answered with a status that is not 2xx. Status 0 means no upstream
 // answered (such as /compact), and is not a rejection.
 func (c *capture) rejected() bool {
-	return c.status != 0 && (c.status < 200 || c.status > 299)
+	return accrec.Rejected(c.status)
 }
 
 func (c *capture) noResultWhy(usageOK bool) string {
-	switch {
-	case c.accReq == nil:
-		return "no_record" // no session, or the pipeline did not run: accEnd never noted a request, or the job opened none
-	case !usageOK:
-		return "no_usage"
-	case c.accNoResult != "":
-		return c.accNoResult
-	case c.rounds > 1:
-		return "upstream_rounds=" + strconv.Itoa(c.rounds)
-	}
-	return ""
+	return accrec.NoResultWhy(c.accReq != nil, usageOK, c.accNoResult, c.rounds)
 }
 
 // fillStrategyMeta sets the strategy metadata that one request alone decides (#1198): the host's
@@ -1148,39 +1014,10 @@ func (c *capture) fillStrategyMeta(e *dash.Event) {
 		v := off / 60
 		e.TZOffsetMin = &v
 	}
-	e.ClientEntrypoint = clientEntrypoint(c.agent)
+	e.ClientEntrypoint = c.agent.Entrypoint
 	if p := c.kaPlan; p != nil {
 		e.KAPlannedPings, e.KAMinPrefixTokens, e.KAIdleS = &p.MaxPings, &p.MinPrefixTokens, &p.IdleSeconds
 	}
-}
-
-// clientEntrypoint classifies how the client was started from its User-Agent: cli (interactive),
-// headless (`-p`, which Claude Code reports as sdk-cli), sdk, or other. "" for an empty agent.
-// Claude Code sends "claude-cli/<ver> (external, <entrypoint>)"; Codex sends "codex_cli_rs/<ver> ...".
-func clientEntrypoint(ua string) string {
-	l := strings.ToLower(strings.TrimSpace(ua))
-	if l == "" {
-		return ""
-	}
-	if i := strings.LastIndex(l, "("); i >= 0 && strings.HasPrefix(l, "claude-") {
-		inner := strings.TrimSuffix(strings.TrimSpace(l[i+1:]), ")")
-		if j := strings.LastIndex(inner, ","); j >= 0 {
-			inner = inner[j+1:]
-		}
-		switch inner = strings.TrimSpace(inner); {
-		case inner == "cli":
-			return "cli"
-		case inner == "sdk-cli":
-			return "headless"
-		case strings.HasPrefix(inner, "sdk"):
-			return "sdk"
-		}
-		return "other"
-	}
-	if strings.HasPrefix(l, "codex") {
-		return "cli"
-	}
-	return "other"
 }
 
 // startEarlyScan starts the early wait-cause scan of body (earlyscan.go). It needs the tracker (the dashboard
@@ -1190,7 +1027,7 @@ func (c *capture) startEarlyScan(h *Handler, ctx context.Context, provider bsche
 		return
 	}
 	c.scanStat = &h.scan
-	c.early = startEarlyScan(ctx, provider, body, h.scanGate, h.scanDone)
+	c.early = startEarlyScan(ctx, provider, body, h.scanGate, h.scanDone, waitcause.ForClient(c.agent))
 }
 
 // stopEarlyScan ends the scan's work in progress when the request is over. Nil-safe.

@@ -210,6 +210,13 @@ func observedTTL(recorded string, write1h, cached int64) (kvcache.TTL, string) {
 // It sits directly beneath observedTTL because the two are one definition in two languages, and
 // TestTheTierFilterAgreesWithTheTierReconstruction asserts they agree over every combination
 // rather than leaving the reader to compare them by eye.
+//
+// The `cache_write_1h > 0` below is NOT the whole-entry rule (keepalive.BilledOneHour, which needs
+// every written token at 1 hour). It asks the same question as the head rule
+// (keepalive.HeadLifetimeOneHour): did the provider bill ANY of the write at 1 hour? Here it is
+// evidence of a 1-hour policy for a row that recorded no tier, so it keeps its own form, without
+// the cache_write > 0 guard (cache_write_1h > 0 implies it, as cache_write_1h <= cache_write).
+// A mixed write counts here on purpose.
 func ttlPredicate(tier string) string {
 	const notRecorded = `r.cache_ttl <> 'ephemeral_5m' AND r.cache_ttl <> 'ephemeral_1h'`
 	switch tier {
@@ -281,7 +288,7 @@ const kvCacheCTE = `WITH s AS (SELECT r.id, r.ts, r.tenant_id, r.session_id, r.m
 		r.provider, r.agent, r.preset, r.mode, r.token_accounting, r.reasoning_effort,
 		r.thinking_mode, r.status, r.stop_reason, r.uncompressed_reason, r.cache_ttl, r.keepalive,
 		r.fresh_input, r.output_tokens, r.cache_read, r.cache_write, r.cache_write_1h,
-		r.cache_miss_reason, r.cost_usd, r.upstream_ms, r.thread_id,
+		r.cache_miss_reason, r.cost_usd, r.upstream_ms, r.thread_id, r.waiting_for,
 		LEAD(r.ts) OVER w AS next_ts, LEAD(r.id) OVER w AS next_id
 	FROM requests r WHERE %s
 	WINDOW w AS (PARTITION BY r.tenant_id, r.session_id, r.model ORDER BY r.ts, r.id))`
@@ -368,7 +375,7 @@ func bucketHours(b kvcache.Bucket) (lo, hi int, ok bool) {
 const kvCacheCols = `r.id, r.ts, r.tenant_id, r.session_id, r.model, r.provider, r.agent,
 	r.cache_ttl, r.fresh_input, r.output_tokens, r.cache_read, r.cache_write, r.cache_write_1h,
 	r.cache_miss_reason, r.token_accounting, r.cost_usd, r.upstream_ms, r.keepalive,
-	r.stop_reason, r.next_ts, r.next_id, r.status, r.thread_id`
+	r.stop_reason, r.next_ts, r.next_id, r.status, r.thread_id, COALESCE(r.waiting_for, '')`
 
 // scanKVCacheRequest reads one row and fills everything derived from it.
 //
@@ -385,7 +392,7 @@ func scanKVCacheRequest(rows interface{ Scan(...any) error }) (*kvcache.Request,
 	if err := rows.Scan(&r.ID, &r.TS, &r.User, &r.ConversationID, &r.Model, &r.Provider,
 		&r.Agent, &cacheTTL, &r.InputTokens, &r.OutputTokens, &r.CacheRead, &r.CacheWrite,
 		&r.CacheWrite1h, &missReason, &accounting, &r.CostUSD, &r.UpstreamMs, &keepAlive,
-		&r.StopReason, &nextTS, &nextID, &status, &r.ThreadID); err != nil {
+		&r.StopReason, &nextTS, &nextID, &status, &r.ThreadID, &r.WaitingFor); err != nil {
 		return nil, err
 	}
 	r.KeepAlive = keepAlive != 0

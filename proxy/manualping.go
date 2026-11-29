@@ -28,7 +28,8 @@ import (
 //
 // It does not widen what the keeper may hold. The keeper keeps a thread's body and credential
 // only while keep-alive is on for the account, and pinging needs both, so with it off the answer
-// is a distinct 409 "not held" rather than a ping that cannot be sent.
+// is a distinct 409 "not held" rather than a ping that cannot be sent. A thread the keeper does not hold at
+// all answers 404 "unknown session" with no dashboard, and a hosted proxy with no recorder answers 404 too.
 
 // ManualHoldHeader is how a client opts a request in to being held for the Ping button. Claude
 // Code sends it from ANTHROPIC_CUSTOM_HEADERS (the plugin writes it into settings env); it is an
@@ -41,8 +42,8 @@ func wantsManualHold(r *http.Request) bool {
 	return r != nil && strings.TrimSpace(r.Header.Get(ManualHoldHeader)) == "1"
 }
 
-// manualPingMinGap is the least time between two manual pings of the same thread.
-const manualPingMinGap = 30 * time.Second
+// manualPingMinGap is keepalive.ManualPingMinGap.
+const manualPingMinGap = keepalive.ManualPingMinGap
 
 func (h *Handler) mountManualPing(m *http.ServeMux) {
 	m.HandleFunc("POST /api/me/cache/ping", h.manualPing)
@@ -75,7 +76,9 @@ func (h *Handler) manualPing(w http.ResponseWriter, r *http.Request) {
 	if thread == "main" {
 		thread = ""
 	}
-	if h.rec == nil || h.keeper == nil {
+	// A hosted proxy with no audit sink holds nothing, so there is nothing to ping (#1457). A
+	// single-tenant proxy needs no dashboard: the keeper's own facts stand in for the thread table.
+	if h.keeper == nil || !h.keeper.mayHold() {
 		ctlErr(w, http.StatusNotFound, "unknown session")
 		return
 	}
@@ -88,49 +91,53 @@ func (h *Handler) manualPing(w http.ResponseWriter, r *http.Request) {
 	scoped := scopedSession(tenantID, in.Session)
 
 	// What the dashboard knows about that thread's cache: when it last was touched, the tier it
-	// was written at, how big the prefix is. A thread with no cache touch is unknown.
+	// was written at, how big the prefix is. A thread with no cache touch is unknown. With no
+	// dashboard (single-tenant only) the keeper's own facts give the same two numbers.
 	now := h.keeper.now()
-	f := dash.Filter{Tenant: tenantID, Session: scoped}
-	ths, _, err := h.rec.DB().ThreadsFor(f, now.Add(-2*time.Hour).UnixMilli())
-	if err != nil {
-		ctlErr(w, http.StatusInternalServerError, "could not read the session's cache state")
-		return
-	}
-	var th *dash.ThreadCache
-	for i := range ths {
-		if ths[i].ID == thread {
-			th = &ths[i]
+	var lastTouch time.Time
+	var ttl time.Duration
+	if h.rec != nil {
+		f := dash.Filter{Tenant: tenantID, Session: scoped}
+		ths, _, err := h.rec.DB().ThreadsFor(f, now.Add(-2*time.Hour).UnixMilli())
+		if err != nil {
+			ctlErr(w, http.StatusInternalServerError, "could not read the session's cache state")
+			return
+		}
+		var th *dash.ThreadCache
+		for i := range ths {
+			if ths[i].ID == thread {
+				th = &ths[i]
+			}
+		}
+		if th == nil {
+			ctlErr(w, http.StatusNotFound, "unknown session")
+			return
+		}
+		lastTouch, ttl = time.UnixMilli(th.EndTS), time.Duration(th.TTLSeconds)*time.Second
+	} else {
+		var ok bool
+		lastTouch, ttl, ok = h.keeper.Keeper.WarmFacts(keepalive.Key{Tenant: tenantID, Session: scoped, Thread: thread})
+		if !ok {
+			ctlErr(w, http.StatusNotFound, "unknown session")
+			return
 		}
 	}
-	if th == nil {
-		ctlErr(w, http.StatusNotFound, "unknown session")
-		return
-	}
-	// A live free 1-hour ping comes first: the billed tier below is 5 minutes, so the cold gate would give a press
-	// 5 to 60 minutes after the ping the wrong reason ("cold") for an entry that is still warm (#1259).
-	if h.keeper.Keeper.OneHourTouchLive(keepalive.Key{Tenant: tenantID, Session: scoped, Thread: thread}) {
+	// The cold gate and the 1-hour touch conflict are keepalive.ManualPingBlock.
+	switch keepalive.ManualPingBlock(
+		h.keeper.Keeper.OneHourTouchLive(keepalive.Key{Tenant: tenantID, Session: scoped, Thread: thread}),
+		lastTouch, ttl, now) {
+	case keepalive.ManualBlockAtOneHour:
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "at one hour",
 			"detail": "the cache entry is at 1 hour after a free 1-hour ping; a manual ping would move it back to 5 minutes"})
 		return
-	}
-	if !now.Before(time.UnixMilli(th.EndTS).Add(time.Duration(th.TTLSeconds) * time.Second)) {
+	case keepalive.ManualBlockCold:
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "cold"})
 		return
 	}
 
-	// The cache write this ping avoids, priced from the SAME prefix and tier /api/cachestate
-	// shows as next_cold_usd.
-	var rewrite float64
-	if p := h.opts.Prices; p != nil && th.Model != "" {
-		if price, ok := p.Price(r.Context(), th.Model); ok && !price.Zero() {
-			_, rewrite = dash.NextRequestUSD(price, th.PrefixTokens, th.TTLSeconds)
-		}
-	}
-
 	res, err := h.keeper.PingNow(keepalive.ManualRequest{
-		Key:        keepalive.Key{Tenant: tenantID, Session: scoped, Thread: thread},
-		MinGap:     manualPingMinGap,
-		RewriteUSD: rewrite,
+		Key:    keepalive.Key{Tenant: tenantID, Session: scoped, Thread: thread},
+		MinGap: manualPingMinGap,
 	})
 	var soon *keepalive.TooSoonError
 	var up *keepalive.UpstreamError
@@ -155,7 +162,7 @@ func (h *Handler) manualPing(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, keepalive.ErrTooCostly):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "over budget",
-			"detail": "one ping on this thread would cost more than the per-ping ceiling"})
+			"detail": "one ping on this thread would cost more than the operator's per-ping cap, or more than the miss it protects"})
 		return
 	case errors.Is(err, keepalive.ErrAtOneHour):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "at one hour",
@@ -172,18 +179,15 @@ func (h *Handler) manualPing(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "upstream"})
 		return
 	}
-	saved := rewrite - res.CostUSD
-	if saved < 0 || res.AvoidedUSD == 0 {
-		saved = 0 // a ping that read nothing, or cost more than the write, kept nothing warm
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sent":          true,
-		"cache_read":    res.Usage.CacheRead,
-		"cache_write":   res.Usage.CacheWrite,
-		"ping_usd":      res.CostUSD,
-		"rewrite_usd":   rewrite,
-		"saved_usd":     saved,
-		"warm_until_ms": res.StartedAt.Add(time.Duration(th.TTLSeconds) * time.Second).UnixMilli(),
+		"sent":        true,
+		"cache_read":  res.Usage.CacheRead,
+		"cache_write": res.Usage.CacheWrite,
+		"ping_usd":    res.CostUSD,
+		// The saving is credited by the accountant on the thread's next real request, so the answer says it is
+		// pending and carries no estimate (#1460). An older plugin reads a missing saved_usd as no saving.
+		"saving":        "pending",
+		"warm_until_ms": res.StartedAt.Add(ttl).UnixMilli(),
 	})
 }
 

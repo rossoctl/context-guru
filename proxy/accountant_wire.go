@@ -1,28 +1,18 @@
 package proxy
 
 import (
+	"context"
 	"log/slog"
-	"strconv"
-	"strings"
+	"sync"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
-	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
-	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/thread"
-	"github.com/rossoctl/context-guru/tooldefer"
-	"github.com/tidwall/gjson"
 )
-
-// accThreadID maps the primary thread to "main", the library's name for it.
-func accThreadID(id string) string {
-	if id == thread.Primary {
-		return "main"
-	}
-	return id
-}
 
 // accBegin notes the body the agent sent. It does no work: parsing and hashing a large body cost a request
 // milliseconds before it went upstream (issue #1059), so the record is opened by accEnd, off the request
@@ -98,172 +88,58 @@ func (c *capture) accRun(meta accountant.RequestMeta, client []byte, th thread.R
 	c.accEndNow(th, forwarded, ops)
 }
 
-// responsesServerHeldHistory says whether a Responses body leaves part of its prompt on the provider's side, so
-// the proxy cannot see the prefix the provider reads and bills. Three fields do that: previous_response_id
-// (the earlier turns of a response chain), conversation (a stored conversation's items, a string id or an
-// object), and an input item of type item_reference (an item the provider expands from its own store). The
-// accountant has no record for such a request (fallback server_held_history, #899).
-func responsesServerHeldHistory(body []byte) bool {
-	if gjson.GetBytes(body, "previous_response_id").String() != "" {
-		return true
-	}
-	switch c := gjson.GetBytes(body, "conversation"); {
-	case c.Type == gjson.String && c.String() != "", c.IsObject():
-		return true
-	}
-	held := false
-	gjson.GetBytes(body, "input").ForEach(func(_, it gjson.Result) bool {
-		held = it.Get("type").String() == "item_reference"
-		return !held
-	})
-	return held
-}
-
-// accEndNow records the thread, the forwarded body and the operations. A thread that continues
-// another by content names it as its parent, but starts with no state of its own: accountant carries
-// Thread.Parent and does not read it (design §4.1).
+// accEndNow records the thread, the forwarded body and the operations (accrec.Recorder.Record holds the rules).
 func (c *capture) accEndNow(th thread.Result, forwarded []byte, ops []accountant.Operation) {
 	if c.accReq == nil {
 		return
 	}
-	t := accountant.Thread{ID: accThreadID(th.ID)}
-	c.accThread = t.ID
-	if parent, ok := th.InheritsFrom(); ok {
-		t.Parent = accThreadID(parent)
+	// Set before the record runs, so a panic inside it still leaves the thread named, as it always did.
+	c.accThread = accrec.ThreadID(th.ID)
+	parent, hasParent := th.InheritsFrom()
+	out := c.savings.Record(c.accReq, accrec.RecordIn{
+		Meta: c.accMeta, Client: c.accClient, PreDefer: c.accPreDefer, Forwarded: forwarded, Ops: ops,
+		ThreadID: th.ID, Parent: parent, HasParent: hasParent,
+		Provider: bschemas.ModelProvider(c.provider), Endpoint: c.endpoint, Route: c.route, ReadSets: c.readSets, Pings: c.pings,
+	})
+	c.accThread, c.accPingWindow, c.accFacts = out.Thread, out.Facts.PingWindow, out.Facts
+	if out.NoResult != "" {
+		c.accNoResult = out.NoResult
 	}
-	// The envelope changes report no operation of their own: envelopeOps finds them from the two
-	// bodies. Appended after the pipeline's ops, because the tools and system positions do not move
-	// with a message splice.
-	//
-	// The library gets the prompt the provider BILLS (accountant R56, billedBody), not the bytes sent: a tool
-	// deferred with defer_loading is a stub in it. The sent bytes still decide the cache facts below.
-	billed := c.accBilled(forwarded)
-	ops = append(append([]accountant.Operation(nil), ops...), c.envelopeOpsFor(billed)...)
-	facts := entryFacts(bschemas.ModelProvider(c.provider), c.accMeta.Model, forwarded, c.pings, c.accMeta.Session, t)
-	// A read sets the entry's TTL on a route the keeper PROVED does so (the 1-hour-on-wait probe), and on the
-	// return that decides that proof: facts.PingTTL is 1 hour when a 1-hour ping served the gap. The keeper
-	// records the proof after this request is priced, so without the second case the proof return would book
-	// no rescue. Nowhere else: Provider.ReadSetsTTL is off by default, as the library asks for a provider not
-	// measured. The rescue is itself evidence (it credits only tokens the return READ), see Keeper.ReadSetsTTL.
-	if c.readSets != nil && c.readSets(bschemas.ModelProvider(c.provider), c.endpoint, c.route, c.accMeta.Model,
-		facts.PingTTL >= time.Hour) {
-		facts.Provider.ReadSetsTTL = true
-	}
-	c.accPingWindow, c.accFacts = facts.PingWindow, facts
-	c.savings.end(c.accReq, t, billed, ops, facts)
 }
 
 // accDeferralUnplaced names why a request books no figure when its deferral cannot be placed. The log line says
 // acc_fallback deferral_unplaced (noResultWhy). The stored fallback of the event is no_result.
-const accDeferralUnplaced = "deferral_unplaced"
+const accDeferralUnplaced = accrec.DeferralUnplaced
 
 // accBilled is the body the accountant records. A request deferral did not change returns the forwarded body. A
 // deferral whose stub cannot be placed (a stub that would not be smaller than its definition) also returns the
 // forwarded body, and sets accNoResult so the event books no figure and the sum check does not turn it into a
 // wrong one. A tool the client deferred itself is left as it is (ownDeferred).
 func (c *capture) accBilled(forwarded []byte) []byte {
-	if c.accPreDefer == nil {
-		return forwarded
-	}
-	own := ownDeferred(forwarded, c.accPreDefer)
-	if len(own) == 0 {
-		return forwarded
-	}
-	b, ok := billedBody(forwarded, own)
-	if !ok {
-		c.accNoResult = accDeferralUnplaced
-		return forwarded
+	b, noResult := accrec.BilledForwarded(forwarded, c.accPreDefer)
+	if noResult != "" {
+		c.accNoResult = noResult
 	}
 	return b
 }
 
-// envelopeOpsFor is envelopeOps for the body the accountant records, with tool deferral's edits attributed to the
-// tooldefer operator so its row does not land on toolschema (#908). Deferral's edits are two: the definitions the
-// proxy deferred, each now a stub (R56), and the search tool it adds, an ordinary added declaration.
-//
-// Each keeps the ChangeID envelopeOps gave it, and only the operator changes. The ChangeID is what the library
-// replaces by, so a thread whose state was written before this change (per-tool cg:toolschema:decl-rewritten and
-// decl-added operations) has them replaced on its next request instead of kept beside a second copy, and a deferred
-// set that grows or shrinks mid-thread re-reports each surviving tool under its own stable ID. One merged operation
-// would carry a hash of the whole set, so any change of the set would orphan it.
+// envelopeOpsFor is accrec.EnvelopeOpsFor for this request's client body.
 func (c *capture) envelopeOpsFor(billed []byte) []accountant.Operation {
-	ops := envelopeOps(c.accClient, billed)
-	if c.accPreDefer == nil {
-		return ops
-	}
-	// Match by NAME: a rewritten declaration is reported at its CLIENT index, and a declaration removed before it
-	// makes the billed index smaller.
-	own := ownDeferred(billed, c.accPreDefer)
-	atBilled := map[string]int{}
-	for i, t := range gjson.GetBytes(billed, "tools").Array() {
-		atBilled[t.Get("name").String()] = i
-	}
-	client := gjson.GetBytes(c.accClient, "tools").Array()
-	out := make([]accountant.Operation, 0, len(ops))
-	for _, o := range ops {
-		switch {
-		case o.Operator == "context-guru.toolschema" && o.At.Section == accountant.SectionTools &&
-			strings.HasPrefix(o.ChangeID, "cg:toolschema:decl-rewritten:") && o.At.Index < len(client) &&
-			own[client[o.At.Index].Get("name").String()] && isStub(billed, atBilled[client[o.At.Index].Get("name").String()]):
-			o.Operator = "context-guru.tooldefer"
-		case o.Operator == "context-guru.toolschema" && strings.HasPrefix(o.ChangeID, "cg:toolschema:decl-added:") &&
-			gjson.GetBytes(billed, "tools."+strconv.Itoa(o.At.Index)+".name").String() == tooldefer.SearchName:
-			o.Operator = "context-guru.tooldefer"
-		}
-		out = append(out, o)
-	}
-	return out
+	return accrec.EnvelopeOpsFor(c.accClient, billed, c.accPreDefer)
 }
 
-// isStub says whether the tool at i of the billed body is a deferred stub: a bare name and the defer_loading mark.
-func isStub(billed []byte, i int) bool {
-	t := gjson.GetBytes(billed, "tools."+strconv.Itoa(i))
-	return t.Get("defer_loading").Bool() && t.Get("name").Exists()
-}
-
-// entryFacts builds the facts the library needs about the entry this request wrote. A keep-alive
-// ping for the thread since its last request is read from pings (nil = none; the capture drops it
-// once the request is priced) and supplies
-// LastPing, PingWindow and the ping's usage. PingRead stays nil: the keeper replays the previous
-// request's forwarded body, so the library derives the extent the ping read from its usage
-// (accountant design §5.2).
-//
-// The Lifetime kind comes from apply.CacheLifetime, the same rule the cold gate uses: an exact expiry
-// for a provider with explicit breakpoints, a minimum for OpenAI's 30-minute entries, else unknown.
-// An unknown lifetime cannot prove an expiry, so the library would never rescue after a gap past
-// the TTL (design §5.2). The TTL is 1h only when EVERY breakpoint of the forwarded body asks for it,
-// as the keeper decides: a 1h head over a 5m tail leaves a tail that expires in five minutes. The
-// keeper also needs the billed tier, which is known only after the response. These facts are written
-// before it, so they hold the ASKED tier. accBilledTTL corrects it once the usage arrives, before the
-// library prices the request (context-guru#919).
+// entryFacts is accrec.EntryFacts with the proxy's ping store.
 func entryFacts(provider bschemas.ModelProvider, model string, forwarded []byte, pings *PingStore,
 	session string, t accountant.Thread) accountant.EntryFacts {
-	facts := accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeUnknown}
-	// The kind comes from the cold gate's rule. The duration is taken again with the keeper's tier
-	// (every breakpoint asks 1h): apply.CacheLifetime lengthens it for a single 1h ask.
-	switch ttl, kind := apply.CacheLifetime(provider, model, forwarded); kind {
-	case apply.CacheLifetimeExact:
-		facts.TTL, facts.Lifetime = modelinfo.CacheLifetime(string(provider), model, apply.AllBreakpointsAskExtendedTTL(forwarded)),
-			accountant.LifetimeExact
-	case apply.CacheLifetimeMinimum:
-		facts.TTL, facts.Lifetime = ttl, accountant.LifetimeMinimum
-	}
-	if pf, ok := pings.peek(accPingKey(session, t.ID)); ok {
-		pf.Apply(&facts)
-	}
-	return facts
+	return accrec.EntryFacts(provider, model, forwarded, pings, session, t) // a nil store has no facts (Peek is nil-safe)
 }
 
-// accPingKey is the key the ping store keeps one thread's ping facts under: the session and the
-// thread id as the accountant sees it ("main" for the primary thread).
-func accPingKey(session, threadID string) string { return session + "\x00" + threadID }
-
-// accBilledTTL sets the entry TTL to the tier the response billed, when a gateway downgraded the tier
+// accBilledTTL applies accrec.BilledTTL, which holds the rule: it sets the entry TTL to the tier the response billed, when a gateway downgraded the tier
 // the request asked for (1h). It runs after the usage arrives and before Compute, which reads the facts'
 // TTL for the verdict and stores it as the entry's TTL. Without it the library treats a gap of 5 to 60
 // minutes as hot and can overstate a rescue by up to 55 minutes of idle time.
 //
-// The rule is keepalive.BilledOneHour's, which ResolveTier uses: a write bills its tier on the tokens it
+// The rule is keepalive.HeadLifetimeOneHour's: a write any token of which bills at 1 hour lives 1 hour (the head of a mixed write counts). A write bills its tier on the tokens it
 // wrote; a turn that wrote nothing bills none and keeps the thread's last billed tier (issue #1078). A
 // thread with no earlier write has none to keep, so the asked tier stands. Only an exact lifetime has a TTL
 // that can be lowered: a minimum (OpenAI) has no tier. SharedWarm was judged with the asked TTL at accEnd
@@ -273,22 +149,168 @@ func (c *capture) accBilledTTL(u Usage) {
 	if c == nil || c.accReq == nil {
 		return
 	}
-	f := c.accFacts
-	if f.Lifetime != accountant.LifetimeExact || f.TTL <= 5*time.Minute {
+	c.accFacts = c.savings.LowerTTL(c.accReq, c.accMeta.Session, c.accThread, c.accFacts, u.CacheWrite, u.CacheWrite1h)
+}
+
+// accCapture returns the capture the accountant runs on. With the dashboard on it is cp. With the dashboard off it is
+// a lean capture that holds only what the accountant reads, so the accountant runs on every request (#1451). It is
+// nil when the handler has no savings tracker. The lean capture has no recorder: finish sends it to
+// finishAccountant, and no dashboard code runs on it.
+func (h *Handler) accCapture(cp *capture, start time.Time, provider, route string, tn *Tenancy) *capture {
+	if cp != nil {
+		return cp
+	}
+	if h == nil || h.savings == nil {
+		return nil
+	}
+	return &capture{pricer: h.opts.Prices, route: route, provider: provider, start: start, savings: h.savings, accMu: new(sync.Mutex),
+		pings: h.opts.Pings, metrics: h.opts.MetricsSink, observe: tn.Mode == components.ModeObserve}
+}
+
+// accCompute joins the accountant's job and prices the request once, then books the metrics. It is idempotent: the
+// first call with a billed usage prices, and later calls return the same Result. ok is false when the request books
+// no figure (see accrec.Recorder.Price for the rules). It reads sizes, hashes and token counts only. Nil-safe.
+func (c *capture) accCompute(usage Usage, usageOK bool) (accountant.Result, bool) {
+	if c == nil {
+		return accountant.Result{}, false
+	}
+	if c.accMu != nil {
+		c.accMu.Lock() // the ledger's hook and the finish goroutine can both ask
+		defer c.accMu.Unlock()
+	}
+	c.accWait()
+	if c.accReq != nil && usageOK && !c.accDone {
+		c.accDone = true
+		out := c.savings.Price(c.accReq, accrec.PriceIn{
+			Status: c.status, Rounds: c.rounds, NoResult: c.accNoResult, Usage: usage.accrec(),
+			BeforeCompute: func() { c.accBilledTTL(usage); c.accDeferSpend(usage) },
+			// The metrics are booked before the rescue counter and the ping-facts drop, as they always were.
+			AfterCompute: func(res accountant.Result) {
+				c.observeMetrics(res, usage.accrec().Accountant(), int(usage.Output))
+			},
+			Session: c.accMeta.Session, Thread: c.accThread, KaPings: c.kaPings, PingWindow: c.accPingWindow, Pings: c.pings,
+		})
+		c.accNoResult = out.NoResult
+		if out.Priced {
+			r := out.Result
+			c.accRes = &r
+		}
+	}
+	if c.accRes == nil {
+		return accountant.Result{}, false
+	}
+	return *c.accRes, true
+}
+
+// accFigure is the request's accountant figure in dollars: accountant.Figure, priced with the host pricer at the
+// prompt size of each side (PriceAt, Price.At). ByComponent is keyed by operator. It works with or without the
+// dashboard, and it can be called at any time after the response: it joins the job and prices the request if finish
+// has not (accCompute), so the order of the two does not matter. ok is false when the request books no figure: no
+// billed usage, a rejected or multi-round request, an observe run, no model price, a request that accrec.Gate
+// refuses (the same gate as the dashboard row: dropped operations, checks, unpriced, size, rows), or any panic. It never changes the request. It is the hook for the deferral ledger (deferLedger).
+func (c *capture) accFigure(ctx context.Context, usage Usage, usageOK bool) (fig accountant.USDFigure, ok bool) {
+	if c == nil || c.pricer == nil || c.model == "" {
+		return accountant.USDFigure{}, false
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("accountant: the figure panicked; the request books no figure", "panic", p)
+			fig, ok = accountant.USDFigure{}, false
+		}
+	}()
+	res, have := c.accCompute(usage, usageOK)
+	if !have {
+		return accountant.USDFigure{}, false
+	}
+	if _, priced := c.pricer.Price(ctx, c.model); !priced {
+		return accountant.USDFigure{}, false
+	}
+	fig = accountant.Figure(accountant.FigureInput{
+		Model: c.model, At: c.start, Output: int(usage.Output), Result: res,
+		Billed: usage.accrec().Accountant(),
+	}, modelinfo.ChainRates(c.pricer))
+	// The dashboard row's gate, so a request the row refuses books no figure here either (accrec.Gate).
+	in := accrec.GateIn{Observe: c.observe, OpsDropped: c.trace.OpsDropped, Rows: accrec.GateRowsOf(c.trace.Run)}
+	if reason, _ := accrec.Gate(res, fig, in); reason != "" {
+		return accountant.USDFigure{}, false
+	}
+	return fig, true
+}
+
+// finishAccountant ends a request that has no dashboard. It runs on its own goroutine, off the client's path. It prices the request (which books the metrics), drops the
+// record and keeps the thinking counts. Fail open: a panic here costs the figure only.
+func (c *capture) finishAccountant(usage Usage, usageOK bool) {
+	failOpenAccountant("finish", func() {
+		defer func() { c.savings.drop(c.accReq) }() // a closure: accReq is set by the join in accCompute
+		c.accCompute(usage, usageOK)
+		c.runDeferBook()
+		if usageOK && !c.rejected() {
+			c.savings.recordThinking(usage.Thinking)
+		}
+		c.savings.finished(c, usage, usageOK)
+	})
+}
+
+// failOpenAccountant runs one accountant step and, on a panic, logs it and drops the step: the request books no figure
+// for it, and what runs after the step still runs (#1504). The steps that run in the handler's terminal defer use it,
+// so a panic does not cost the dashboard row, stopEarlyScan or the request's log line.
+func failOpenAccountant(what string, step func()) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("accountant: "+what+" panicked; the request books no figure for it", "panic", p)
+		}
+	}()
+	step()
+}
+
+// accDeferSpend reports the search-turn costs of a deferred request to the accountant as spend operations on the
+// tooldefer operator (#1441), so the one figure for deferral holds them. It runs before Compute. Nil-safe.
+func (c *capture) accDeferSpend(usage Usage) {
+	d := c.deferFacts
+	if c.accReq == nil || d == nil || !d.spendOK {
 		return
 	}
-	key := accPingKey(c.accMeta.Session, c.accThread)
-	prev, known := c.savings.billed1h.get(key)
-	if !known {
-		prev = true // no earlier write: the asked tier stands on a read-only turn
+	for _, op := range accrec.DeferSpendOps(d.spend, c.savings.RatioFor(c.accReq, usage.accrec())) {
+		c.accReq.Add(op)
 	}
-	oneHour := keepalive.BilledOneHour(u.CacheWrite, u.CacheWrite1h, prev)
-	if u.CacheWrite > 0 || oneHour {
-		c.savings.billed1h.set(key, oneHour) // a read-only turn leaves the remembered tier alone
+}
+
+// runDeferBook books the deferral ledger's dollars, once, after the accountant has priced the request. Nil-safe.
+func (c *capture) runDeferBook() {
+	if c == nil || c.deferBook == nil {
+		return
 	}
-	if !oneHour {
-		c.accFacts.TTL = 5 * time.Minute
-		// The library lowers the facts' TTL and the TTL of every 1h breakpoint together, on a copy.
-		c.accReq.LowerTTL(5 * time.Minute)
+	f := c.deferBook
+	c.deferBook = nil
+	defer func() { // fail open: the closure recovers its own panic; this guards the call itself
+		if p := recover(); p != nil {
+			slog.Error("tool deferral: the ledger hook panicked; the request books no figure", "panic", p)
+		}
+	}()
+	f()
+}
+
+// liveRatioText is the request ratio's text counts for the thread's next turn (#1533). The rule for which ratio a
+// thread keeps is accrec.Recorder.RatioTextFor's. This only joins the accountant job first (the record is opened off
+// the request path, and finish reads it later), then calls it. It runs before the request is priced, while the forwarded
+// body is still held. Fail open: a panic gives 0, 0. Nil-safe.
+func (c *capture) liveRatioText(usage Usage, usageOK bool) (tokens, bytes int) {
+	if c == nil || c.savings == nil || !usageOK {
+		return 0, 0
 	}
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("accountant: the request ratio panicked; the thread keeps its last ratio", "panic", p)
+			tokens, bytes = 0, 0
+		}
+	}()
+	if c.accMu != nil {
+		c.accMu.Lock() // the ledger's hook and the finish goroutine can both join the job
+		defer c.accMu.Unlock()
+	}
+	c.accWait() // idempotent: the record is c.accReq only after the job is joined
+	if c.accReq == nil {
+		return 0, 0
+	}
+	return c.savings.RatioTextFor(c.accReq, usage.accrec(), c.status, c.rounds)
 }

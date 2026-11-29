@@ -27,7 +27,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rossoctl/accountant"
 	acmetrics "github.com/rossoctl/accountant/metrics"
 	"github.com/rossoctl/context-guru/components"
 	_ "github.com/rossoctl/context-guru/components/all"
@@ -37,6 +36,7 @@ import (
 	"github.com/rossoctl/context-guru/internal/logging"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/modelinfo/litellm"
+	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/metrics"
 	"github.com/rossoctl/context-guru/proxy"
 	"github.com/rossoctl/context-guru/proxyapp/metricspush"
@@ -103,7 +103,7 @@ func Main(hooks Hooks) {
 		addrFlag  = flag.String("listen", envOr("LISTEN_ADDR", ":4000"), "address to listen on")
 		showVer   = flag.Bool("version", false, "print version and exit")
 		cfgPath   = flag.String("config", envOr("CONFIG", ""), "path to context-guru YAML config")
-		preset    = flag.String("preset", envOr("PRESET", "house"), "preset to use when --config is absent (house = the service default, deterministic; housellm = the same plus the compaction-model pass; codesmart/codesafe = the SWE-bench study's configs, kept so its published numbers stay reproducible)")
+		preset    = flag.String("preset", envOr("PRESET", "conservative"), "preset to use when --config is absent. Current: off, conservative, medium, high, xhigh, ultrahigh. The default is conservative. The obsolete name house runs the same pipeline. Obsolete presets (cache, safe, summarize, summarizer1509, house, housellm) still load and run as before. Retired presets (balanced, aggressive, coding, mcp, agent, general, agentdiet, codesmart, codesafe) load, log a warning and run no components")
 		openai    = flag.String("openai-upstream", envOr("OPENAI_UPSTREAM", "https://api.openai.com"), "OpenAI upstream base URL")
 		anthropic = flag.String("anthropic-upstream", envOr("ANTHROPIC_UPSTREAM", "https://api.anthropic.com"), "Anthropic upstream base URL")
 		// Not a whole-request timeout on purpose: a streaming turn that is still producing
@@ -465,9 +465,9 @@ func Main(hooks Hooks) {
 		rec = r
 		defer rec.Close()
 		// Wire the keep-alive sink to the same recorder every other dash write already uses.
-		// Until --dashboard runs this block, kaKeepAlive.rec stays nil and KeepAlivePing is a
-		// no-op — matching the keeper's own "no audit sink, no retention" gate, which already
-		// means no ping ever reaches this far without --dashboard on.
+		// Until --dashboard runs this block, kaKeepAlive.rec stays nil and no ping row is written. A
+		// single-tenant proxy still pings without it (#1457), and BookPing books each ping's spend with no
+		// dashboard. Only a hosted proxy with no recorder holds nothing ("no audit sink, no retention").
 		kaKeepAlive.rec = rec
 		// Recover which sessions were live before this restart. Without it every conversation
 		// in flight reports a cold start on its next turn, which mislabels the cache verdict of
@@ -915,17 +915,13 @@ func Main(hooks Hooks) {
 			"keepalive_idle_seconds", ka.KeepAliveIdleSeconds,
 			"keepalive_max_pings", ka.KeepAliveMaxPings)
 		// `keepalive=true` says what the CONFIG asks for and nothing about whether anything can be
-		// held, and the difference is not academic: arrive() retires every entry when there is no
-		// recorder ("NO AUDIT SINK, NO RETENTION", keepalive.go:585), so without --dashboard nothing
-		// is held, nothing pings, no counters move and no message is printed - indistinguishable from
-		// keep-alive being off.
-		//
-		// That cost three review rounds on #274 to resolve, in exactly that way: two sessions ran
-		// proxies without --dashboard, saw no pings, and could not tell "not wired" from "never
-		// fired". So the startup line now reports the precondition rather than only the intent. The
-		// plugin always passes --dashboard, so this is for everyone running the binary directly.
-		if !*dashOn {
-			kaAttrs = append(kaAttrs, "keepalive_retention", "IMPOSSIBLE: no recorder (pass --dashboard); "+
+		// held. A HOSTED proxy with no recorder holds nothing ("no audit sink, no retention", the
+		// hosted rule, #1457): it retires every entry on arrival, so nothing pings and no message is
+		// printed - indistinguishable from keep-alive being off. The startup line says so. A
+		// single-tenant proxy holds only its own user's credential, in memory, and pings without
+		// --dashboard (no ping rows are written then).
+		if !*dashOn && tenants != nil {
+			kaAttrs = append(kaAttrs, "keepalive_retention", "IMPOSSIBLE: hosted mode with no recorder (pass --dashboard); "+
 				"entries are retired on arrival, so nothing will be held and no ping will be sent")
 		}
 	}
@@ -1088,9 +1084,9 @@ func spendChecker(rec *dash.Recorder) proxy.SpendChecker {
 //
 // Both fields are set after construction (see where kaKeepAlive is built, above) because this
 // value is threaded into `emitter` before its two dependencies — the recorder and the price
-// resolver — exist yet. KeepAlivePing is nil-safe on an unset rec, so nothing can observe the
-// gap: the keeper's own retention gate already refuses to hold anything (and so never pings)
-// until --dashboard has opened one.
+// resolver — exist yet. KeepAlivePing is nil-safe on an unset rec: with no recorder no row is written. The
+// keeper's retention gate (no audit sink, no retention) is a hosted rule only (#1457). A single-tenant
+// proxy pings with no dashboard: the savings booking (BookPing) runs before the rec check and needs none.
 type dashEmitter struct {
 	rec    *dash.Recorder
 	prices modelinfo.Pricer
@@ -1111,9 +1107,6 @@ func (d *dashEmitter) Component(components.Report) {}
 func (d *dashEmitter) Run(components.RunReport)    {}
 
 func (d *dashEmitter) KeepAlivePing(r components.KeepAliveReport) {
-	if d.rec == nil {
-		return
-	}
 	// The keeper calls this from its own goroutine. A panic here (a price lookup, the row build) would end the
 	// whole process, so log it and carry on without this row (issue #918).
 	defer func() {
@@ -1121,6 +1114,18 @@ func (d *dashEmitter) KeepAlivePing(r components.KeepAliveReport) {
 			slog.Error("context-guru: keep-alive ping row panicked; the row is dropped", "panic", p)
 		}
 	}()
+	// The ping's accountant figure is booked with or without the dashboard (#1457): the ping's facts go to the
+	// store for the thread's next request, and its spend goes to the savings counters. The dashboard below only
+	// stores and shows it.
+	var obs acmetrics.Observer
+	sinks := d.metrics.Load()
+	if sinks != nil {
+		obs = sinks.savings
+	}
+	res, converted := proxy.BookPing(r, d.pings, obs)
+	if d.rec == nil {
+		return
+	}
 	var price modelinfo.Price
 	priced := false
 	if d.prices != nil && r.Model != "" {
@@ -1136,12 +1141,13 @@ func (d *dashEmitter) KeepAlivePing(r components.KeepAliveReport) {
 	}
 	ev.SessionID, ev.ThreadID = r.Session, r.Thread
 	// A ping the user asked for stays a keepalive row (real spend, a real refresh) but is flagged,
-	// so no strategy ledger counts it; the write it avoided is stored beside its cost.
-	ev.ManualPing, ev.ManualSavedUSD = r.Manual, r.RewriteUSD
+	// so no strategy ledger counts it. It stores no saving: the accountant credits the rescue on the thread's
+	// next real request (#1460). ManualSavedUSD stays 0 for a new row; an older row holds its estimate.
+	ev.ManualPing = r.Manual
 	// The sweep's answer cost, on the ping row its question replaced (#404 point 9).
 	ev.SweepAnswerUSD = r.SweepAnswerUSD
 	ev.Lifecycle = d.rec.PingLifecycle(r.Pings)
-	ev.Agent = dash.AgentFor(r.Agent)
+	ev.Agent = r.Agent
 	ev.FreshInput, ev.CacheRead = r.FreshInput, r.CacheRead
 	ev.CacheWrite, ev.OutputTokens = r.CacheWrite, r.Output
 	ev.CacheWrite1h = r.CacheWrite1h
@@ -1166,39 +1172,24 @@ func (d *dashEmitter) KeepAlivePing(r components.KeepAliveReport) {
 	// derivation of the same number from the same inputs to agree by construction.
 	ev.Price(price, priced && (r.CacheRead > 0 || r.CacheWrite > 0 || r.Output > 0))
 	ev.CostUSD = r.CostUSD
-	var pingRes accountant.Result
-	pingPriced := false
-	if res, ok := proxy.PingSavings(r, d.pings); ok {
+	if converted {
 		ev.SetAccountant(res)
-		pingRes, pingPriced = res, true
 	}
-	d.observeMetrics(ev, r, pingRes, pingPriced)
+	if sinks != nil && sinks.inference != nil {
+		observeInference(sinks.inference, ev)
+	}
 	d.rec.Record(ev)
 }
 
-// observeMetrics books a finished ping row into the push metrics. The ping does not pass through the
-// handler's finish, so this is the only place that sees it. A panic costs the metric only: the row
-// is recorded either way.
-func (d *dashEmitter) observeMetrics(ev *dash.Event, r components.KeepAliveReport, res accountant.Result, priced bool) {
-	sinks := d.metrics.Load()
-	if sinks == nil {
-		return
-	}
+// observeInference books a ping row into the inference metrics. A panic costs the metric only: the row is
+// recorded either way.
+func observeInference(im *proxy.InferenceMetrics, ev *dash.Event) {
 	defer func() {
 		if p := recover(); p != nil {
 			slog.Error("context-guru: ping metrics panicked; the ping books no metric", "panic", p)
 		}
 	}()
-	sinks.inference.Observe(ev, 0)
-	if priced && sinks.savings != nil {
-		sinks.savings.Observe(acmetrics.Observation{
-			Meta: accountant.RequestMeta{RequestID: "", Session: r.Session, Model: r.Model,
-				At: time.UnixMilli(r.TS), Billing: accountant.Billing{Mode: accountant.BillingAPI}},
-			Usage: accountant.Usage{Input: int(r.FreshInput), CacheRead: int(r.CacheRead),
-				CacheWrite: int(r.CacheWrite), CacheWrite1h: int(r.CacheWrite1h)},
-			Result: res,
-		})
-	}
+	im.Observe(ev, 0)
 }
 
 // tenantMetrics adapts the recorder's per-tenant rollup for the Prometheus exporter.
@@ -1361,65 +1352,11 @@ func buildHostedTenantConfig(doc []byte, e components.Emitter) (proxy.BuiltConfi
 	return buildTenantConfig(doc, e)
 }
 
-// cachePolicy maps the configuration document's `cache:` block onto the proxy's own type.
-// The mapping lives here rather than in `proxy` for the reason ConfigBuilder exists: the
-// proxy package does not depend on the configuration loader.
+// cachePolicy maps the configuration document's `cache:` block onto the proxy's own type. The
+// mapping is keepalive.FromConfig, so every host resolves the same defaults. It is called here
+// because the proxy package does not depend on the configuration loader.
 func cachePolicy(c config.CacheConfig) proxy.CachePolicy {
-	r := c.Resolved()
-	// The per-wait ping plan (#858) rides on EVERY policy, a parked one too, because a manager
-	// strategy can switch the keep-alive on for an account whose own block has it off, and the plan
-	// then still has to apply. These fields alone never turn the keep-alive on (Policy.On reads
-	// KeepAlive).
-	plan := proxy.CachePolicy{
-		WaitPlan:             c.WaitPlanOn(),
-		ToolWaitMaxPings:     r.KeepAliveToolWaitMaxPings,
-		ToolWaitMinPrefix:    r.KeepAliveToolWaitMinPrefixTokens,
-		BackgroundExtraPings: r.KeepAliveBackgroundExtraPings,
-		HumanExtraPings:      r.KeepAliveHumanExtraPings,
-		// A memory guard, like the plan fields: a manual hold or a manager strategy can arm a hold on a parked account.
-		MaxBodyBytes: r.KeepAliveMaxBodyBytes,
-		// D's threshold rides the parked plan too. It is a threshold, not a switch: alone it turns nothing on. A
-		// manager strategy that switches 1-hour-on-wait on for this account must still find the account's own
-		// choice here, a negative value that keeps D off (a 0 would read as the 150,000 default).
-		OneHourRebuildTokens: r.KeepAliveOneHourRebuildTokens,
-	}
-	// Resolve the defaults only when something is actually switched on. A parked block
-	// (`keepalive: false` with a tuned interval) must not come out looking enabled, and a
-	// zero HeadTTLMinBytes must stay zero so a host that never configured this asks for
-	// nothing rather than asking on every request.
-	if !c.KeepAlive && !c.HeadTTL1h && !c.KeepAliveOneHourAlways {
-		return plan
-	}
-	return proxy.CachePolicy{
-		WaitPlan:             plan.WaitPlan,
-		OneHourOnWait:        c.KeepAliveOneHourOnWait,
-		OneHourRebuildTokens: r.KeepAliveOneHourRebuildTokens,
-		OneHourAlways:        c.KeepAliveOneHourAlways,
-		ToolWaitMaxPings:     plan.ToolWaitMaxPings,
-		ToolWaitMinPrefix:    plan.ToolWaitMinPrefix,
-		BackgroundExtraPings: plan.BackgroundExtraPings,
-		HumanExtraPings:      plan.HumanExtraPings,
-		KeepAlive:            c.KeepAlive,
-		Idle:                 time.Duration(r.KeepAliveIdleSeconds) * time.Second,
-		OpenAIIdle:           time.Duration(r.KeepAliveOpenAIIdleSeconds) * time.Second,
-		MaxPings:             r.KeepAliveMaxPings,
-		Idle1h:               time.Duration(r.KeepAliveIdleSeconds1h) * time.Second,
-		MaxPings1h:           r.KeepAliveMaxPings1h,
-		MaxUSDPerPing:        r.KeepAliveMaxUSDPerPing,
-		MaxBodyBytes:         r.KeepAliveMaxBodyBytes,
-		MinPrefixTokens:      r.KeepAliveMinPrefixTokens,
-		HeadTTL1h:            c.HeadTTL1h,
-		HeadTTLMinBytes:      headTTLMin(c.HeadTTL1h, r.HeadTTLMinBytes),
-	}
-}
-
-// headTTLMin returns the size gate only when the policy is on, so `HeadTTLMinBytes > 0` is
-// the single condition apply has to test.
-func headTTLMin(on bool, n int) int {
-	if !on {
-		return 0
-	}
-	return n
+	return keepalive.FromConfig(c)
 }
 
 // defaultUpstreams picks the first entry of each dialect as the default a newly

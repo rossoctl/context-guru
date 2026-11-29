@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -398,5 +399,86 @@ func TestCacheTailBreakpointReachesThePipeline(t *testing.T) {
 		if pipe.TailBreakpoint() != want {
 			t.Errorf("%q: TailBreakpoint() = %v, want %v", doc, pipe.TailBreakpoint(), want)
 		}
+	}
+}
+
+// `house` is the obsolete name of the old default. It must resolve to exactly what
+// `conservative` runs: same pipeline, same component blocks. Changing the default preset's
+// name must not change what runs (#1345).
+func TestHouseIsAnAliasOfConservative(t *testing.T) {
+	h, err := LoadBytes([]byte("preset: house\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadBytes([]byte("preset: conservative\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(h.Pipeline, c.Pipeline) {
+		t.Errorf("pipeline: house %v, conservative %v", h.Pipeline, c.Pipeline)
+	}
+	if !reflect.DeepEqual(h.Components, c.Components) {
+		t.Errorf("components differ: house %v, conservative %v", h.Components, c.Components)
+	}
+	hp, _ := PresetPipeline("house")
+	cp, _ := PresetPipeline("conservative")
+	if !reflect.DeepEqual(hp, cp) {
+		t.Errorf("PresetPipeline: house %v, conservative %v", hp, cp)
+	}
+	// The pipeline that the old default ran, written out, so a retune of both names fails here.
+	want := []string{"format", "dedup", "toon", "cmdfilter", "searchfold", "textclean", "extract", "cachesplit", "toolfilter"}
+	if !reflect.DeepEqual(c.Pipeline, want) {
+		t.Errorf("conservative pipeline = %v, want the old house pipeline %v", c.Pipeline, want)
+	}
+	if n := c.Components["extract"]; n.Kind == 0 {
+		t.Errorf("conservative has no extract block")
+	}
+}
+
+// A retired preset (it named a heuristic offloader) and a removed component (coref) must not stop
+// the proxy: the config loads, a warning is logged, and nothing that was named runs.
+func TestRetiredPresetsAndRemovedComponentsLoadWithoutThem(t *testing.T) {
+	for name := range retiredPresets {
+		if _, ok := presets[name]; ok {
+			t.Errorf("preset %q is retired but still in the presets map", name)
+		}
+		if _, ok := presetConfigs[name]; ok {
+			t.Errorf("preset %q is retired but still has a presetConfigs block", name)
+		}
+		c, err := LoadBytes([]byte("preset: " + name + "\n"))
+		if err != nil {
+			t.Fatalf("preset %s: %v", name, err)
+		}
+		if len(c.Pipeline) != 0 {
+			t.Errorf("preset %s: pipeline = %v, want empty", name, c.Pipeline)
+		}
+		if p, ok := PresetPipeline(name); !ok || len(p) != 0 {
+			t.Errorf("PresetPipeline(%s) = %v, %v; want empty, true", name, p, ok)
+		}
+		if _, err := c.Build(nil); err != nil {
+			t.Errorf("preset %s: build: %v", name, err)
+		}
+	}
+	// An explicit pipeline in the same document still runs as written.
+	c, err := LoadBytes([]byte("preset: codesmart\npipeline: [format, extract]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Pipeline, ","); got != "format,extract" {
+		t.Errorf("pipeline = %s, want format,extract", got)
+	}
+	// coref was removed: the name and its block are dropped, the rest builds.
+	c, err = LoadBytes([]byte("pipeline: [format, coref, extract]\ncomponents:\n  coref: {min_tokens: 300}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Pipeline, ","); got != "format,extract" {
+		t.Errorf("pipeline = %s, want format,extract", got)
+	}
+	if _, ok := c.Components["coref"]; ok {
+		t.Error("the removed component's config block was kept")
+	}
+	if _, err := c.Build(nil); err != nil {
+		t.Fatalf("build: %v", err)
 	}
 }

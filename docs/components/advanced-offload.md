@@ -468,9 +468,6 @@ On iteration 024's own decisions the horizon was **exactly zero on 51 of 203 fir
 refuses unconditionally. The growth *rate* still comes from the pre-removal request, because the rate is a
 fact about history that already happened; only the *room left* is a fact about the future.
 
-Note the asymmetry with `coref`, which shares this break-even but keeps the uncredited form: its
-drop selection was calibrated against that expression, and moving the objective a measured component
-optimises would invalidate those measurements rather than improve them.
 
 ### When the cache read does not happen
 
@@ -478,7 +475,7 @@ optimises would invalidate those measurements rather than improve them.
 **always counted** (`sweep_prefix_cache_read_ZERO`) — a silent miss looks identical to a working call
 except on the bill. A read **below the last real turn's read** is counted too
 (`sweep_prefix_cache_read_below_turn`): the question lost part of a prefix that turn could still read,
-as a model switch does. The owner chose the read rule only (2026-10-26), so a write alone is
+as a model switch does. The rule is the read rule only, so a write alone is
 not refused. A write cap of min(2% of the prefix, 2,000 tokens), counted as `sweep_prefix_cache_write`,
 exists in the code and is off; one constant, `prefixAskWriteCapEnabled`, turns it on. The provider never reads an entry that ends at a text turn, so a correct
 question writes some tail; the read, not the write alone, shows the prefix held (#721).
@@ -566,8 +563,10 @@ left most old outputs unasked. Now a list longer than 12 is **split into balance
 - All verdicts are merged into **one held answer**, keyed by tool-use id, with no output judged twice. The next cold
   request does **one recheck and one cut**.
 - The answer cost is the sum of every batch's usage. `sweep_ask_batches` counts the questions asked.
-- **The keep-alive cost ceiling prices every question the sweep will ask**, not one: `k x (prefix read + answer guess)`.
-  If the ceiling admits fewer than planned, the sweep asks that many and leaves the smallest outputs unasked
+- **The keep-alive cost rule prices every question the sweep will ask**, not one: `k x (prefix read + answer guess)`.
+  A set `keepalive_max_usd_per_ping` caps it. With none set, the value rule decides: the `k` questions must cost less
+  than the one miss they protect. The rule weighs the calls against that miss alone, so one idle span can cost more
+  than one miss in total. If the rule admits fewer than planned, the sweep asks that many and leaves the smallest outputs unasked
   (`sweep_batches_lowered`, `sweep_over_ask_cap`). If it admits none, the ordinary ping goes out.
 - **A batch never starts after the sweep's deadline.** The keeper's timeout (300 s) bounds the whole sweep and each
   question has its own 90 s bound, so `k` slow questions could add up past it. The rest are skipped
@@ -733,6 +732,20 @@ expanded in this session.
 
 `not_in_sweet_spot`, `cut_point_unknown`, and in rule mode `drop_too_small` and `no_rule_drops`, are counted once per `warm_every_n` warm requests. Each leaves a `cg.sweep.warm_decision` line with D, D/P, C, `c_source` and `rule_d` (D by rule, for example `rule_d=build_rerun:567,unreferenced:8901`). `rule_d` is on every apply-stage decision line, accepted or refused, `does_not_pay` included.
 
+**Tier target (`tier_target`, off by default).** Some prices bill the whole request at higher rates above a prompt size
+(OpenAI GPT-5.4 and later above 272K, Haiku 5.5 above 100K). Below the sweet spot the sweep does nothing. With
+`tier_target: true`, a request above such a line may be cut to just below it. It does nothing without v3 and does not
+switch v3 on. The lines and rates come from the price table (`Price.Tiers`), not from constants. A flat price has no line.
+- **Goal.** `line - margin`. The margin is 8 turns of the session's billed growth, at least 4% and at most 10% of the line
+  (10.9K to 27.2K at 272K). It keeps the next turns from crossing back at once.
+- **Gates.** The cut must reach the goal (`tier_line_not_reached` otherwise). Then the warm gate runs with tier rates: the
+  saving is the step down in the per-turn read cost, counted for the turns until the prompt grows back to the line, at most.
+  The rewrite is the cache write after the cut. Output is not counted. A request in the sweet spot keeps today's gate.
+- **No growth wait.** A request above a line, below the sweet spot, is not held by the growth wait (`min_drop_frac x C`,
+  150K at C = 1M). The tier gates decide when the next cut may happen. In the sweet spot the wait stays.
+- **Cost.** A question the sweep asks is priced at the tier rates of its own prompt size (`TokenRates.Cost`).
+- **Same cut.** The marker and the stash are the same as for every other cut.
+
 **Dry run (`dry_run`, an experiment, off by default).** For a paired test of Context Guru in the path with no cut ever. With
 `dry_run: true` everything runs as a normal v3 run, but no drop is applied on any path: warm, cold (a Store or a memory
 answer), changed-prefix and the v3 cold branch. The gates run and their decision lines are written. Each cut the gate
@@ -792,7 +805,7 @@ At the ping (published in `/stats` under the keep-alive block): `sweep_asked`, `
 `sweep_batch_skipped` (the same count as the per-request event `sweep_batch_skipped_deadline`),
 `sweep_batch_over_cap` (every candidate left unasked by any limit: `max_ask_batches` or the cost ceiling, the same
 candidates `sweep_over_ask_cap` counts per request), `sweep_batches_lowered`, `keepalive_sweep_substituted`, `keepalive_sweep_ask_failed`,
-`keepalive_sweep_over_budget`, `sweep_batch_by_index` (per batch position: asked, items, judged,
+`keepalive_sweep_over_budget` (counts both refusals: over the cap and not worth it), `sweep_batch_by_index` (per batch position: asked, items, judged,
 fabricated, to see whether later batches judge worse), and `sweep_gates`: the adjudication's own gate and event names
 (`sweep_kept`, `sweep_unparseable`, ...) summed over ping-time questions.
 
@@ -939,6 +952,9 @@ next rather than to whoever runs it.
 
 ## agentdiet
 
+!!! note "In no preset"
+    The `agentdiet` preset was retired. Use the component from a hand-written `pipeline:`.
+
 !!! info "Offload (LLM) — lossy, reversible"
     A baseline reproduction of the published **AgentDiet** trajectory-reduction method: one
     cheap-model reflection per turn, on the step that has just aged past a fixed delay.
@@ -1005,7 +1021,7 @@ recovered via `context_guru_expand` / `GET /expand`.
 | `min_step_tokens` | 500 | *θ* — a step below this is not worth a reflection call. |
 | `min_saved_tokens` | 400 | Apply the reduction if it saves at least this many tokens… |
 | `max_keep_ratio` | 0.8 | …or if it keeps less than this fraction of the step. |
-| `model.source` | `incoming` | LLM source: `incoming` or `config` (the cheap model). The preset uses `config`. The endpoint and credential for `config` are the host's own (`CHEAP_MODEL*` env vars on the standalone proxy); this block never names one. |
+| `model.source` | `incoming` | LLM source: `incoming` or `config` (the cheap model). The endpoint and credential for `config` are the host's own (`CHEAP_MODEL*` env vars on the standalone proxy); this block never names one. |
 | `model.model` | *the source's own model* | The reflection model, on that source's endpoint and credential. The method's economics depend on it being much cheaper than the agent's. |
 | `marker_mode` | `full` | `full` (reversible) \| `summary` \| `off`. |
 | `cache_tail_only` | `false` | Restrict new reductions to the uncached tail. See the warning below. |
@@ -1070,7 +1086,7 @@ is well under θ.
 
 ### Run it alone
 
-The preset is `[format, agentdiet, cachesplit]` on purpose. The method's claim is what **one**
+The old `agentdiet` preset (retired) ran `[format, agentdiet, cachesplit]` on purpose. The method's claim is what **one**
 age-targeted reflection achieves; stacking context-guru's own offloaders beside it would reduce the
 same tool outputs first, and there would be nothing left to attribute.
 

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/store"
 )
@@ -609,6 +610,11 @@ type Ctx struct {
 	// how it GROWS (the billed-growth horizon). PrevBilledInput describes no single transcript, so do not
 	// use it to ask how full this request's context is (#1183).
 	PrevBilledInputThread int
+	// PrevRatioTokens and PrevRatioBytes are the request ratio of the previous turn of THIS thread (#1533): the
+	// provider's billed tokens of the forwarded text, and the bytes of that text (accountant.Ratio.Text). Both are 0
+	// when the thread has none (unknown), when its last turn was capped, or on a host that does not record it. 0 is
+	// UNKNOWN: a component keeps its own answer, as for PrevBilledInputThread.
+	PrevRatioTokens, PrevRatioBytes int
 	// CacheAware is true when this request goes to a prompt-caching backend and the
 	// pipeline should avoid mutating already-cached content. When true, supersession/
 	// age-based offloaders (failed_run, mask, collapse) must restrict their
@@ -682,7 +688,7 @@ type Ctx struct {
 	//
 	// Measured in the same units as PrevBilledInput and CtxWindow: provider-billed input. Never the
 	// client's own token count, which for one real request read ~168,000 where the provider billed
-	// 199,184 — the same event in a different ruler. See internal/compactionpoint.
+	// 199,184 — the same event in a different ruler. See compactionpoint.
 	CompactionPoint int
 	// CompactionPointSource says where CompactionPoint came from: observed on real traffic, assumed
 	// from reported behaviour, set by the user's own client setting ("configured"), the client's own verified default ("client_default"), stated by the operator per model ("operator"), or fallen back to the window. Carried so a decision made on a guess
@@ -722,7 +728,7 @@ type Ctx struct {
 	RawInput []schemas.ChatMessage
 	// CutFrac is the smallest trigger fraction of the window at which a component of THIS pipeline cuts
 	// the conversation (CutFracProvider), or 0 when none does. Set by Pipeline.Run before any
-	// component runs. Coref's horizon (and later the warm sweep's) reads it to estimate the turns left
+	// component runs. The cache-rewrite horizon (and the warm sweep's) reads it to estimate the turns left
 	// before the cut. A summarizer's min/max_request_tokens gates can cut earlier than this fraction
 	// says, so the horizon can be an overestimate.
 	CutFrac float64
@@ -748,13 +754,23 @@ type Ctx struct {
 	// HOST CONTRACT: a host that sets this must stash each request's forwarded body when its
 	// upstream answers, then call offload.ResolveDeferredCacheAwareSummary(session, thread) when
 	// the request ends. cache_aware_summarizer holds a prefix-ask commission until then, so it
-	// reads that request's body and not the previous one (#722).
+	// reads that request's body and not the previous one (#722). It must also call
+	// offload.ResolveWarmQuestion(session, thread, forwarded, cacheRead) when the request ends: the
+	// sweep's warm question runs from it, and it drops the copy kept for that question (#1193).
 	PrefixAsk PrefixAsker
-	// CanKeepAlive, when non-nil, reports whether the host's keep-alive can ping THIS request's thread:
-	// the policy is on, the kill switch is off, an audit sink exists. A component that prepares
-	// something for a ping (extract_llm_sweep's question) registers only when it returns true, so a
-	// thread that will never be pinged keeps nothing for it. nil => false: a host with no keep-alive
-	// leaves it unset and such a component keeps nothing.
+	// CanSweepAtPing, when non-nil, reports whether the sweep can ask its question at a keep-alive ping
+	// of THIS request's thread: the policy is on, the kill switch is off, an audit sink exists, and the
+	// provider supports the question (Anthropic only). It is NOT "the keeper pings this thread": the
+	// keeper also pings OpenAI threads, and this is false for them. A component that prepares
+	// something for a ping (extract_llm_sweep's question) registers for the ping only when it returns
+	// true, so a thread that will never get that question keeps nothing for a ping. nil => false: a host
+	// with no keep-alive leaves it unset. (extract_llm_sweep with warm on keeps a copy for its warm
+	// question alone, only while that question is due; no ping reads it.)
+	CanSweepAtPing func() bool
+	// CanKeepAlive is the old name of CanSweepAtPing, with the same meaning. It is used only when
+	// CanSweepAtPing is nil.
+	//
+	// Deprecated: use CanSweepAtPing.
 	CanKeepAlive func() bool
 	// CacheTTLMs is a known cache lifetime in milliseconds: Anthropic's explicit
 	// expiry tier or GPT-5.6+'s documented 30-minute minimum. The latter has
@@ -1008,6 +1024,46 @@ type TokenRates struct {
 	Output     float64
 	CacheRead  float64
 	CacheWrite float64
+	// Tiers are the rates a request bills above a prompt size (the price table's tiers, resolved to
+	// absolute rates). All zero means a flat price. Read them with At and LineBelow.
+	Tiers [MaxRateTiers]RateTier
+}
+
+// RateTier is one price tier as absolute per-token rates. AbovePromptTokens 0 means the entry is unused.
+type RateTier struct {
+	AbovePromptTokens                    int64
+	Input, Output, CacheRead, CacheWrite float64
+}
+
+// At returns the rates for a request with promptTokens prompt tokens. Above a tier's line the tier's
+// rates apply to every token. With several tiers, the highest line below the prompt size wins. The result
+// has no tiers.
+func (r TokenRates) At(promptTokens int64) TokenRates {
+	q := TokenRates{Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheWrite: r.CacheWrite}
+	if i, ok := modelinfo.TierBelow(promptTokens, r.lines()); ok {
+		t := r.Tiers[i]
+		q = TokenRates{Input: t.Input, Output: t.Output, CacheRead: t.CacheRead, CacheWrite: t.CacheWrite}
+	}
+	return q
+}
+
+// lines lists the tier lines, 0 for an unused entry.
+func (r TokenRates) lines() []int64 {
+	var l [MaxRateTiers]int64
+	for i := range r.Tiers {
+		l[i] = r.Tiers[i].AbovePromptTokens
+	}
+	return l[:]
+}
+
+// LineBelow returns the highest tier line that promptTokens is above. ok is false when the price is flat
+// or the prompt is at or below every line.
+func (r TokenRates) LineBelow(promptTokens int64) (line int64, ok bool) {
+	i, ok := modelinfo.TierBelow(promptTokens, r.lines())
+	if !ok {
+		return 0, false
+	}
+	return r.Tiers[i].AbovePromptTokens, true
 }
 
 // Zero reports whether no rate is known.
@@ -1015,8 +1071,10 @@ func (r TokenRates) Zero() bool {
 	return r.Input == 0 && r.Output == 0 && r.CacheRead == 0 && r.CacheWrite == 0
 }
 
-// Cost prices one call's four token tiers.
+// Cost prices one call's four token tiers. A card with tiers prices the whole call at the rates of its
+// prompt size (fresh + cache write + cache read), as the provider bills it.
 func (r TokenRates) Cost(fresh, output, cacheWrite, cacheRead int64) float64 {
+	r = r.At(modelinfo.PromptTokens(fresh, cacheRead, cacheWrite))
 	return float64(fresh)*r.Input + float64(output)*r.Output +
 		float64(cacheWrite)*r.CacheWrite + float64(cacheRead)*r.CacheRead
 }
@@ -1220,7 +1278,9 @@ type KeepAliveReport struct {
 	// anything else here, and a sink that timestamps its own row from wall-clock-at-receipt
 	// would disagree with a keeper running on an injected clock.
 	TS int64
-	// Agent, Preset, StopReason and Strategy are copied verbatim from the kaEntry that
+	// Agent is the agent.Client.Label of the request that established this ping (agent.Identify), so a
+	// ping row and a request row of one client carry the same label. Preset, StopReason and Strategy
+	// are copied verbatim from the kaEntry that
 	// established this ping — see keepalive.go's record1 — so a sink that mirrors the
 	// pre-existing dash.Event can reproduce every column it wrote before this type existed.
 	// Strategy is the manager-controlled keep-alive strategy id that resolved this ping's
@@ -1237,9 +1297,13 @@ type KeepAliveReport struct {
 	// budget at all.
 	MaxTokens int
 	// Manual marks a ping the USER asked for (keepalive.Keeper.PingNow), not one the keeper
-	// scheduled; Strategy is then "manual". RewriteUSD is the cache write it avoided, 0 when it
-	// read nothing. A sink keeps both off every strategy's ledger.
-	Manual     bool
+	// scheduled; Strategy is then "manual". A sink keeps it off every strategy's ledger. The write
+	// it avoided is not on the report: the accountant credits it on the thread's next real request (#1460).
+	Manual bool
+	// RewriteUSD was the cache write a manual ping avoided.
+	//
+	// Deprecated: the keeper no longer sets it (#1460). It stays so that importers still build. A sink must not
+	// book it: the accountant credits the rescue on the thread's next real request.
 	RewriteUSD float64
 	// SweepAnswerUSD is, when extract_llm_sweep's question stood in for this ping, what the ANSWER cost
 	// beyond the read a plain ping would have paid (#404 point 9): the output (thinking included), plus

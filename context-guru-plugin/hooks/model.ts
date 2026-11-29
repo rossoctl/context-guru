@@ -73,7 +73,7 @@ export function fiveHourWeights(x: unknown): FiveHourWeights | undefined {
 
 /** The LEARNED write weight for this entry's tier (ttl_s 3600 is the 1-hour tier, 300 the 5-minute one), or undefined
  * when the fit did not learn that tier. A weight the fit did not learn is the API price scaled to the account's spend,
- * a guess, so the band does not show it as a share (owner's decision, David Amid, #1135, 2026-11-12). With the tier
+ * a guess, so the band does not show it as a share (#1135). With the tier
  * unknown: the tier the fit learned (5-minute when it learned both). */
 function writeWeight(w: FiveHourWeights, tier: '5m' | '1h' | undefined): number | undefined {
   if (tier === '1h') return w.learned1h ? w.write1h : undefined
@@ -428,6 +428,7 @@ const REASONS: Record<string, string> = {
   'not opted in': "Ping isn't enabled for this install yet; it turns on in your next session (or run /context-guru:install)",
   'below limits': 'keep-alive is on, but this thread is below its minimum size or limits',
   'over budget': 'one ping would cost more than the per-ping limit',
+  'not worth it': 'the planned pings would cost more than the cache miss they protect',
   'too large': 'context too large to hold for Ping',
   unsupported: "Ping cannot hold this session (extended thinking, or a route Ping does not support)",
   'pings used': 'the planned keep-alive pings have run out',
@@ -445,6 +446,7 @@ const SHORT_REASONS: Record<string, string> = {
   'not opted in': 'on next session',
   'below limits': 'below limits',
   'over budget': 'over ping limit',
+  'not worth it': 'ping not worth it',
   'too large': 'context too large',
   unsupported: 'not supported',
   'pings used': 'pings used up',
@@ -470,9 +472,13 @@ export function pingReason(snap: Snapshot | null): string | undefined {
 }
 
 export const pingToast = (
-  r: { status?: number; error?: string; saved_usd?: number; ping_usd?: number; retry_after_s?: number },
+  r: { status?: number; error?: string; saved_usd?: number; saving?: string; ping_usd?: number; retry_after_s?: number },
   reason?: string,
 ): string => {
+  // A server since #1460 credits the saving on the next real request, so it sends `saving: "pending"` and no estimate.
+  if (r.status === 200 && r.saving === 'pending') {
+    return `kept warm — ping cost ${usd(r.ping_usd ?? 0)}. Saving pending: counted on the next request`
+  }
   if (r.status === 200) return `kept warm — saved ${usd(r.saved_usd ?? 0)} net (ping cost ${usd(r.ping_usd ?? 0)})`
   if (r.status === 409 && r.error === 'not held' && reason) return `can't ping: ${reasonWords(reason)}`
   if (r.status === 409 && r.error === 'not held') return 'keep-alive is off for this account — turn it on in the dashboard to ping'

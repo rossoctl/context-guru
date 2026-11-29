@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +8,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
+	acmetrics "github.com/rossoctl/accountant/metrics"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dash"
@@ -42,7 +42,7 @@ func TestPingSavingsPricesAndStoresFacts(t *testing.T) {
 	if !ok || len(res.Ops) != 1 || res.Ops[0].Call == nil {
 		t.Fatalf("ok=%v res=%+v", ok, res)
 	}
-	f, ok := st.take(accPingKey("s", "main"))
+	f, ok := st.Take(accPingKey("s", "main"))
 	if !ok || f.PingWindow == "" || !f.LastPing.Equal(time.UnixMilli(pingAt.UnixMilli())) {
 		t.Fatalf("facts %+v ok=%v", f, ok)
 	}
@@ -64,7 +64,7 @@ func TestPingSavingsSkipRules(t *testing.T) {
 		if _, ok := PingSavings(r, st); ok {
 			t.Errorf("%s: converted", name)
 		}
-		if len(st.m) != 0 {
+		if st.Len() != 0 {
 			t.Errorf("%s: facts stored", name)
 		}
 	}
@@ -86,37 +86,6 @@ func TestPingSavingsNilStoreIsFine(t *testing.T) {
 	}
 }
 
-func TestPingStoreTakeDeletesAndOverwriteKeepsLatest(t *testing.T) {
-	s := NewPingStore()
-	s.put("k", accountant.PingFacts{PingWindow: "a"})
-	s.put("k", accountant.PingFacts{PingWindow: "b"})
-	f, ok := s.take("k")
-	if !ok || f.PingWindow != "b" {
-		t.Fatalf("%+v %v", f, ok)
-	}
-	if _, ok := s.take("k"); ok {
-		t.Fatal("take must delete")
-	}
-	var nilStore *PingStore
-	nilStore.put("k", accountant.PingFacts{})
-	if _, ok := nilStore.take("k"); ok {
-		t.Fatal("nil store")
-	}
-}
-
-func TestPingStoreIsBounded(t *testing.T) {
-	s := NewPingStore()
-	for i := 0; i < pingStoreMax+500; i++ {
-		s.put(fmt.Sprint("k", i), accountant.PingFacts{PingWindow: "w"})
-	}
-	if len(s.m) > pingStoreMax {
-		t.Fatalf("len %d > %d", len(s.m), pingStoreMax)
-	}
-	if _, ok := s.take(fmt.Sprint("k", pingStoreMax+499)); !ok {
-		t.Fatal("the newest entry must survive")
-	}
-}
-
 func TestEntryFactsReadsPingFactsUntilDropped(t *testing.T) {
 	st := NewPingStore()
 	PingSavings(okReport(), st)
@@ -125,7 +94,7 @@ func TestEntryFactsReadsPingFactsUntilDropped(t *testing.T) {
 	if f.LastPing.IsZero() || f.PingWindow == "" || f.PingRead != nil {
 		t.Fatalf("%+v", f)
 	}
-	st.drop(accPingKey("s", "main"), "") // the capture spends them once the request is priced
+	st.Drop(accPingKey("s", "main"), "") // the capture spends them once the request is priced
 	g := entryFacts("", "", nil, st, "s", th)
 	if !g.LastPing.IsZero() || g.PingWindow != "" {
 		t.Fatalf("second request got %+v", g)
@@ -285,21 +254,21 @@ func TestPingFactsSurviveARequestThatBooksNothing(t *testing.T) {
 	st := NewPingStore()
 	PingSavings(okReport(), st)
 	key := accPingKey("s", "main")
-	if _, ok := st.peek(key); !ok {
+	if _, ok := st.Peek(key); !ok {
 		t.Fatal("no facts after the ping")
 	}
 	// Reading the facts for a request (entryFacts) does not spend them.
 	entryFacts("", "", nil, st, "s", accountant.Thread{ID: "main"})
-	if _, ok := st.peek(key); !ok {
+	if _, ok := st.Peek(key); !ok {
 		t.Fatal("entryFacts spent the ping facts: a request that books nothing would lose them")
 	}
-	st.drop(key, "")
-	if _, ok := st.peek(key); ok {
+	st.Drop(key, "")
+	if _, ok := st.Peek(key); ok {
 		t.Fatal("drop kept the facts")
 	}
-	st.drop(key, "") // idempotent
+	st.Drop(key, "") // idempotent
 	var nilStore *PingStore
-	nilStore.drop(key, "")
+	nilStore.Drop(key, "")
 }
 
 // A ping that arrives while a request is in flight is not spent by that request: finish drops only
@@ -307,16 +276,16 @@ func TestPingFactsSurviveARequestThatBooksNothing(t *testing.T) {
 func TestDropKeepsANewerPing(t *testing.T) {
 	st := NewPingStore()
 	key := accPingKey("s", "main")
-	st.put(key, accountant.PingFacts{PingWindow: "w1", LastPing: pingAt})
-	read, _ := st.peek(key) // the request reads window w1 ...
-	st.put(key, accountant.PingFacts{PingWindow: "w2", LastPing: pingAt.Add(time.Minute)})
-	st.drop(key, read.PingWindow) // ... and is priced after w2 arrived
-	f, ok := st.peek(key)
+	st.Put(key, accountant.PingFacts{PingWindow: "w1", LastPing: pingAt})
+	read, _ := st.Peek(key) // the request reads window w1 ...
+	st.Put(key, accountant.PingFacts{PingWindow: "w2", LastPing: pingAt.Add(time.Minute)})
+	st.Drop(key, read.PingWindow) // ... and is priced after w2 arrived
+	f, ok := st.Peek(key)
 	if !ok || f.PingWindow != "w2" {
 		t.Fatalf("the newer ping was dropped with the older one: %+v %v", f, ok)
 	}
-	st.drop(key, "w2")
-	if _, ok := st.peek(key); ok {
+	st.Drop(key, "w2")
+	if _, ok := st.Peek(key); ok {
 		t.Fatal("the facts the request read were kept")
 	}
 }
@@ -335,18 +304,18 @@ func TestFinishSpendsThePingFactsOnlyWhenItPrices(t *testing.T) {
 		pings := NewPingStore()
 		PingSavings(okReport(), pings)
 		key := accPingKey("s", "main")
-		if _, ok := pings.peek(key); !ok {
+		if _, ok := pings.Peek(key); !ok {
 			t.Fatal("the ping stored nothing")
 		}
 		c := &capture{rec: rec, savings: newSavingsTracker(), pings: pings, tenant: "t1", provider: "anthropic",
 			model: "m", route: "/v1/messages", start: time.Now(), status: 200, trace: apply.Trace{Session: "s"}}
 		c.accBegin(accountant.RequestMeta{RequestID: "r1", Session: "s", Model: "m", At: time.Now()}, body)
 		c.accEnd(thread.Result{ID: thread.Primary}, body, nil)
-		if _, ok := pings.peek(key); !ok {
+		if _, ok := pings.Peek(key); !ok {
 			t.Fatal("accEnd spent the facts before the request was priced")
 		}
 		c.finish(usage, usageOK, false, 0, 0)
-		_, still := pings.peek(key)
+		_, still := pings.Peek(key)
 		return !still
 	}
 	if run(Usage{}, false) {
@@ -357,26 +326,17 @@ func TestFinishSpendsThePingFactsOnlyWhenItPrices(t *testing.T) {
 	}
 }
 
-// A manual ping is priced, but its facts are not stored: its avoided write is already on its row as
-// ManualSavedUSD, and a stored fact would let the next real request credit the same write again as a
-// rescue (context-guru#768 B3).
-func TestPingSavingsDoesNotStoreFactsForAManualPing(t *testing.T) {
+// A manual ping stores its facts like a scheduled one, so the next real request credits the rescue (#1460).
+func TestPingSavingsStoresFactsForAManualPing(t *testing.T) {
 	st := NewPingStore()
 	r := okReport()
 	r.Manual = true
 	res, ok := PingSavings(r, st)
 	if !ok || len(res.Ops) != 1 || res.Ops[0].Call == nil {
-		t.Fatalf("a manual ping must still be priced: ok=%v res=%+v", ok, res)
+		t.Fatalf("a manual ping must be priced: ok=%v res=%+v", ok, res)
 	}
-	if f, ok := st.take(accPingKey("s", "main")); ok {
-		t.Fatalf("a manual ping stored facts %+v: the next request would credit its write twice", f)
-	}
-	// The automatic ping next to it still stores them.
-	if _, ok := PingSavings(okReport(), st); !ok {
-		t.Fatal("an automatic ping was not converted")
-	}
-	if _, ok := st.take(accPingKey("s", "main")); !ok {
-		t.Fatal("an automatic ping stored no facts")
+	if _, ok := st.Take(accPingKey("s", "main")); !ok {
+		t.Fatal("a manual ping stored no facts: the next request cannot credit its rescue")
 	}
 }
 
@@ -482,16 +442,16 @@ func TestPingSavingsRecoversFromALibraryPanic(t *testing.T) {
 	}
 }
 
-// context-guru#913: a manual ping stores no facts. The next real request then has no LastPing, and the gap
+// context-guru#913 (history; since #1460 a manual ping stores its facts, as a scheduled one does): the next real request then has no LastPing, and the gap
 // from the request before the ping is longer than the TTL. The issue feared a cold phase, with the request priced
 // at the write tier although the usage shows a cache read. The library takes a billed read as proof that the
 // entry was alive (design §5.2, R45), so the request is hot. The arithmetic: request at t0 writes 100,000
 // tokens, a manual ping at t0+4m reads them, a request at t0+8m reads them again. The gap of 8 minutes is past
 // the 5 minute TTL, and the read of 100,000 tokens covers the whole extent of the first request.
 //
-// The control is the same sequence with an automatic ping. It books a rescue; the manual one books none, since
-// its avoided write is already on its own row as ManualSavedUSD (an estimate by the user's ask). The two phases
-// must agree, and the manual run must carry no unpriced entry and no check failure.
+// The control is the same sequence with an automatic ping. Both books the same rescue, once (#1460): a manual
+// ping has no estimate on its row any more. The two phases must agree, and the manual run must carry no unpriced
+// entry and no check failure.
 func TestTheRequestAfterAManualPingIsHotNotCold(t *testing.T) {
 	const prefix = 100_000
 	run := func(manual bool) accountant.Result {
@@ -540,7 +500,52 @@ func TestTheRequestAfterAManualPingIsHotNotCold(t *testing.T) {
 	if rescue(auto) == 0 {
 		t.Error("the automatic ping booked no rescue: the control is broken")
 	}
-	if n := rescue(manual); n != 0 {
-		t.Errorf("the manual ping's write is booked a second time as a rescue of %d tokens", n)
+	if n := rescue(manual); n != rescue(auto) {
+		t.Errorf("the manual ping's rescue is %d tokens, the scheduled ping's is %d: they must match", n, rescue(auto))
 	}
 }
+
+// A manual ping with no next request in the window is a spend only: one spend operation, no rescue, and the
+// facts wait in the store (#1460). A scheduled ping does the same.
+func TestAManualPingWithNoNextRequestIsASpendOnly(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		st := NewPingStore()
+		r := okReport()
+		r.Manual = manual
+		res, ok := PingSavings(r, st)
+		if !ok || len(res.Ops) != 1 || res.Ops[0].Call == nil || len(res.CacheEffects) != 0 {
+			t.Fatalf("manual=%v: ok=%v ops=%d effects=%d, want one spend and no rescue", manual, ok, len(res.Ops), len(res.CacheEffects))
+		}
+	}
+}
+
+// BookPing books the ping into the savings counters with no dashboard, and stores its facts (#1457).
+func TestBookPingBooksTheSavingsCounters(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		var got []acmetrics.Observation
+		st := NewPingStore()
+		r := okReport()
+		r.Manual = manual
+		res, ok := BookPing(r, st, observerFunc(func(o acmetrics.Observation) { got = append(got, o) }))
+		if !ok || len(got) != 1 || len(got[0].Result.Ops) != len(res.Ops) || got[0].Usage.CacheRead != int(r.CacheRead) {
+			t.Fatalf("manual=%v: ok=%v observations=%d", manual, ok, len(got))
+		}
+		if _, ok := st.Take(accPingKey("s", "main")); !ok {
+			t.Errorf("manual=%v: no facts stored", manual)
+		}
+	}
+	// A skipped ping and a panicking sink book nothing and never fail.
+	bad := okReport()
+	bad.Status = 500
+	n := 0
+	if _, ok := BookPing(bad, NewPingStore(), observerFunc(func(acmetrics.Observation) { n++ })); ok || n != 0 {
+		t.Errorf("a rejected ping booked: ok=%v n=%d", ok, n)
+	}
+	if _, ok := BookPing(okReport(), NewPingStore(), observerFunc(func(acmetrics.Observation) { panic("boom") })); !ok {
+		t.Error("a panicking sink changed the ping's result")
+	}
+}
+
+type observerFunc func(acmetrics.Observation)
+
+func (f observerFunc) Observe(o acmetrics.Observation) { f(o) }

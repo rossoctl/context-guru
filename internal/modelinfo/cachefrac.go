@@ -13,10 +13,12 @@ const (
 )
 
 // The provider's cache lifetimes. They run from the START of the previous request. Every cap on a
-// ping time reads these two.
+// ping time reads these two. They are the SAME two values as AnthropicCacheTTL5m and AnthropicCacheTTL1h
+// (cachelifetime.go), the one place they are written: these names only stay for the callers that read them
+// as a cap on a ping time (#1350).
 const (
-	AnthropicCacheLifetime5m = 5 * time.Minute
-	AnthropicCacheLifetime1h = time.Hour
+	AnthropicCacheLifetime5m = AnthropicCacheTTL5m
+	AnthropicCacheLifetime1h = AnthropicCacheTTL1h
 )
 
 // The Anthropic one-hour tier. This is the ONE place the one-hour ping time lives: 59 minutes
@@ -111,6 +113,16 @@ func CacheReadFracFor(model string) float64 {
 	return AnthropicCacheReadFrac
 }
 
+// IsTierVersion reports whether the model is the given tier at exactly major.minor, such as opus 5.5.
+// The match is on the whole version, as CacheReadFracFor reads it: "claude-opus-5" is not 5.5, a
+// date suffix does not change the answer, and vendor prefixes and "[1m]" are ignored. The
+// separator may be '-', '.' or '_'.
+func IsTierVersion(model, tier string, major, minor int) bool {
+	full, _ := Normalize(model)
+	maj, min, ok := tierVersion(full, tier)
+	return ok && maj == major && min == minor
+}
+
 // tierVersion reads the "<major><sep><minor>" that follows a tier word in a normalized id.
 // The separator is '-', '.' or '_'. It reports ok=false when the word is missing or no version
 // follows. A missing minor reads as -1, so "claude-opus-5" is (5, -1), never (5, 5).
@@ -160,31 +172,28 @@ func chargesCacheWritePremium(model string) bool {
 
 // GPT56OrLater reports whether an OpenAI GPT model uses the GPT-5.6+ cache rules.
 // Routed model IDs (for example, azure/gpt-5.6-luna) are supported.
-func GPT56OrLater(model string) bool {
+func GPT56OrLater(model string) bool { return gptAtLeast(model, 6) }
+
+// gptAtLeast reports whether an OpenAI GPT model is version 5.minMinor or later: a later major
+// version always counts, and version 5 needs a minor number. The final "gpt-" token is the model
+// the request selects, because a routing prefix may itself contain an older GPT name. This is the
+// ONE parser of the GPT version.
+func gptAtLeast(model string, minMinor int) bool {
 	model = strings.ToLower(model)
-	// A routing prefix may itself contain an older GPT name. The final model
-	// token is the one the request actually selects.
 	i := strings.LastIndex(model, "gpt-")
 	if i < 0 {
 		return false
 	}
-	v := model[i+4:]
-	major, n := 0, 0
-	for n < len(v) && v[n] >= '0' && v[n] <= '9' {
-		major = major*10 + int(v[n]-'0')
-		n++
-	}
-	if n == 0 || major != 5 {
-		return major > 5
-	}
-	if n == len(v) || v[n] != '.' {
+	major, rest, ok := leadingInt(model[i+4:])
+	if !ok {
 		return false
 	}
-	v = v[n+1:]
-	minor, digits := 0, 0
-	for digits < len(v) && v[digits] >= '0' && v[digits] <= '9' {
-		minor = minor*10 + int(v[digits]-'0')
-		digits++
+	if major != 5 {
+		return major > 5
 	}
-	return digits > 0 && minor >= 6
+	if rest == "" || rest[0] != '.' {
+		return false
+	}
+	minor, _, ok := leadingInt(rest[1:])
+	return ok && minor >= minMinor
 }

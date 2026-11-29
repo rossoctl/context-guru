@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/context-guru/internal/modelinfo"
+	"github.com/rossoctl/context-guru/schema"
 )
 
 // TTL is a prompt-cache lifetime tier, spelled the way the provider's usage block spells
@@ -159,10 +160,17 @@ const (
 // stop_reason (a future API addition, a dialect this deployment has not seen yet) falls
 // through to ClusterLooksDoneIsnt — the cluster that is NOT worth pinging on — rather than
 // being guessed into the high-value cluster on a name it has never been measured against.
-var stillWorkingReasons = map[string]bool{
-	"tool_use": true, "stop_sequence": true, "tool_calls": true, "length": true,
-	"content_filter": true,
-}
+//
+// The tool reasons are schema.ToolStopReasonList. The rest is this study's own choice, and stays here:
+// stop_sequence, length and content_filter are not tool calls, but the turn did not finish by its
+// own choice, so the study counted them with the turns that go on.
+var stillWorkingReasons = func() map[string]bool {
+	m := map[string]bool{"stop_sequence": true, "length": true, "content_filter": true}
+	for _, r := range schema.ToolStopReasonList() {
+		m[r] = true
+	}
+	return m
+}()
 var actuallyDoneReasons = map[string]bool{
 	"end_turn": true, "max_tokens": true, "refusal": true,
 }
@@ -258,6 +266,10 @@ type Request struct {
 	// StopReasonCluster. Known at decision time (it belongs to the request just served,
 	// not a future one), so a Strategy may read it from Observation with no future leakage.
 	StopReason string `json:"stop_reason"`
+
+	// WaitingFor is the row's stored wait cause ("" on an old row). The keep-alive replay reads it for
+	// the prefix floor of the wait. Not part of the JSON output.
+	WaitingFor string `json:"-"`
 
 	// The derived half. NextTS is the next request IN THE SAME CONVERSATION, chronologically;
 	// HasNext is false on the last request of a conversation and IdleMs is then nil.

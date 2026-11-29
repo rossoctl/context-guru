@@ -6,7 +6,11 @@ import (
 	"sort"
 	"time"
 
+	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
+	"github.com/rossoctl/context-guru/keepalive"
 )
 
 // CacheState is the SERVER's view of one session's prompt cache: what the provider last billed us
@@ -50,7 +54,7 @@ type CacheState struct {
 	// Pingable is true when the proxy holds this session's main thread's body and key, so POST
 	// /api/me/cache/ping can work (with keep-alive off and no opt-in it holds nothing and answers 409
 	// "not held"). PingReason says why not, when it is false: "not opted in", "too large", "expired",
-	// "over budget", "unsupported", "pings used", "stopped", "below limits", "done" or "no entry". Both are omitted when the host cannot say, so a client treats
+	// "over budget", "not worth it", "unsupported", "pings used", "stopped", "below limits", "done" or "no entry". Both are omitted when the host cannot say, so a client treats
 	// absence as "unknown".
 	Pingable   *bool  `json:"pingable,omitempty"`
 	PingReason string `json:"ping_reason,omitempty"`
@@ -79,6 +83,8 @@ type ThreadCache struct {
 	LastTS     int64  `json:"last_ts"`
 	EndTS      int64  `json:"end_ts"`
 	TTLSeconds int64  `json:"ttl_s"`
+	// provider is the row's provider, with Model it gives the lifetime (apply.EntryLifetime). Not sent.
+	provider string
 	// TTLUnproven: see CacheState.
 	TTLUnproven  bool    `json:"ttl_unproven,omitempty"`
 	FreeHourPing bool    `json:"free_hour_ping,omitempty"` // see CacheState
@@ -132,7 +138,7 @@ func (a *API) SetKeepAlivePlans(fn func(tenantID string, allTenants bool, sessio
 	a.kaPlans = fn
 }
 
-// OneHourTouch is the keeper's fact that a thread's last touch was a FREE 1-hour ping: the keep-alive
+// OneHourTouch is the fact (read by the keeper from the store's one record, apply.LiveOneHourPing) that a thread's last touch was a FREE 1-hour ping: the keep-alive
 // ping asked every cache marker at 1 hour and read the prefix without writing. The entry then lives an
 // hour from the ping, so the clock counts an hour from it, until the thread's next real request. Metadata only.
 type OneHourTouch struct {
@@ -160,9 +166,11 @@ const oneHourSlackMS = 2 * 60 * 1000
 // Prices keep the tier the entry was billed at: the next request writes its own tier, not the ping's.
 // It changes nothing for an entry already at an hour or more (a client that asks 1h itself).
 func applyOneHour(s *CacheState, touches map[string]OneHourTouch) {
-	const hour = int64(time.Hour / time.Second)
 	for i := range s.Threads {
 		t := &s.Threads[i]
+		// The lifetime of an entry the last touch left at 1 hour, for THIS provider and model: 30 minutes on
+		// OpenAI GPT-5.6+, where no free 1-hour ping exists and nothing is lengthened.
+		hour := touchTTLSeconds(t.provider, t.Model)
 		o, ok := touches[t.ID]
 		// The touch counts only while the thread's last touch is that ping: a newer row means a later touch
 		// moved the entry (defense in depth; the keeper also drops the fact at a request, and refuses a press while it is live).
@@ -245,17 +253,20 @@ func (d *DB) ThreadsFor(f Filter, sinceMS int64) ([]ThreadCache, *SessionMoney, 
 			t                                    ThreadCache
 			last                                 sql.NullInt64
 			ms                                   sql.NullFloat64
-			model                                sql.NullString
+			model, provider                      sql.NullString
 			prefix                               sql.NullInt64
 			base, cost, cgllm, split, kaSv, ping float64
 			manualSaved, manualCost              float64
 			deferNet                             float64
 		)
-		if err := rows.Scan(&t.ID, &last, &ms, &model, &prefix,
+		if err := rows.Scan(&t.ID, &last, &ms, &model, &provider, &prefix,
 			&base, &cost, &cgllm, &split, &kaSv, &ping, &manualSaved, &manualCost, &deferNet); err != nil {
 			return nil, nil, err
 		}
-		t.TTLSeconds = 300
+		t.provider = provider.String
+		// A thread with no write has no billed tier: its lifetime is the provider's and the model's base one
+		// (OpenAI GPT-5.6+: 30 minutes), not a fixed 5 minutes.
+		t.TTLSeconds = billedTTL(t.provider, model.String, 0)
 		if ttl, ok := ttls[t.ID]; ok {
 			t.TTLSeconds = ttl
 		}
@@ -286,7 +297,7 @@ func (d *DB) ThreadsFor(f Filter, sinceMS int64) ([]ThreadCache, *SessionMoney, 
 const maxCacheThreads = 16
 
 // threadTTLs maps each thread of the session to the TTL its latest cache write was billed at: 1800
-// on OpenAI GPT-5.6+, 3600 for the 1h tier, else 300. A thread with no write is absent (ThreadsFor then uses 300).
+// on OpenAI GPT-5.6+, 3600 for the 1h tier, else 300. A thread with no write is absent (ThreadsFor then takes the base lifetime of its provider and model: 300, or 1800 on OpenAI GPT-5.6+).
 func (d *DB) threadTTLs(f Filter) (map[string]int64, error) {
 	q, args := cacheTTLQuery(f)
 	rows, err := d.sql.QueryContext(d.readCtx(), q, args...)
@@ -308,16 +319,25 @@ func (d *DB) threadTTLs(f Filter) (map[string]int64, error) {
 	return out, rows.Err()
 }
 
-// billedTierSQL is 1 when the write on row alias was billed at the 1h tier, else 0. SQL cannot
+// billedTierSQL is 1 when the HEAD of the write on row alias lives 1 hour, else 0. A mixed write
+// (1h head, 5m tail) is 1: the panel's clock follows the head. The rule is
+// keepalive.HeadLifetimeOneHour, through keepalive.HeadLifetimeOneHourWriteSQL. SQL cannot
 // parse a model name, so it gives only the BILLED tier; the Go side finishes the lifetime with
 // modelinfo.CacheLifetime from the row's provider and model (billedTTL).
 func billedTierSQL(alias string) string {
-	return "CASE WHEN " + alias + "cache_write_1h > 0 THEN 1 ELSE 0 END"
+	return "CASE WHEN " + keepalive.HeadLifetimeOneHourWriteSQL(alias) + " THEN 1 ELSE 0 END"
 }
 
 // billedTTL is the lifetime in seconds of an entry written at the billed tier.
 func billedTTL(provider, model string, oneHour int64) int64 {
-	return int64(modelinfo.CacheLifetime(provider, model, oneHour == 1) / time.Second)
+	return int64(apply.EntryLifetime(apply.CacheFacts{Provider: bschemas.ModelProvider(provider), Model: model,
+		BilledOneHour: oneHour == 1}) / time.Second)
+}
+
+// touchTTLSeconds is the lifetime in seconds of an entry whose last touch left it at the 1-hour tier.
+func touchTTLSeconds(provider, model string) int64 {
+	return int64(apply.EntryLifetime(apply.CacheFacts{Provider: bschemas.ModelProvider(provider), Model: model,
+		LastOneHour: true}) / time.Second)
 }
 
 // cacheTTLQuery is threadTTLs' one statement: GROUP BY thread over the session's cache writes
@@ -344,7 +364,7 @@ func cacheThreadsQuery(f Filter) (string, []any) {
 	const agent = "r.keepalive = 0"
 	return `SELECT r.thread_id,
 		MAX(CASE WHEN r.status BETWEEN 200 AND 299 AND r.cache_read + r.cache_write > 0 THEN r.ts END),
-		r.upstream_ms, r.model, r.fresh_input + r.cache_read + r.cache_write,
+		r.upstream_ms, r.model, r.provider, r.fresh_input + r.cache_read + r.cache_write,
 		COALESCE(SUM(CASE WHEN ` + agent + ` THEN r.baseline_cost_usd ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN ` + agent + ` THEN r.cost_usd ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN ` + agent + ` THEN r.cg_llm_cost_usd ELSE 0 END),0),
@@ -428,15 +448,90 @@ func (d *DB) CacheStateFor(f Filter) (*CacheState, error) {
 	return &s, nil
 }
 
-// NextRequestUSD prices a cached prefix of `tokens` for the next request: warm is a cache read, cold
-// is a rewrite at the write rate of the tier the cache was written at (2.0x input on the 1h tier;
-// same derivation as CostWithCacheWrite1h). One definition for /api/cachestate and the manual ping,
-// so the "kept warm" credit is the cold figure the status line already showed.
-func NextRequestUSD(p modelinfo.Price, tokens, ttlS int64) (warm, cold float64) {
-	if ttlS == int64(modelinfo.AnthropicCacheTTL1h/time.Second) {
-		return float64(tokens) * p.CacheRead, float64(tokens) * p.CacheWrite1h()
+const (
+	// NextInputWindow is how many of a session's last billed requests set its next-request size.
+	NextInputWindow = 10
+	// DefaultNextInputTokens is the new input of a next request when the session has no history.
+	// It is a user turn plus a tool result, not a ping. The value, 1,000 tokens, is the rounded
+	// median of fresh_input + cache_write over a local dashboard sample of billed requests (pings
+	// excluded), mostly Anthropic. No OpenAI sample yet.
+	DefaultNextInputTokens = 1000
+)
+
+// NextInputTokens is the new input to expect on the next real request of a model in the session:
+// the median of fresh_input + cache_write (the tokens not read from the cache; on Anthropic a new
+// turn is billed as cache write) of the last NextInputWindow billed requests of that model (pings
+// and non-2xx rows excluded). With none, the same median over the whole session. With none either,
+// or on a read error, DefaultNextInputTokens. It reads token counts only. DefaultNextInputTokens
+// lives here because only the dashboard's own database can measure it.
+func (d *DB) NextInputTokens(f Filter, model string) int64 {
+	f.WithKeepAlive = false
+	if model != "" {
+		f.Model = model
+		if v, ok := d.nextInputSizes(f); !ok {
+			return DefaultNextInputTokens
+		} else if len(v) > 0 {
+			return medianNextInput(v)
+		}
+		f.Model = ""
 	}
-	return float64(tokens) * p.CacheRead, float64(tokens) * p.CacheWrite
+	v, _ := d.nextInputSizes(f)
+	return medianNextInput(v)
+}
+
+// nextInputSizes reads the sizes of the last NextInputWindow billed requests of f. ok is false on
+// any read error: a partial list is never returned.
+func (d *DB) nextInputSizes(f Filter) (v []int64, ok bool) {
+	cond, args := f.where()
+	rows, err := d.sql.QueryContext(d.readCtx(), `SELECT r.fresh_input + r.cache_write FROM requests r WHERE `+cond+
+		` AND r.status BETWEEN 200 AND 299 AND r.cache_read + r.cache_write + r.fresh_input > 0
+		ORDER BY r.ts DESC LIMIT ?`, append(args, NextInputWindow)...)
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n int64
+		if err := rows.Scan(&n); err != nil {
+			return nil, false
+		}
+		v = append(v, n)
+	}
+	if rows.Err() != nil {
+		return nil, false
+	}
+	return v, true
+}
+
+// medianNextInput is the median of v (the mean of the two middle values for an even count), or
+// the default for no values.
+func medianNextInput(v []int64) int64 {
+	if len(v) == 0 {
+		return DefaultNextInputTokens
+	}
+	sort.Slice(v, func(i, j int) bool { return v[i] < v[j] })
+	if len(v)%2 == 1 {
+		return v[len(v)/2]
+	}
+	return (v[len(v)/2-1] + v[len(v)/2]) / 2
+}
+
+// NextRequestUSD prices a cached prefix of `tokens` for the NEXT real request: warm is a cache read, cold
+// is a rewrite at the write rate of the tier the cache was written at (2.0x input on the 1h tier;
+// same derivation as accountant.RequestCost). nextIn is the new input that request adds to the
+// prefix (NextInputTokens); it picks the price tier. The dashboard's cache-state view (/api/cachestate)
+// shows both figures, so the "kept warm" figure and the cold figure agree.
+//
+// The accountant owns the arithmetic: warm is the read of the prefix (PingCost with no fresh input),
+// cold is warm plus the miss (MissCost). The size is the prefix plus the next request's own input, not
+// the size of a ping (keepalive.PingPrompt): it prices the next request, which is what this is. The
+// tier is the entry's own, by its lifetime (ttlS), as the keeper's miss uses the entry's tier.
+func NextRequestUSD(p modelinfo.Price, model string, tokens, nextIn, ttlS int64) (warm, cold float64) {
+	size := tokens + nextIn // the next request sends this prefix plus new input: its tier's rates
+	warm, _ = accountant.PingCost(accountant.PingInput{Model: model, Prefix: tokens, PromptTokens: size}, modelinfo.OnePrice{Model: model, Price: p})
+	miss, _ := accountant.MissCost(accountant.MissInput{Model: model, Prefix: tokens, PromptTokens: size,
+		OneHour: ttlS == int64(modelinfo.AnthropicCacheTTL1h/time.Second)}, modelinfo.OnePrice{Model: model, Price: p})
+	return warm, warm + miss
 }
 
 // rewrite is next's cold half, the figure RewriteUSD has always carried.
@@ -486,6 +581,7 @@ func (a *API) cacheState(w http.ResponseWriter, r *http.Request) {
 	pf := a.priceFn(r)
 	// next prices a cached prefix of `tokens` for the NEXT request: cold is the rewrite (the cache
 	// write rate, 2.0x input on the 1h tier), warm is the cache-read rate.
+	sizes := map[string]int64{} // the next-request size of each model, read once
 	next := func(model string, tokens, ttl int64) (warm, cold float64, ok bool) {
 		if pf == nil {
 			return 0, 0, false
@@ -494,7 +590,12 @@ func (a *API) cacheState(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return 0, 0, false
 		}
-		warm, cold = NextRequestUSD(p, tokens, ttl)
+		nextIn, seen := sizes[model]
+		if !seen { // only a priced model reads the database
+			nextIn = a.db(r).NextInputTokens(f, model)
+			sizes[model] = nextIn
+		}
+		warm, cold = NextRequestUSD(p, model, tokens, nextIn, ttl)
 		return warm, cold, true
 	}
 	s.RewriteUSD, s.Priced = rewrite(next, s.Model, s.PrefixTokens, s.TTLSeconds)

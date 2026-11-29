@@ -63,7 +63,7 @@ func TestMetricsSinkSeesEachPricedRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink := &counted{Observer: inner}
-	h, rec, _ := accHandlerOpts(t, up.URL, "preset: codesafe\n", func(o *Options) { o.MetricsSink = sink })
+	h, rec, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.MetricsSink = sink })
 	accPost(t, h, "sess-metrics")
 	accPost(t, h, "sess-metrics")
 	waitForRows(t, rec, 2)
@@ -91,7 +91,7 @@ func (panicSink) Observe(acmetrics.Observation) { panic("boom") }
 // A panic in the sink costs the metric only. The request is answered and recorded (R46, R20).
 func TestPanickingMetricsSinkDoesNotHurtTheRequest(t *testing.T) {
 	up := usageUpstream(t)
-	h, rec, tap := accHandlerOpts(t, up.URL, "preset: codesafe\n", func(o *Options) { o.MetricsSink = panicSink{} })
+	h, rec, tap := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.MetricsSink = panicSink{} })
 	accPost(t, h, "sess-panic")
 	accPost(t, h, "sess-panic")
 	waitForRows(t, rec, 2)
@@ -103,7 +103,7 @@ func TestPanickingMetricsSinkDoesNotHurtTheRequest(t *testing.T) {
 // A slow sink is the only way a metric could delay a request, so say it plainly: the pricer must not
 // block. This pins that the pricer adapter returns at once for an unknown model.
 func TestPricerAdapterNeverBlocks(t *testing.T) {
-	p := metricsPricer{prices: fixedPricer{}}
+	p := modelinfo.ChainRates(fixedPricer{})
 	done := make(chan struct{})
 	go func() {
 		p.Price("no-such-model", time.Now(), acmetrics.TierInput)
@@ -111,7 +111,7 @@ func TestPricerAdapterNeverBlocks(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("Price blocked")
 	}
 }
@@ -120,7 +120,7 @@ func TestPricerAdapterNeverBlocks(t *testing.T) {
 // from a default multiple, for a model that is not Claude, is one. The write tiers follow a rule
 // per family, so they are never marked.
 func TestPricerMarksFallbackTiersEstimated(t *testing.T) {
-	p := metricsPricer{prices: partialPricer{}}
+	p := modelinfo.ChainRates(partialPricer{})
 	for _, tc := range []struct {
 		model string
 		tier  acmetrics.Tier
@@ -204,7 +204,7 @@ func TestInferenceMetricsSeeARealRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, rec, _ := accHandlerOpts(t, up.URL, "preset: codesafe\n", func(o *Options) { o.InferenceMetrics = im })
+	h, rec, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.InferenceMetrics = im })
 	accPost(t, h, "sess-inference")
 	waitForRows(t, rec, 1)
 

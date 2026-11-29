@@ -29,6 +29,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/tidwall/gjson"
 
+	"github.com/rossoctl/context-guru/agent"
 	_ "github.com/rossoctl/context-guru/components/all"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/expand"
@@ -353,7 +354,7 @@ func TestRecordDoesNotAlterTheClientResponse(t *testing.T) {
 
 	run := func(t *testing.T, rec *sessionRecorder) (int, string, http.Header) {
 		t.Helper()
-		cfg, err := config.LoadBytes([]byte("preset: codesafe\n"))
+		cfg, err := config.LoadBytes([]byte("preset: conservative\n"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +432,7 @@ func TestRecordSessionIDInObserveMode(t *testing.T) {
 	h := &Handler{recorder: r}
 
 	// A Tenancy with no session id, as observe mode leaves it.
-	rc := h.newRecCtx(bschemas.Anthropic, ccBody("hello"), &Tenancy{}, "")
+	rc := h.newRecCtx(bschemas.Anthropic, ccBody("hello"), &Tenancy{}, "", agent.Client{})
 
 	if rc.traceID != testSessionUUID {
 		t.Fatalf("trace id = %q, want Claude Code's own session UUID %q\n"+
@@ -450,7 +451,7 @@ func TestRecordSessionIDFallbackIsNeverEmptyAndIsMarked(t *testing.T) {
 	h := &Handler{recorder: r}
 
 	body := []byte(`{"model":"aws/claude-sonnet-5","messages":[{"role":"user","content":"hi"}]}`)
-	rc := h.newRecCtx(bschemas.Anthropic, body, &Tenancy{}, "")
+	rc := h.newRecCtx(bschemas.Anthropic, body, &Tenancy{}, "", agent.Client{})
 
 	if rc.traceID == "" {
 		t.Fatal("trace id is empty: the file would be named .otel.json and merge unrelated sessions")
@@ -469,7 +470,7 @@ func TestRecordSessionIDUsesTheExplicitID(t *testing.T) {
 	h := &Handler{recorder: r}
 
 	body := []byte(`{"model":"gpt-x","messages":[{"role":"system","content":"You are Bob."},{"role":"user","content":"hi"}]}`)
-	rc := h.newRecCtx(bschemas.OpenAI, body, &Tenancy{}, bobIDETask)
+	rc := h.newRecCtx(bschemas.OpenAI, body, &Tenancy{}, bobIDETask, agent.Client{})
 
 	if want := "cg-derived-" + bobIDETask; rc.traceID != want {
 		t.Fatalf("trace id = %q, want %q", rc.traceID, want)
@@ -485,7 +486,7 @@ func TestRecordBobIDECallIsKeyedOnXTaskID(t *testing.T) {
 		w.Write([]byte(`{"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`))
 	}))
 	defer up.Close()
-	cfg, err := config.LoadBytes([]byte("preset: codesafe\n"))
+	cfg, err := config.LoadBytes([]byte("preset: conservative\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +525,7 @@ func TestRecordBobIDECallIsKeyedOnXTaskID(t *testing.T) {
 // Recording off: no recorder, no clone, no work.
 func TestRecCtxIsZeroWhenRecordingOff(t *testing.T) {
 	h := &Handler{} // recorder nil
-	rc := h.newRecCtx(bschemas.Anthropic, ccBody("x"), &Tenancy{}, "")
+	rc := h.newRecCtx(bschemas.Anthropic, ccBody("x"), &Tenancy{}, "", agent.Client{})
 	if rc.traceID != "" || rc.pristine != nil {
 		t.Fatalf("recording off must yield the zero recCtx, got %+v", rc)
 	}
@@ -586,13 +587,13 @@ func TestRecordNeedsTheTenantsConsentInHostedMode(t *testing.T) {
 	defer r.Close()
 	h := &Handler{recorder: r, opts: Options{Tenants: &TenantSource{}}}
 
-	if rc := h.newRecCtx(bschemas.Anthropic, ccBody("x"), &Tenancy{ID: "t1"}, ""); rc.traceID != "" || rc.pristine != nil {
+	if rc := h.newRecCtx(bschemas.Anthropic, ccBody("x"), &Tenancy{ID: "t1"}, "", agent.Client{}); rc.traceID != "" || rc.pristine != nil {
 		t.Fatalf("recorded a tenant who never opted in: %+v", rc)
 	}
-	if rc := h.newRecCtx(bschemas.Anthropic, ccBody("x"), nil, ""); rc.traceID != "" {
+	if rc := h.newRecCtx(bschemas.Anthropic, ccBody("x"), nil, "", agent.Client{}); rc.traceID != "" {
 		t.Fatalf("recorded an unauthenticated request in hosted mode: %+v", rc)
 	}
-	rc := h.newRecCtx(bschemas.Anthropic, ccBody("x"), &Tenancy{ID: "t1", RecordTraces: true}, "")
+	rc := h.newRecCtx(bschemas.Anthropic, ccBody("x"), &Tenancy{ID: "t1", RecordTraces: true}, "", agent.Client{})
 	if rc.traceID != testSessionUUID || rc.tenantID != "t1" {
 		t.Fatalf("opted-in tenant: got trace %q tenant %q, want %q and t1", rc.traceID, rc.tenantID, testSessionUUID)
 	}
@@ -705,7 +706,7 @@ func TestRecordMarksIncompleteOnEachPath(t *testing.T) {
 			name: "multi-round continuation keeps only the last round",
 			mutate: func(e *recEvent) {
 				e.rounds = 3
-				e.incomplete = joinIncomplete(record.IncompleteNone, record.IncompleteTruncated)
+				e.incomplete = record.JoinIncomplete(record.IncompleteNone, record.IncompleteTruncated)
 			},
 			wantAny: []string{record.IncompleteTruncated},
 		},
@@ -748,25 +749,6 @@ func TestRecordMarksIncompleteOnEachPath(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// joinIncomplete must not duplicate a reason it already carries, or a long multi-round
-// response would accumulate "tee_cap_reached,tee_cap_reached,...".
-func TestJoinIncompleteComposesWithoutDuplicating(t *testing.T) {
-	got := joinIncomplete(record.IncompleteNone, record.IncompleteRetainCap)
-	if got != record.IncompleteRetainCap {
-		t.Errorf("first reason = %q, want %q", got, record.IncompleteRetainCap)
-	}
-	got = joinIncomplete(got, record.IncompleteTruncated)
-	if got != record.IncompleteRetainCap+","+record.IncompleteTruncated {
-		t.Errorf("second reason did not append: %q", got)
-	}
-	if again := joinIncomplete(got, record.IncompleteRetainCap); again != got {
-		t.Errorf("a repeated reason must not be appended twice: %q", again)
-	}
-	if none := joinIncomplete(got, record.IncompleteNone); none != got {
-		t.Errorf("IncompleteNone must be a no-op, got %q", none)
 	}
 }
 
