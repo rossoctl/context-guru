@@ -174,8 +174,9 @@ The `disabled` marker keeps routing off.
   and give the way back. This is the same as in the Pi package.
 - At each start, the log has one line with the way back.
 
-To turn context-guru on again, run the install script in the project state directory from any
-shell, then restart OpenCode:
+To turn context-guru on again, run `/context-guru-install` in that project, then restart OpenCode.
+It stays in the command list after an uninstall for this. Or run the install script in the project
+state directory from any shell, then restart OpenCode:
 
 ```sh
 sh <state directory>/context-guru-install

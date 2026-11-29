@@ -110,7 +110,7 @@ test("the uninstall command text names the install script and says fallback: fal
 })
 
 test("the TUI plugin registers no command for a disabled project", async () => {
-  const directory = "/tmp/context-guru-disabled-c"
+  const directory = "/tmp/context-guru-disabled-tui"
   disable(directory)
   const { api, layers } = fakeTui(directory)
 

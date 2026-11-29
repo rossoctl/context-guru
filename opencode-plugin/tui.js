@@ -29,6 +29,11 @@ export async function pickAndSwitch(api, directory, kind) {
   const state = stateDirectory(directory)
   const shown = await runCommandScript(state, spec.script)
   const { facts, choices } = parsePickerOutput(shown.output)
+  // After an uninstall the entries stay until a restart. A missing script without the marker is a first start.
+  if (facts.enabled === "no" && isDisabled(state)) {
+    toast(api, "info", facts.note)
+    return
+  }
   if (shown.status !== 0 || !choices.length) {
     // Two different causes: the script is missing, or it exists and says the strategy table is missing.
     const noTable = /reason=no-strategy-table/.test(shown.output)
