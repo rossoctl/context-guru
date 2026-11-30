@@ -56,7 +56,7 @@ func (h *Handler) applyMode(r *reqInfo) ([]byte, time.Duration, apply.Trace) {
 	headTTL1h, headTTLMinBytes := h.keeper.resolveHeadTTL(r.tn.ID, h.keeper.clockNow(),
 		r.tn.Cache.HeadTTL1h, r.tn.Cache.HeadTTLGateBytes())
 	o := h.requestOf(r).Opts()
-	o.Bypass, o.SelfRates, o.RatesFor, o.ThreadOf = r.bypassed, r.rates, h.ratesFor(r.ctx), r.threadOf
+	o.Bypass, o.SelfRates, o.RatesFor, o.ThreadOf = r.bypassed, r.rates, r.ratesFor, r.threadOf
 	o.HeadTTL1h, o.HeadTTLMinBytes, o.Mode = headTTL1h, headTTLMinBytes, mode
 	// The asker a component may use to put a question to the request's own model over its
 	// cached transcript. nil on a non-Anthropic route or without an incoming client; a
@@ -113,6 +113,8 @@ type reqInfo struct {
 	// model (model.source: incoming) can price its own calls at the right rates instead of
 	// a built-in constant. Zero when the pricer cannot name the model.
 	rates components.TokenRates
+	// ratesFor is the same card as a lookup by model name (lifecycle.RequestRates). nil without a pricer.
+	ratesFor func(string) components.TokenRates
 	// tn is the authenticated caller's tenancy: its pipeline, its state store, its
 	// mode. Carried here rather than read off the Handler because in a hosted
 	// deployment there is no such thing as "the" pipeline — and because this bundle
@@ -184,7 +186,7 @@ func (h *Handler) observe(r *reqInfo) {
 		// and it cannot touch an enforced request, because observe mode's enforced
 		// path never calls BodyOpts at all. Read compaction_resets in observe mode as
 		// "resets plus off-path reordering", not as a compaction count.
-		oo.SelfRates, oo.RatesFor = r.rates, h.ratesFor(r.ctx)
+		oo.SelfRates, oo.RatesFor = r.rates, r.ratesFor
 		// info.tn.Shadow, not the live store: see Handler.shadow. The live store must stay
 		// clean (a real request must never replay a decision that was never enforced),
 		// but the frozen decisions still have to accumulate across turns or the
