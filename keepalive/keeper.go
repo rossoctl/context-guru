@@ -166,6 +166,9 @@ type kaEntry struct {
 	// (Policy.OneHourOnWait, #1243). Set at record time; cleared if the ping falls back to the plain plan.
 	// The ping is the only ping of that wait (the policy's MaxPings is 1). Guarded by Keeper.mu.
 	oneHour bool
+	// mayProbe is ProbeWait of the wait, set at record time with oneHour: only such a wait may start the
+	// probe of an unproven route. A proven route ignores it. Guarded by Keeper.mu.
+	mayProbe bool
 	// planPings is the ping count the wait plan gave at record time, before the 1-hour plan lowered it to
 	// 1. If the 1-hour ping cannot go out (the route is off, or another wait holds the probe), the count
 	// returns to this and the wait is plain auto.
@@ -1070,7 +1073,7 @@ func (k *Keeper) Record(r Record) {
 	guard := pol.WaitPlan && pol.On() && provider != bschemas.OpenAI
 	planned := guard && !ttl1h && pol.Idle < OneHourIdleFloor
 	wait, planBaseWait := "", ""
-	oneHour, planPings := false, 0
+	oneHour, planPings, mayProbe := false, 0, false
 	if guard {
 		// The host's reading of this turn's own body joins only where the plan changes the count (#1227).
 		var open *TaskCounts
@@ -1108,6 +1111,7 @@ func (k *Keeper) Record(r Record) {
 			planPings = pol.MaxPings
 			pol.MaxPings = 1
 			oneHour = true
+			mayProbe = ProbeWait(wait, IsSubagentThread(threadID))
 		}
 	}
 	// A keeper-OWNED copy, not the slice serve just used. It costs one allocation per tracked
@@ -1137,6 +1141,7 @@ func (k *Keeper) Record(r Record) {
 		identity: r.Identity, pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
 		wait:         wait,
 		oneHour:      oneHour,
+		mayProbe:     mayProbe,
 		planPings:    planPings,
 		recordedReal: time.Now(),
 		toolUseNames: r.ToolUseNames, usageOK: usageOK, terminal: terminalFor(k.o.TerminalTools, r.ToolUseIncomplete), endsAtText: provider != bschemas.OpenAI && endsAtTextTurn(body),
@@ -1662,7 +1667,7 @@ func (k *Keeper) Sweep(now time.Time) int {
 		due = append(due, pingJob{e: e, raw: raw, hdr: e.hdr.Clone(), key: e.key, ref: e.ref,
 			route: e.route, provider: e.provider, model: e.model,
 			tenant: e.tenant, session: e.session, thread: e.thread, st: e.st, emitter: e.emitter, touchAlias: e.touchAlias,
-			ping: e.pings, prevStartedAt: prevStartedAt, gapStart: e.gapStart, oneHour: e.oneHour})
+			ping: e.pings, prevStartedAt: prevStartedAt, gapStart: e.gapStart, oneHour: e.oneHour, mayProbe: e.mayProbe})
 	}
 	k.mu.Unlock()
 
@@ -1707,6 +1712,8 @@ type pingJob struct {
 	// oneHour is e.oneHour, copied out under the lock. oneHourSent is set in fire when the body really
 	// went out relabelled (a body with no marker goes out as it is), and read by record1.
 	oneHour, oneHourSent bool
+	// mayProbe is e.mayProbe, copied out under the lock.
+	mayProbe bool
 	// sentOneHour is set in fire (and Press) from the body that really went out: every breakpoint asked
 	// the 1-hour tier. It is the tier the touch leaves the entry at (RecordCacheTouchAliasTier): a
 	// relabelled 1-hour ping, or a plain ping of a body that already writes at 1 hour.
@@ -1842,7 +1849,7 @@ func (k *Keeper) fire(j pingJob) {
 		k.mu.Lock()
 		rk = oneHourRoute(j.provider, j.e.endpoint, j.route, j.e.model)
 		k.mu.Unlock()
-		if claimed, probe := k.oneHourClaim(rk); claimed {
+		if claimed, probe := k.oneHourClaim(rk, j.mayProbe); claimed {
 			if probe {
 				slog.Info("context-guru: 1-hour probe started on an unproven route",
 					"route", rk, "model", j.model, "session", j.session, "thread", j.thread)

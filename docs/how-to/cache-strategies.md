@@ -72,8 +72,11 @@ pings of the strategy (2 for `auto`).
   `done` and `retry`.
 - The numbers 8, +3, +1, 20k and 80k are the defaults. You can change them. See
   [the ping count follows the wait](cache-keepalive.md#the-ping-count-follows-what-the-thread-waits-for).
-- A **long wait** is a main agent in `human`, `background`, `teammate` or `unknown`. A tool wait
+- A **long wait** is a main agent in `human`, `teammate`, `background` or `unknown`. A tool wait
   (`own_tool`) is short. A subagent never has a long wait. Only `1-hour-on-wait` uses this term.
+- A **probe wait** is a main agent in `human` or `unknown`. The wait cause is a guess, and
+  `background` and `teammate` usually return in seconds to minutes. A probe needs a real return 5 to
+  60 minutes later, so only a `human` or `unknown` wait starts it (#2154).
 
 ## Pings and cache lifetime at a glance
 
@@ -130,12 +133,13 @@ and you leave for more than 2 hours.
 
 The proxy checks the grant. It does not assume it. It checks per provider, endpoint, route and model.
 
-**The test.** The first long wait sends the 1-hour ping as a test. Only one wait tests a route at a
-time. The band shows `1h?` (1 hour, not yet proven) until the test ends. There are three outcomes.
+**The test.** The first `human` or `unknown` wait sends the 1-hour ping as a test. A `background` or
+`teammate` wait never starts the test. On a route that is not yet proven, it keeps the 5-minute pings.
+Only one wait tests a route at a time. The band shows `1h?` (1 hour, not yet proven) until the test ends. There are three outcomes.
 
 | What the proxy sees | What it means | What the proxy does |
 |---|---|---|
-| The ping reads the prompt and writes almost nothing. You return 5 to 60 minutes later and the prompt is **still cached**. | The provider keeps the 1-hour lifetime. | The route is proven. Every long wait uses the 1-hour ping. The band shows the 1-hour clock without `1h?`. |
+| The ping reads the prompt and writes almost nothing. You return 5 to 60 minutes later and the prompt is **still cached**. | The provider keeps the 1-hour lifetime. | The route is proven. Every long wait (`human`, `teammate`, `background` or `unknown`) uses the 1-hour ping. The band shows the 1-hour clock without `1h?`. |
 | The ping reads the prompt and writes almost nothing. You return 5 to 60 minutes later and the prompt is **gone** (a rebuild). | The provider **did not keep the 1-hour lifetime**. It quietly gave 5 minutes. | The route is switched off for the life of the proxy. The proxy uses plain `auto` there. It does **not** write at 1 hour: that write would pay more and still lose the prompt after 5 minutes. |
 | The ping itself reads almost nothing and **writes the whole prompt** at 1 hour. | The provider **charged for the switch**: it rewrites the prompt. We expect this on the Anthropic first-party API. We have not tested it. | The route is marked costly. The proxy sends no more 1-hour pings there. The main agent follows the next section. |
 
