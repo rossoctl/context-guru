@@ -148,20 +148,19 @@ type CacheConfig struct {
 	// 0 = DefaultKeepAliveIdle1h (3540 = 59 min) and DefaultKeepAliveMaxPings1h (1).
 	KeepAliveIdleSeconds1h int `yaml:"keepalive_idle_seconds_1h"`
 	KeepAliveMaxPings1h    int `yaml:"keepalive_max_pings_1h"`
-	// KeepAliveOneHourOnWait turns on the 1-hour-on-wait ping (#1243), MAIN AGENT ONLY. With it, the main
-	// thread on the 5-minute tier, when it waits for a person, a teammate, background work or an unknown cause gets ONE
-	// ping, at the usual first-ping time, with every cache marker relabelled to 1 hour, and no further
-	// ping on that wait. On the gateway measured on 2026-11-19 the switch is a read, not a rewrite,
-	// so the entry lives 1 hour for the price of one read. A tool wait and EVERY subagent thread behave as
-	// without it. The keeper checks the first 1-hour ping's usage and stops the switch on a route where
-	// it costs a rewrite. It needs the wait plan (WaitPlan), which the proxy turns on by default.
+	// KeepAliveOneHourOnWait turns on 1-hour-on-wait (#1243), MAIN AGENT ONLY. Since v0.7.12 it is fallback D
+	// (#1261): the main thread runs as auto (5-minute cache and pings) until its first cold rebuild of a prefix
+	// of at least KeepAliveOneHourRebuildTokens, which is written at 1 hour; from then on it writes at 1 hour
+	// and gets no pings. There is no probe and no 1-hour keep-alive ping: a 5-minute to 1-hour READ keeps the
+	// entry on claude-haiku-5-5 (7 of 7, 2026-11-30) but not on claude-opus-5-5 (cold, 13 of 13), so the
+	// result depends on the model. EVERY subagent thread behaves as without it. It holds on every route
+	// and model.
 	KeepAliveOneHourOnWait bool `yaml:"keepalive_one_hour_on_wait"`
-	// KeepAliveOneHourRebuildTokens is the D fallback's threshold of 1-hour-on-wait (#1261). On a route where
-	// the 5m to 1h switch is costly (a rewrite), a main thread runs as auto until its first cold rebuild of a
-	// prefix of at least this many tokens. That rebuild is written at 1 hour, and from then on the thread
-	// writes at 1 hour and gets no pings. Simulated at 150,000 tokens: hosted -12% against auto, owner's laptop
-	// -25%. 0 = DefaultKeepAliveOneHourRebuildTokens. NEGATIVE (-1) turns D off: a costly route then falls back
-	// to plain auto.
+	// KeepAliveOneHourRebuildTokens is the threshold of 1-hour-on-wait, which is fallback D (#1261). A main
+	// thread runs as auto until its first cold rebuild of a prefix of at least this many tokens. That rebuild
+	// is written at 1 hour, and from then on the thread writes at 1 hour and gets no pings. Simulated at
+	// 150,000 tokens: hosted -12% against auto, owner's laptop -25%. 0 = DefaultKeepAliveOneHourRebuildTokens.
+	// NEGATIVE (-1) turns D off: the thread stays plain auto.
 	KeepAliveOneHourRebuildTokens int `yaml:"keepalive_one_hour_rebuild_tokens"`
 	// KeepAliveOneHourAlways is the C opt-in (#1261): the MAIN agent writes at 1 hour from its first request,
 	// on any route. It is an explicit opt-in and never a default: ON MOST USERS IT DOES NOT PAY OFF. Simulated

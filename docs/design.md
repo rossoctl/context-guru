@@ -312,18 +312,19 @@ facts:
   entry. A keep-alive request that left the entry at the 1-hour tier writes `<ms>:1h`. A real request, or a
   5-minute touch, writes the plain `<ms>`. So the tier lasts until the next touch, and a 5-minute
   touch moves the entry back (#1258). The cold check reads both (#1350). It counts the lifetime of that
-  tier from the touch. Without this, 5 minutes after a free 1-hour ping the check read "cold" on a warm
+  tier from the touch. Without this, 5 minutes after a 1-hour ping the check read "cold" on a warm
   entry, and a cold-only cut made the provider write the whole prefix again.
 
-That value is the **only** record of the fact "the last touch of this thread was a free 1-hour ping" (#1365).
-`apply.StandingOneHourPing` and `apply.LiveOneHourPing` read it. The dashboard's cache clock, the manual-ping
-refusal and the probe ask them, and the cold check reads the same value. The keeper keeps only an index of
-thread to alias (and the route that made the ping), so it knows where to look. The index holds no tier and no
-time, so it cannot disagree with the store. Each event writes the store record once:
+That value is the **only** record of the fact "the last touch of this thread was a 1-hour ping" (#1365).
+Since v0.7.12 the keeper sends no 1-hour ping on its own (the 1-hour-on-wait probe and its free ping are gone:
+the read switch keeps the entry on Haiku 5.5 but not on Opus 5.5). A ping whose body carries 1-hour markers still
+comes from a manual press on a thread that wrote at 1 hour. `apply.StandingOneHourPing` and
+`apply.LiveOneHourPing` read the record, and the cold check reads the same value. The keeper's index of
+thread to alias is empty and is removed in the release after v0.7.12. Each event writes the store record once:
 
 | Event | Write |
 | --- | --- |
-| a free 1-hour ping | `<ms>:1h:<tag>` (`<tag>` is a hash of the route that made it) |
+| a 1-hour ping | `<ms>:1h:<tag>` (`<tag>` is a hash of the route that made it) |
 | a real request (before the forward) | `<ms>` or, over a standing ping, `<ms>^<pingMs>#<seq>:<tag>` (the carry; `<seq>` numbers the request) |
 | an accepted real request | the carry that request wrote ends: `<ms>` (`apply.ConfirmRealTouch`, by the request's own clock time) |
 | a failed real request | nothing: the carry stays, the ping's hour runs on |
