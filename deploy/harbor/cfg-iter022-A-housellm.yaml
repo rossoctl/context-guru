@@ -27,7 +27,7 @@
 # shape. It sits LATE, after the LLM passes, per its own documentation ("the last-resort catch-all for
 # anything still oversized") and per the `general`/`codesafe` presets -- which also keeps its markers
 # from hiding candidates the sweep should have seen.
-pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, collapse, cachesplit, toolfilter, summarize]
+pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, collapse, toolfilter, summarize]
 components:
   extract: {min_tokens: 400}
   extract_llm:

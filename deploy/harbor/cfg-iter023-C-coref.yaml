@@ -3,7 +3,7 @@
 # Placed AFTER extract_llm_sweep so it cannot pre-filter the adjudicator -- the failure that starved three
 # earlier iterations. The alternative to arm B, not an addition to it: coref acts on the same index
 # directly instead of handing it to a model as evidence, and costs no model call at all.
-pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, coref, extract, collapse, cachesplit, toolfilter, summarize]
+pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, coref, extract, collapse, toolfilter, summarize]
 components:
   extract: {min_tokens: 400}
   extract_llm:
