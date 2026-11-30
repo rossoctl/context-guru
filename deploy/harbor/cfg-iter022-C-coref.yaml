@@ -18,7 +18,7 @@
 # traffic, and shipping a guessed closed_dist would ship the one number the design says must be
 # measured. min_batch_frac stays at its 0.05 default: 0.15 admitted ONE of nineteen real long sessions
 # and zero at this cut set -- a gate no traffic can clear is an off switch that looks like a threshold.
-pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, coref, extract, collapse, cachesplit, toolfilter, summarize]
+pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, coref, extract, collapse, toolfilter, summarize]
 components:
   extract: {min_tokens: 400}
   extract_llm:

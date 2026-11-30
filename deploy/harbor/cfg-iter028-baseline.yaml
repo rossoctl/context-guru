@@ -18,7 +18,7 @@
 # THE ONLY DIFFERENCE FROM cfg-iter028-A.yaml IS `evidence` AND `econ_trigger`. Diff the two files
 # before the run; that diff is the independent variable. Every other sweep key is present here too and
 # is inert while the component cannot act -- kept so the diff is two lines rather than seven.
-pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, cachesplit, toolfilter, summarize]
+pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, toolfilter, summarize]
 components:
   extract: {min_tokens: 400}
   extract_llm:
