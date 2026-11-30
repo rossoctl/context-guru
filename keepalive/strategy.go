@@ -58,9 +58,8 @@ func StrategyTZ(strategies []tenant.Strategy, tenantID string) string {
 // leaves the policy as it was and returns "".
 //
 // A strategy forces KeepAlive on and replaces Idle, MaxPings, MinPrefixTokens and
-// the predictor, and MaxUSDPerPing when it is not 0. It can only turn the 1-hour-on-wait ping ON, never off (#1243), and the same for
-// 1-hour-always (#1261): like KeepAlive and HeadTTL1h there is no "deny" mode. The ping needs the
-// wait plan, which the account policy carries (WaitPlan) and a strategy does not touch.
+// the predictor, and MaxUSDPerPing when it is not 0. It can only turn 1-hour-on-wait (fallback D, #1243) ON, never off, and the same for
+// 1-hour-always (#1261): like KeepAlive and HeadTTL1h there is no "deny" mode.
 func ApplyStrategy(pol Policy, best *tenant.Strategy) (Policy, string) {
 	if best == nil {
 		return pol, ""

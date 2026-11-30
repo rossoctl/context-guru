@@ -37,6 +37,10 @@ var (
 	ErrTooCostly = errors.New("keepalive: a ping on this thread costs more than the per-ping ceiling")
 	// ErrAtOneHour means the thread's entry is at 1 hour after a free 1-hour ping. A press sends 5-minute
 	// markers, and a read at 5 minutes moves the entry back to 5 minutes, so the press would shorten it (#1259).
+	//
+	// Deprecated: since v0.7.12 the keeper sends no free 1-hour ping, so a press never gets this error. A press
+	// on a thread that WROTE at 1 hour (D, 1-hour-always) sends the held body with its own 1-hour markers, so
+	// it keeps the entry at 1 hour. Removed in the release after v0.7.12 (N+1).
 	ErrAtOneHour = errors.New("keepalive: this thread's entry is at 1 hour from a free 1-hour ping; a manual ping would shorten it to 5 minutes")
 )
 
@@ -253,6 +257,9 @@ const ManualPingMinGap = 30 * time.Second
 
 // Why a manual ping is refused before the keeper is asked, from the host's view of the thread's cache.
 const (
+	// ManualBlockAtOneHour is never returned since v0.7.12 (no free 1-hour ping).
+	//
+	// Deprecated: removed in the release after v0.7.12 (N+1).
 	ManualBlockAtOneHour = "at one hour"
 	ManualBlockCold      = "cold"
 )

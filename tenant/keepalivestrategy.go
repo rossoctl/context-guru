@@ -87,8 +87,9 @@ type Strategy struct {
 	// kept for the stored column and the manager API. The proxy reads the value as tokens x 4 BYTES of
 	// the request body (config.HeadTTLBytesPerToken), the size the old gate measured.
 	HeadTTLMinTokens int
-	// OneHourOnWait switches on the 1-hour-on-wait ping (#1243, main agent only): on a long wait the
-	// first ping carries every cache marker at 1 hour and is the only ping of that wait. False (the
+	// OneHourOnWait switches on 1-hour-on-wait (main agent only). Since v0.7.12 it is fallback D: the main thread
+	// runs as auto until its first cold rebuild of a big prefix, which is written at 1 hour, with no pings
+	// after. The column and the JSON field keep their name. False (the
 	// default) leaves the account's own setting in force; a strategy can only turn this ON, never off,
 	// like KeepAlive and HeadTTL1h.
 	OneHourOnWait bool

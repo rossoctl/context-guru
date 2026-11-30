@@ -170,13 +170,13 @@ type Policy struct {
 	// behavior before #858: MaxPings for every wait. The zero Policy has it off, so a host that builds a
 	// Policy by hand keeps the old behavior until it asks.
 	WaitPlan bool
-	// OneHourOnWait turns on the 1-hour-on-wait ping (#1243), MAIN AGENT ONLY: for the main thread on the 5-minute tier whose
-	// wait is long (LongWait), the first ping carries every cache marker at 1 hour and is the only ping
-	// of that wait. Needs WaitPlan.
+	// OneHourOnWait turns on 1-hour-on-wait (#1243), MAIN AGENT ONLY. Since v0.7.12 it is fallback D: the main
+	// thread runs as auto until its first cold rebuild of a prefix of at least OneHourRebuildTokens, which is
+	// written at 1 hour, and from then on it writes at 1 hour with no pings. No ping carries 1-hour markers.
 	OneHourOnWait bool
-	// OneHourRebuildTokens is the D fallback's threshold: on a costly-switch route, a main thread runs as auto
-	// until its first cold rebuild of a prefix of at least this many tokens, which is written at 1 hour (#1261).
-	// 0 = 150,000. NEGATIVE turns D off (a costly route falls back to plain auto). Read only with OneHourOnWait.
+	// OneHourRebuildTokens is the D fallback's threshold: a main thread runs as auto until its first cold
+	// rebuild of a prefix of at least this many tokens, which is written at 1 hour (#1261).
+	// 0 = 150,000. NEGATIVE turns D off (the thread stays plain auto). Read only with OneHourOnWait.
 	OneHourRebuildTokens int
 	// OneHourAlways is the C opt-in: the main thread writes at 1 hour from its first request, with no pings.
 	// Explicit only; ON MOST USERS IT DOES NOT PAY OFF (hosted +22% against auto, laptop -25%; #1261).
