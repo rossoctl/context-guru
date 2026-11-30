@@ -37,6 +37,10 @@ var (
 	ErrTooCostly = errors.New("keepalive: a ping on this thread costs more than the per-ping ceiling")
 	// ErrAtOneHour means the thread's entry is at 1 hour after a free 1-hour ping. A press sends 5-minute
 	// markers, and a read at 5 minutes moves the entry back to 5 minutes, so the press would shorten it (#1259).
+	//
+	// Deprecated: since v0.7.12 the keeper sends no free 1-hour ping, so a press never gets this error. A press
+	// on a thread that WROTE at 1 hour (D, 1-hour-always) sends the held body with its own 1-hour markers, so
+	// it keeps the entry at 1 hour. Removed in the release after v0.7.12 (N+1).
 	ErrAtOneHour = errors.New("keepalive: this thread's entry is at 1 hour from a free 1-hour ping; a manual ping would shorten it to 5 minutes")
 )
 
@@ -142,8 +146,8 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 		k.unclaimManual(id, now)
 		return ManualResult{}, ErrNotHeld
 	}
-	// The press now really dispatches. It sends the held body with its own 5-minute markers, and a read at 5
-	// minutes moves a 1-hour entry back to 5 minutes. The press is the thread's new last touch and is not a free
+	// The press now really dispatches. It sends the held body with its own markers: 5-minute ones, or 1-hour ones on a
+	// thread that writes at 1 hour. A read at 5 minutes moves a 1-hour entry back to 5 minutes. The press is the thread's new last touch and is not a free
 	// 1-hour ping, so any stale touch (an hour old, or on a route switched off) ends here, as at a real request
 	// (#1258). A refused or failed-early press never reaches this line.
 	k.mu.Lock()
@@ -253,6 +257,9 @@ const ManualPingMinGap = 30 * time.Second
 
 // Why a manual ping is refused before the keeper is asked, from the host's view of the thread's cache.
 const (
+	// ManualBlockAtOneHour is never returned since v0.7.12 (no free 1-hour ping).
+	//
+	// Deprecated: removed in the release after v0.7.12 (N+1).
 	ManualBlockAtOneHour = "at one hour"
 	ManualBlockCold      = "cold"
 )

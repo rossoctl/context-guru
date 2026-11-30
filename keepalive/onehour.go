@@ -2,7 +2,6 @@ package keepalive
 
 import (
 	"log/slog"
-	"strings"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
@@ -10,262 +9,43 @@ import (
 	"github.com/rossoctl/context-guru/store"
 )
 
-// The 1-hour-on-wait ping (#1243).
+// 1-HOUR-ON-WAIT IS FALLBACK D (decided 2026-11-30; #1243).
 //
-// WHY. A ping that asks 1 hour on a prompt cached at 5 minutes can move the entry to 1 hour. On the
-// gateway measured on 2026-11-19 (litellm 1.108.4, Bedrock) that switch is a READ, not a rewrite: 15 of
-// 15 switches read the whole prefix and wrote only the new tokens at 1 hour. So one 1-hour ping at the
-// start of a long wait keeps the prompt for 1 hour at the price of one read, and no request pays the 2x
-// write premium. The last request that touches an entry sets its lifetime, so the client's own 5-minute
-// request on return reads the entry and moves it back to 5 minutes.
+// It used to ping a prompt cached at 5 minutes with a 1-hour request, to move the entry to 1 hour for the
+// price of one read, and to run a probe that tested if the switch kept the entry. That switch depends on
+// the MODEL. Direct to the gateway on 2026-11-30, with no Cortex or context-guru in the path: a 5-minute to
+// 1-hour READ kept the entry on Haiku 5.5 (7 of 7 runs) and did NOT keep it on Opus 5.5 (cold, 13 of 13). The
+// main agent is Opus. A 1-hour WRITE works on Opus (7 of 7, to 15 minutes), also when a later return carries
+// 5-minute markers. So the keeper has no probe and no 1-hour read ping any more.
 //
-// WHEN. Only on a LONG wait (LongWait), at the usual first-ping time, and it is the only ping of the
-// wait. A short wait (a tool, a subagent) is plain auto.
-//
-// THE BODY DIFFERS FROM EVERY EARLIER BODY. Relabelling the markers changes the bytes, and the ping
-// already varies its output budget (pingBodyN). litellm replays a byte-identical request from its own
-// response cache (same message id, an `x-litellm-cache-key` header, about 170 ms, the OLD usage): such a
-// "ping" would not reach Bedrock and would refresh nothing. A 1-hour ping body is never byte-identical
-// to the real request it copies, because every marker changed.
-//
-// THE RUN-TIME CHECK. The result may differ on another provider route (Anthropic first-party may rewrite
-// the whole prefix on the switch, per a public report that was not reproduced here). So the keeper reads
-// the first 1-hour ping's usage (judgeOneHour). A read near 0 and a large write means it cost a rewrite:
-// the route is switched off for the life of the process, with one WARN, and its threads fall back to
-// auto. A read of about the whole prefix is free, but a read does not show the tier, so see below.
+// 1-hour-on-wait now means fallback D (below), on every route and model: a main thread runs as auto (5-minute
+// cache, with pings) until its first cold rebuild of a big prefix. That rebuild is written at 1 hour, and
+// from then on the thread writes at 1 hour and gets no pings.
 
-// THE GRANT IS UNKNOWN UNTIL PROVEN. A 1-hour ping that READS the prefix and writes nothing looks the
-// same on a route that grants the tier and on one that silently downgrades it to 5 minutes (a read bills
-// no write, so zero at 1h says nothing). So a route is in one of four states, per provider, endpoint,
-// route and MODEL (the grant varies by model):
-//
-//	unknown      the default. The first probe wait (ProbeWait) sends the 1-hour ping as a PROBE. The probe is claimed
-//	             (oneHourClaim) so only one wait per route runs on an unproven grant. While the route is
-//	             unknown the entry is NOT marked 1-hour: nothing that reads cacheTTL (the substitute
-//	             windows, the retry window, Entry.TTL1h) believes it.
-//	proven       a main-thread return read comes more than 5 minutes after the probe and still reads the
-//	             prefix: the entry lived, so the tier was granted. From then on the 1-hour ping is sent
-//	             freely and the entry is marked 1-hour. With Options.RouteStore the proof is saved and a
-//	             restart loads it (routeproof.go): it lasts oneHourProofLife and ends on any switch-off. A
-//	             return 5 to 60 minutes after a free 1-hour ping on a proven route is judged the same way:
-//	             a cold rebuild switches the route off.
-//	downgrading  that return is a cold rebuild: the entry died at 5 minutes. The route is switched off.
-//	off          the probe itself rewrote the prefix (a costly switch), as above.
-//
-// A probe that never resolves (the person never returns, the return is inside 5 minutes or over an hour
-// later, a partial read) is released after oneHourProbeTTL, or at once when its ping decides nothing.
-
-// oneHourProbeTTL is how long a probe holds its route before another wait may probe. A person away for
-// more than this has not told us anything.
-const oneHourProbeTTL = 2 * time.Hour
-
-// oneHourRoute names the route and model a 1-hour ping goes to.
+// oneHourRoute names the route and model a 1-hour write goes to.
 func oneHourRoute(provider bschemas.ModelProvider, endpoint, route, model string) string {
 	return string(provider) + "|" + endpoint + "|" + route + "|" + model
-}
-
-type oneHourRouteState struct {
-	proven, off bool
-	// costly: the probe showed that the 5m to 1h switch REWRITES the prefix on this route and model. The
-	// 1-hour ping stops here, and instead the main threads that start while this is true write at 1 hour from
-	// their first request (OneHourFirst). off wins over costly.
-	costly     bool
-	probeUntil time.Time // a probe holds the route until then; zero = none
-}
-
-// oneHourProbe is what a free probe leaves for the thread's return.
-type oneHourProbe struct {
-	route    string
-	provider bschemas.ModelProvider // for the two lifetimes the return is judged against
-	model    string                 // the model the probe's request named, to see a model switch on the return
-	at       time.Time              // when the ping started
-	prefix   int64                  // the billed prefix of the request it copied
-}
-
-// oneHourBlocked reports whether the route is switched off. Record uses it: a route that is off gets the
-// plain plan from the start.
-func (k *Keeper) oneHourBlocked(provider bschemas.ModelProvider, endpoint, route, model string) bool {
-	rk := oneHourRoute(provider, endpoint, route, model)
-	k.loadRouteProof(rk)
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	st := k.oneHourRoutes[rk]
-	return st != nil && (st.off || st.costly)
-}
-
-// ReadSetsTTL says whether the accountant may be told that a read sets the entry's TTL on this route and
-// model (Provider.ReadSetsTTL, rossoctl/accountant#105). The proxy does not guess it from a model name or a
-// provider: the route is Anthropic-shaped whatever it forwards to, and only evidence says what it did.
-//
-//   - A route the probe PROVED: always.
-//   - A route not yet proven, for a request that follows a 1-hour ping (pinged): yes, unless the route is
-//     off. This is the return that decides the probe. It is priced in the same pass, before the keeper
-//     records the proof (the accounting runs first), so it must be priced as a return after a 1-hour ping
-//     to be credited at all. The library's rescue is itself evidence: it credits only tokens the return
-//     READ after the 5-minute lifetime. A cold return reads nothing and books none, and the keeper then
-//     switches the route off (resolveOneHourProbe).
-//   - Otherwise no. Nil-safe.
-func (k *Keeper) ReadSetsTTL(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool {
-	if k == nil {
-		return false
-	}
-	rk := oneHourRoute(provider, endpoint, route, model)
-	k.loadRouteProof(rk)
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	st := k.oneHourRoutes[rk]
-	switch {
-	case st != nil && (st.off || st.costly):
-		return false
-	case st != nil && st.proven:
-		return true
-	}
-	return pinged
-}
-
-// oneHourClaim decides, at fire time, whether this ping may be the 1-hour ping. A proven route always
-// may. An unknown route may for ONE wait at a time (the probe: probe is true then), and only if the
-// wait may probe (mayProbe, ProbeWait). An off route may not.
-func (k *Keeper) oneHourClaim(rk string, mayProbe bool) (ok, probe bool) {
-	k.loadRouteProof(rk)
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	st := k.oneHourRoutes[rk]
-	if st == nil {
-		if len(k.oneHourRoutes) >= oneHourRoutesMax {
-			k.oneHourRoutes = map[string]*oneHourRouteState{}
-			k.routeLooked = map[string]struct{}{} // a proven route that left the map loads again from the store
-		}
-		st = &oneHourRouteState{}
-		k.oneHourRoutes[rk] = st
-	}
-	switch {
-	case st.off || st.costly:
-		return false, false
-	case st.proven:
-		return true, false
-	case !mayProbe:
-		return false, false // a background or teammate wait does not start a probe (#2154)
-	case k.now().Before(st.probeUntil):
-		return false, false // another wait is probing this route
-	}
-	st.probeUntil = k.now().Add(oneHourProbeTTL)
-	return true, true
 }
 
 // oneHourRoutesMax bounds the route map. Routes are few; past it the map starts over.
 const oneHourRoutesMax = 256
 
-// Thresholds of the run-time check, as fractions of the expected prefix (the billed prefix of the real
-// request): the read must cover at least 90% for the switch to count as free, with a write of at most
-// 10%. A read under 10% with a write of at least half is a rewrite.
-const (
-	oneHourFreeRead   = 0.9
-	oneHourFreeWrite  = 0.1
-	oneHourCostlyRead = 0.1
-	oneHourCostlyWrit = 0.5
-)
-
-// judgeOneHour reads the usage of a ping that really went out relabelled, dispatched at start.
-//   - A ping that landed on an entry that had ALREADY expired (start past the entry's last refresh plus
-//     its lifetime) reads ~0 and writes the prefix, the signature of a costly switch. It says nothing
-//     about the route: decide nothing, and release the probe.
-//   - A costly switch turns the route off.
-//   - A free switch (a read of the prefix, no write) proves nothing about the tier. On a proven route
-//     the entry is marked 1-hour. On an unknown route it is left alone and the probe waits for the
-//     thread's return (resolveOneHourProbe).
-//   - Anything else decides nothing, and releases the probe.
-func (k *Keeper) judgeOneHour(j pingJob, status int, u Usage, start time.Time) {
-	k.judgeOneHourCall(j, status, u, start, false)
+// oneHourRouteState is the run-time state of the 1-hour WRITE per provider, endpoint, route and model.
+type oneHourRouteState struct {
+	// off: a request with 1-hour markers wrote tokens and was billed at 5 minutes (a silent downgrade, see
+	// checkOneHourFirstDowngrade). The 1-hour write mode is over for the route and model, for the life of the
+	// process.
+	off bool
 }
 
-// judgeOneHourCall is judgeOneHour for a ping or, with question true, for the sweep question that was the
-// 1-hour ping (#1561). A question differs in two ways, and the judgment allows for both.
-//   - It may be several questions (batches), and each reads the prefix again. The read is then a multiple of
-//     the prefix, so "a read under 10% of the prefix" cannot show a rewrite: the first batch rewrote it and the
-//     others read it. The WRITE shows it: a costly switch writes at least half the prefix, whatever was read.
-//   - Each question appends a short bridge that carries a copy of the last marker, so it writes a few tokens
-//     at 1 hour. That is far under the 10% a free switch may write.
-func (k *Keeper) judgeOneHourCall(j pingJob, status int, u Usage, start time.Time, question bool) {
-	k.mu.Lock()
-	e := j.e
-	rk := oneHourRoute(j.provider, e.endpoint, j.route, e.model)
-	prefix := float64(e.prefix)
-	expired := start.After(e.refreshedAt.Add(e.cacheTTL()))
-	k.mu.Unlock()
-	if status < 200 || status >= 300 || prefix <= 0 || expired {
-		k.oneHourRelease(rk, "the ping failed or landed on an entry that had already expired")
-		return
-	}
-	read, write := float64(u.CacheRead), float64(max(u.CacheWrite, u.CacheWrite1h))
-	switch {
-	case read >= oneHourFreeRead*prefix && write <= oneHourFreeWrite*prefix:
-		k.mu.Lock()
-		st := k.oneHourRoutes[rk]
-		// The last touch of this thread was a FREE 1-hour ping. The tier and the time are in the store, where
-		// the ping's touch wrote them (pingJob.touch). The keeper keeps only WHERE to look (the thread's
-		// alias) and which route made the ping. Kept apart from the entry, which the keeper forgets after
-		// about 8 minutes.
-		k.makeRoomForThreadLocked(start)
-		th := oneHourThread{key: j.key, route: rk,
-			provider: j.provider, model: e.model, st: j.st, alias: touchAliasOf(j)}
-		if !store.Keeps(j.st) {
-			th.storeOffAt = start.UnixMilli() // the store holds nothing: see storeOffAt
-		}
-		k.oneHourThreads[j.key.id()] = th
-		if st != nil && st.proven {
-			e.ttl1h = true // a route proven to grant: from now until the next real request it is a 1-hour session
-		}
-		// The thread's return is judged on a proven route too (#1514): a cold rebuild 5 to 60 minutes after a
-		// free 1-hour ping switches the route off. On a proven route a read changes nothing, and a return that
-		// proves nothing releases nothing (resolveOneHourProbe). The entries are bounded by MaxTurnKeys, as the
-		// probes of unknown routes always were: a thread that never returns leaves its entry until the map starts over.
-		if len(k.oneHourProbes) >= MaxTurnKeys {
-			k.oneHourProbes = map[string]oneHourProbe{}
-		}
-		k.oneHourProbes[j.key.id()] = oneHourProbe{route: rk, provider: j.provider, model: e.model, at: start, prefix: e.prefix}
-		k.mu.Unlock()
-	case (question || read < oneHourCostlyRead*prefix) && write >= oneHourCostlyWrit*prefix:
-		k.oneHourMarkCostly(rk, j, "cache_read", u.CacheRead, "cache_write", u.CacheWrite, "cache_write_1h", u.CacheWrite1h,
-			"expected_prefix", int64(prefix))
-	default:
-		k.oneHourRelease(rk, "the ping's usage was neither a free nor a costly switch")
-	}
-}
-
-// makeRoomForThreadLocked keeps the thread index bounded. It drops the threads whose stored touch is no longer a
-// live free 1-hour ping first (the store says so, not the index). If every one is live, it starts over. A bound is
-// a capacity event, not a fact about any entry: the stored records are NOT ended here, they expire by
-// apply.EntryLifetime, so a live entry still reads warm in the cold check. Only the index (the dashboard, the
-// press refusal) loses a thread then. A route switch-off is different: there the tier was never granted, and
-// oneHourSwitchOff ends the records.
-func (k *Keeper) makeRoomForThreadLocked(now time.Time) {
-	if len(k.oneHourThreads) < MaxTurnKeys {
-		return
-	}
-	for id, t := range k.oneHourThreads {
-		if _, live := t.standing(now); !live {
-			delete(k.oneHourThreads, id)
-		}
-	}
-	if len(k.oneHourThreads) >= MaxTurnKeys {
-		k.oneHourThreads = map[string]oneHourThread{}
-	}
-}
-
-// oneHourRelease lets another wait probe the route. why names the reason in the INFO line. It logs only
-// when a probe was held (a route that was never probing has nothing to release).
-func (k *Keeper) oneHourRelease(rk, why string) {
-	k.mu.Lock()
-	held := false
-	if st := k.oneHourRoutes[rk]; st != nil && !st.proven {
-		held = !st.probeUntil.IsZero()
-		st.probeUntil = time.Time{}
-	}
-	k.mu.Unlock()
-	if held {
-		slog.Info("context-guru: 1-hour probe released; it proved nothing", "route", rk, "why", why)
-	}
+// ReadSetsTTL always returns false.
+//
+// Deprecated: since v0.7.12 nothing proves that a read sets the entry's TTL: the 5-minute to 1-hour read
+// switch is a read on Haiku 5.5 and a cold rebuild on Opus 5.5. The proxy no longer sets
+// Provider.ReadSetsTTL. The method stays so that a host (Cortex) that calls it still builds. It is removed in
+// the release after v0.7.12 (N+1). Nil-safe.
+func (k *Keeper) ReadSetsTTL(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool {
+	return false
 }
 
 // oneHourSwitchOff turns the route off for the life of the process, with one WARN.
@@ -273,11 +53,14 @@ func (k *Keeper) oneHourSwitchOff(rk string, provider bschemas.ModelProvider, ro
 	k.mu.Lock()
 	st := k.oneHourRoutes[rk]
 	if st == nil {
+		if len(k.oneHourRoutes) >= oneHourRoutesMax {
+			k.oneHourRoutes = map[string]*oneHourRouteState{}
+		}
 		st = &oneHourRouteState{}
 		k.oneHourRoutes[rk] = st
 	}
 	first := !st.off
-	st.off, st.costly, st.proven, st.probeUntil = true, false, false, time.Time{}
+	st.off = true
 	// The pings this route gave no longer count. The one record is the store's, so ending it there ends it for
 	// the cold check, the dashboard and the manual ping at once.
 	var ended []oneHourThread
@@ -291,65 +74,8 @@ func (k *Keeper) oneHourSwitchOff(rk string, provider bschemas.ModelProvider, ro
 		apply.EndTouchTier(t.st, t.alias, apply.RouteTag(t.route))
 	}
 	if first {
-		k.endRouteProof(rk) // the saved proof ends with the route's grant (#1514)
-		slog.Warn("context-guru: no more 1-hour keep-alive pings on this route; the threads fall back to the plain schedule: "+why,
+		slog.Warn("context-guru: no more 1-hour writes on this route; the threads fall back to the plain schedule: "+why,
 			append([]any{"provider", string(provider), "route", route, "endpoint", endpoint, "model", model}, kv...)...)
-	}
-}
-
-// resolveOneHourProbe runs on every real request of a thread (Record). If the thread left a free probe,
-// this request is its return: a read of the prefix more than 5 minutes after the probe proves the grant
-// (the 5-minute entry would be gone); a cold rebuild (a near-zero read and a large write) proves a
-// downgrade. A return inside 5 minutes, over an hour later, a partial read, a return on another model, or
-// a return after the client rewrote the prefix (prefixRewritten) proves nothing: the probe is released.
-func (k *Keeper) resolveOneHourProbe(key string, startedAt time.Time, u Usage, usageOK bool, model string, prefixRewritten bool, tookClock bool) {
-	k.mu.Lock()
-	p, ok := k.oneHourProbes[key]
-	delete(k.oneHourProbes, key)
-	// A real request is the next touch: this index entry has nothing left to point at. Except for a store that keeps
-	// nothing and a request that took no clock step (a bypassed one): with a store such a request ends nothing
-	// (ConfirmRealTouch has no clock to match), so with none it must not end the ping's record either.
-	if t, listed := k.oneHourThreads[key]; !listed || tookClock || store.Keeps(t.st) {
-		delete(k.oneHourThreads, key)
-	}
-	k.mu.Unlock()
-	if !ok {
-		return
-	}
-	gap := startedAt.Sub(p.at)
-	// The two lifetimes the return is judged against: the base tier (the entry would be gone without the
-	// grant) and the 1-hour tier (past it nothing proves anything). From the one table, for the probe's own
-	// provider and model, so no number is written here.
-	base, hour := cacheLifetime(p.provider, p.model, false), cacheLifetime(p.provider, p.model, true)
-	prefix := float64(p.prefix)
-	write := float64(max(u.CacheWrite, u.CacheWrite1h))
-	switch {
-	// A return on another model, or after the client rewrote the prefix (a compaction, a fork), reads cold
-	// whatever the cache tier is: it proves nothing about the grant. The probe is not resolved.
-	case !usageOK || gap <= base || gap > hour || prefixRewritten || (model != "" && model != p.model):
-		k.oneHourRelease(p.route, "the return came inside 5 minutes, after an hour, on another model, or after the client rewrote the prefix")
-	case float64(u.CacheRead) >= oneHourFreeRead*prefix:
-		k.mu.Lock()
-		newly := false
-		if st := k.oneHourRoutes[p.route]; st != nil && !st.off {
-			newly = !st.proven
-			st.proven, st.probeUntil = true, time.Time{}
-		}
-		k.mu.Unlock()
-		if newly {
-			k.saveRouteProof(p.route)
-			slog.Info("context-guru: 1-hour keep-alive grant proven; the entry outlived 5 minutes after the ping",
-				"route", p.route, "model", p.model, "cache_read", u.CacheRead, "expected_prefix", p.prefix, "gap", gap.String())
-		}
-	case float64(u.CacheRead) < oneHourCostlyRead*prefix && write >= oneHourCostlyWrit*prefix:
-		// A cold REBUILD: it read almost nothing and wrote the prefix back. A return that read and wrote
-		// nothing (an uncacheable request) is not one.
-		parts := strings.SplitN(p.route, "|", 4)
-		k.oneHourSwitchOff(p.route, bschemas.ModelProvider(parts[0]), parts[2], parts[1], parts[3],
-			"the entry did not outlive 5 minutes after the 1-hour ping (a silent downgrade)",
-			"cache_read", u.CacheRead, "expected_prefix", p.prefix, "gap", gap.String())
-	default:
-		k.oneHourRelease(p.route, "the return read part of the prefix")
 	}
 }
 
@@ -395,7 +121,7 @@ func touchAliasOf(j pingJob) string {
 	return apply.TouchAliasFor(j.tenant, j.raw, j.provider)
 }
 
-// The keeper reads the store while it holds k.mu (here, in OneHourTouches and in makeRoomForThreadLocked). That
+// The keeper reads the store while it holds k.mu (here, in OneHourTouches). That
 // costs one map lookup on store.Memory. A slow store would hold the lock for each read, one per thread of the
 // asked session: such a host must give the keeper a store with a fast PeekValue.
 //
@@ -416,6 +142,9 @@ func (k *Keeper) oneHourTouchLiveLocked(id string, now time.Time) bool {
 
 // OneHourTouchLive reports whether key's thread is at 1 hour from a live free 1-hour ping. A host reads it to give
 // a refused press the right reason before its own gates. Nil-safe.
+//
+// Deprecated: since v0.7.12 the keeper sends no free 1-hour ping, so it always returns false. Removed in the
+// release after v0.7.12 (N+1).
 func (k *Keeper) OneHourTouchLive(key Key) bool {
 	if k == nil || key.Session == "" {
 		return false
@@ -429,8 +158,11 @@ func (k *Keeper) OneHourTouchLive(key Key) bool {
 // that keeps nothing (storeOffAt), found by the cold clock's alias. It is what the cold check reads then, so a
 // cold-only cut cannot fire inside the ping's hour at any storage level (#1350). It answers only for that case: with
 // a real store the stored clock is the one record and this says no. A route that is switched off gave no tier, so it
-// says no too; a costly route did rewrite the prefix at 1 hour, so it stands. It is the latest time a ping started:
+// says no too. It is the latest time a ping started:
 // the caller decides how long it counts (EntryLifetime). Nil-safe.
+//
+// Deprecated: since v0.7.12 the keeper sends no free 1-hour ping, so nothing fills the index and it always
+// says no. Removed in the release after v0.7.12 (N+1).
 //
 // By alias, not by session id and thread: the stored clock is keyed by the alias, and one conversation may arrive
 // under two session ids (with and without the client's session header). It scans the index, which holds at most
@@ -472,16 +204,21 @@ func (k *Keeper) endStoreOffPings(alias string, atMs int64) {
 }
 
 // OneHourTouch is what the dashboard needs of it.
+//
+// Deprecated: since v0.7.12 no free 1-hour ping is sent, so OneHourTouches is always empty. Removed in the
+// release after v0.7.12 (N+1).
 type OneHourTouch struct {
 	At time.Time
-	// Proven is true when the route is proven to grant the 1-hour tier. While it is false the clock is a
-	// belief the first return will test: the band shows "1h?".
+	// Proven is always false since v0.7.12.
 	Proven bool
 }
 
 // OneHourTouches lists, by thread id, the threads of one session whose last touch was a free 1-hour ping
 // that is under an hour old. A thread drops out at its next real request (Record), at the ping plus an
 // hour, or when its route is switched off: a route that does not grant never shows an hour. Nil-safe.
+//
+// Deprecated: since v0.7.12 the keeper sends no free 1-hour ping, so nothing fills the index and the result is
+// always empty. Removed in the release after v0.7.12 (N+1).
 func (k *Keeper) OneHourTouches(tenant string, all bool, session string) map[string]OneHourTouch {
 	if k == nil || session == "" {
 		return nil
@@ -499,29 +236,28 @@ func (k *Keeper) OneHourTouches(tenant string, all bool, session string) map[str
 			continue
 		}
 		st := k.oneHourRoutes[t.route]
-		if st != nil && (st.off || st.costly) {
+		if st != nil && st.off {
 			continue
 		}
-		out[t.key.Thread] = OneHourTouch{At: time.UnixMilli(at), Proven: st != nil && st.proven}
+		out[t.key.Thread] = OneHourTouch{At: time.UnixMilli(at)}
 	}
 	return out
 }
 
 // WRITING AT 1 HOUR ON THE MAIN THREAD: D AND C (#1261).
 //
-// 1-hour-on-wait (A) pings an entry from 5 minutes to 1 hour. That needs the switch to be free (a read). On
-// a route where the probe found it COSTLY (a rewrite, expected on Anthropic first-party, not tested) the
-// proxy has two other ways to put a main thread on the 1-hour tier, both relabelling every existing marker of
-// every real request to 1 hour (apply.RelabelAllTTL1h; no marker is added):
+// Two ways put a main thread on the 1-hour tier. Both relabel every existing marker of every real request to
+// 1 hour (apply.RelabelAllTTL1h; no marker is added):
 //
-//   - D, the fallback of 1-hour-on-wait on a costly route. A main thread runs as auto until its first COLD
-//     REBUILD of a prefix of at least OneHourRebuildTokens (150,000). That rebuild is sent with 1-hour markers,
-//     so it is written at 1 hour, and from then on the thread writes at 1 hour with no pings. The rebuild is
-//     decided BEFORE the request is sent, from what the keeper knows: the thread's last touch (its last
-//     response, or a successful ping) is older than the entry's lifetime (5 minutes, or 1 hour if that request
-//     carried 1-hour markers), and the prefix of that last request (cache read plus write) was at least the
-//     threshold. The rebuild is sized by the previous prefix: after a compaction it can be smaller. Simulated
-//     (150,000): hosted -12% against auto, owner's laptop -25%, but 15% to 18% above A.
+//   - D, 1-hour-on-wait. A main thread runs as auto until its first COLD REBUILD of a prefix of at least
+//     OneHourRebuildTokens (150,000). That rebuild is sent with 1-hour markers, so it is written at 1 hour,
+//     and from then on the thread writes at 1 hour with no pings. It holds on every route and model: it
+//     does not depend on a probe. The rebuild is decided BEFORE the request is sent, from what the keeper
+//     knows: the thread's last touch (its last response, or a successful ping) is older than the entry's
+//     lifetime (5 minutes, or 1 hour if that request carried 1-hour markers), and the prefix of that last
+//     request (cache read plus write) was at least the threshold. The rebuild is sized by the previous
+//     prefix: after a compaction it can be smaller. Simulated (150,000): hosted -12% against auto, owner's
+//     laptop -25%.
 //   - C, the explicit opt-in (OneHourAlways, strategy 1-hour-always): every new main thread writes at 1 hour
 //     from its first request, on any route. ON MOST USERS IT DOES NOT PAY OFF: it pays the 0.75x premium on
 //     every write, and most sessions have few long waits. Simulated on Bedrock-shaped data, main threads only:
@@ -532,21 +268,19 @@ func (k *Keeper) OneHourTouches(tenant string, all bool, session string) map[str
 //
 //   - the main thread is the primary thread that declares tools (a title or quota request declares none);
 //     a subagent is never relabelled;
-//   - the thread that paid the probe's rewrite is in the mode too: its entry is a 1-hour entry;
 //   - a thread in the mode gets NO ping on any wait cause, and no 59-minute ping;
 //   - a request with 1-hour markers that WROTE tokens but was billed at 5 minutes means the gateway
 //     downgraded the tier: the mode stops for that route and model (checkOneHourFirstDowngrade). A request
 //     that wrote nothing proves nothing.
 //
-// C and A together: C wins on a main thread (its 1-hour markers leave nothing to ping), and A still serves a
-// thread that is not in the mode. C on a route where the switch is free is allowed; it only costs more.
+// C and D together: C wins on a main thread (its 1-hour markers leave nothing to ping).
 
-// OneHourMode is what the host passes with each question: the account's resolved choices.
+// OneHourMode is what the host passes with each question: the account's resolved choices. The host asks only
+// when 1-hour-on-wait or 1-hour-always is on: a mode with Always false is D.
 type OneHourMode struct {
 	// Always is the C opt-in.
 	Always bool
-	// RebuildTokens is D's threshold. 0 = 150,000. NEGATIVE turns D off: a costly route then falls back to
-	// plain auto. D applies only on a costly route.
+	// RebuildTokens is D's threshold. 0 = 150,000. NEGATIVE turns D off: the thread stays plain auto.
 	RebuildTokens int64
 }
 
@@ -593,8 +327,8 @@ func (k *Keeper) OneHourFirst(tenant, session, threadID string, provider bschema
 	switch {
 	case mode.Always:
 		enter = true // C: every new main thread, from its first request
-	case st != nil && st.costly:
-		// D: the first cold rebuild of a big prefix.
+	default:
+		// D: the first cold rebuild of a big prefix, on every route and model.
 		need := mode.RebuildTokens
 		if need == 0 {
 			need = DefaultOneHourRebuildTokens
@@ -618,37 +352,6 @@ func (k *Keeper) oneHourFirstThread(key string, provider bschemas.ModelProvider,
 	defer k.mu.Unlock()
 	st := k.oneHourRoutes[oneHourRoute(provider, endpoint, route, model)]
 	return k.oneHourFirst[key] && (st == nil || !st.off)
-}
-
-// oneHourMarkCostly records that the probe's switch rewrote the prefix. The route goes to the costly mode: no
-// more 1-hour pings, and D is the fallback of its main threads. The probing thread, whose entry is now a
-// 1-hour entry, keeps 1 hour on every later request.
-func (k *Keeper) oneHourMarkCostly(rk string, j pingJob, kv ...any) {
-	k.mu.Lock()
-	st := k.oneHourRoutes[rk]
-	if st == nil {
-		st = &oneHourRouteState{}
-		k.oneHourRoutes[rk] = st
-	}
-	first := !st.costly && !st.off
-	st.costly, st.proven, st.probeUntil = !st.off, false, time.Time{}
-	if first {
-		if len(k.oneHourFirst) >= MaxTurnKeys {
-			k.oneHourFirst = map[string]bool{}
-		}
-		if j.thread == "" {
-			k.oneHourFirst[j.key.id()] = true
-		}
-	}
-	endpoint, model := j.e.endpoint, j.e.model
-	k.mu.Unlock()
-	if first {
-		k.endRouteProof(rk) // a costly route no longer holds a free 1-hour grant (#1514)
-		slog.Warn("context-guru: a 1-hour keep-alive ping rewrote the prefix on this route; no more 1-hour pings. "+
-			"A main thread now switches to 1 hour at its first cold rebuild of a big prefix (no pings after)",
-			append([]any{"provider", string(j.provider), "route", j.route, "endpoint", endpoint, "model", model,
-				"session", j.session, "thread", j.thread}, kv...)...)
-	}
 }
 
 // checkOneHourFirstDowngrade runs on every real request. A thread in the mode that sent 1-hour markers and

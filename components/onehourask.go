@@ -5,7 +5,8 @@ import (
 	"sync/atomic"
 )
 
-// The 1-hour question (#1561).
+// The 1-hour question (#1561). DEPRECATED since v0.7.12: the keeper never sets it, and the whole file is
+// removed in the release after v0.7.12 (N+1).
 //
 // A prefix question reads the cache entry of the held request. When it stands in for the 1-hour ping of a
 // 1-hour-on-wait wait, it must leave that entry at 1 hour, so every cache marker of its body is relabelled
@@ -18,12 +19,16 @@ import (
 type oneHourKey struct{}
 
 // OneHourAsk counts the prefix calls that were asked to relabel. Safe for concurrent use.
+// Deprecated: since v0.7.12 the keeper never asks for 1-hour markers on a prefix call, so this is inert. It
+// stays so that a host (Cortex) that calls it still builds. Removed in the release after v0.7.12 (N+1).
 type OneHourAsk struct {
 	relabelled, plain atomic.Int64
 }
 
 // WithOneHourMarkers asks every prefix call made with the returned context to relabel all cache
 // markers to 1 hour. The returned OneHourAsk tells what the calls did.
+// Deprecated: since v0.7.12 the keeper never asks for 1-hour markers on a prefix call, so this is inert. It
+// stays so that a host (Cortex) that calls it still builds. Removed in the release after v0.7.12 (N+1).
 func WithOneHourMarkers(ctx context.Context) (context.Context, *OneHourAsk) {
 	a := &OneHourAsk{}
 	return context.WithValue(ctx, oneHourKey{}, a), a
@@ -32,6 +37,8 @@ func WithOneHourMarkers(ctx context.Context) (context.Context, *OneHourAsk) {
 // OneHourRequested reports whether the caller of a prefix call asked for 1-hour markers
 // (WithOneHourMarkers). A host's own PrefixAsker that builds its own body reads it, relabels with
 // apply.RelabelAllTTL1h when it is true, and then reports the result with NoteOneHour.
+// Deprecated: since v0.7.12 the keeper never asks for 1-hour markers on a prefix call, so this is inert. It
+// stays so that a host (Cortex) that calls it still builds. Removed in the release after v0.7.12 (N+1).
 func OneHourRequested(ctx context.Context) bool {
 	a, _ := ctx.Value(oneHourKey{}).(*OneHourAsk)
 	return a != nil
@@ -39,6 +46,8 @@ func OneHourRequested(ctx context.Context) bool {
 
 // NoteOneHour records that a prefix call asked for 1-hour markers went out relabelled or plain. It does
 // nothing when none was asked for. A host asker that never calls it leaves the question counted as plain.
+// Deprecated: since v0.7.12 the keeper never asks for 1-hour markers on a prefix call, so this is inert. It
+// stays so that a host (Cortex) that calls it still builds. Removed in the release after v0.7.12 (N+1).
 func NoteOneHour(ctx context.Context, relabelled bool) {
 	a, _ := ctx.Value(oneHourKey{}).(*OneHourAsk)
 	if a == nil {

@@ -162,30 +162,9 @@ type kaEntry struct {
 	// pingRunning is set while one of e's own pings is out (Sweep sets it, fire clears it), so the extra
 	// request never starts before the last plain ping's response is in.
 	pingRunning bool
-	// substituteRunning is set while a 1-hour sweep question runs in the place of this entry's 1-hour ping
-	// (askSweep). The follow-up 1-hour ping is not due until it returns, so the two calls never overlap.
-	// Guarded by Keeper.mu.
-	substituteRunning bool
-	// oneHour marks an entry whose one planned ping carries every cache marker at the 1-hour tier
-	// (Policy.OneHourOnWait, #1243). Set at record time; cleared if the ping falls back to the plain plan.
-	// The ping is the only ping of that wait (the policy's MaxPings is 1). Guarded by Keeper.mu.
-	oneHour bool
-	// mayProbe is ProbeWait of the wait, set at record time with oneHour: only such a wait may start the
-	// probe of an unproven route. A proven route ignores it. Guarded by Keeper.mu.
-	mayProbe bool
-	// planPings is the ping count the wait plan gave at record time, before the 1-hour plan lowered it to
-	// 1. If the 1-hour ping cannot go out (the route is off, or another wait holds the probe), the count
-	// returns to this and the wait is plain auto.
-	planPings int
 	// recordedReal is the wall-clock time of the record, for the hard deadline: (K+1) x X from the record,
 	// whatever changes K later.
 	recordedReal time.Time
-	// oneHourSubstituted is set when a substitute (a summary, or a sweep question that went out at 5
-	// minutes) took the place of the first ping of a 1-hour-on-wait entry. A sweep question that went out
-	// at 1 hour is the 1-hour ping itself and does not set it (#1561). A 5-minute substitute renews the entry at 5 minutes, which is not the
-	// 1-hour entry the strategy plans, so the 1-hour ping is planned AFTER it: the entry's MaxPings goes
-	// to 2 and the next ping is the 1-hour ping, with no substitute. Guarded by Keeper.mu.
-	oneHourSubstituted bool
 	// pingUSD is the projected cost of one ping on that prefix, from the model's own read
 	// rate. Checked by Policy.PingVerdict (value rule, then any operator cap) before anything is sent.
 	pingUSD float64
@@ -259,11 +238,7 @@ const extraSlotMargin = 30 * time.Second
 // extraWaiting reports whether e's span ended at a text turn, spent its planned pings, and has not yet
 // sent its one extra request. Called with k.mu held.
 func (e *kaEntry) extraWaiting() bool {
-	// Not on a 1-hour-on-wait wait (#1243): the extra's request is built by the offload code from the
-	// client's body, so it carries 5-minute markers, and a read at 5 minutes would move the 1-hour entry
-	// back to 5 minutes and cut the cover the 1-hour ping paid for. The extra only renews an entry that
-	// is about to expire; a 1-hour entry is not.
-	return !e.oneHour && e.endsAtText && !e.extraAsked && !e.stopped && !e.manualOnly && e.pol.On() &&
+	return e.endsAtText && !e.extraAsked && !e.stopped && !e.manualOnly && e.pol.On() &&
 		e.pings >= e.pol.MaxPings && e.pings > 0 && !e.pingRunning
 }
 
@@ -425,19 +400,21 @@ type Options struct {
 	// ends with one is done: it is never pinged. nil: the shipped list. A non-nil
 	// empty list turns the rule off, which is the behavior before #857.
 	TerminalTools []string
-	// RouteStore keeps the 1-hour proof of a route across restarts (#1514). The proof is a fact about
-	// the route (provider, endpoint, route, model), not about a tenant, so the host gives ONE store
-	// here, not the per-request store. The proof is metadata only: a route key and a time, valid for
-	// a fixed time (oneHourProofLife). nil, or a store that keeps nothing: the proof lives in memory
-	// only, as before.
+	// RouteStore is accepted and ignored.
+	//
+	// Deprecated: the 1-hour route proof is gone with the read-switch probe. Remove the field in the
+	// release after v0.7.12 (N+1); until then a host that sets it still builds.
 	RouteStore store.Store
 }
 
 // Record is one finished upstream request, handed to Keeper.Record by the host.
 type Record struct {
 	// PrefixRewritten says the client rewrote the prefix this request sends (its own compaction, or a fork or
-	// rewind of another thread). A cold read on such a request does not say the cache tier failed, so the
-	// 1-hour-on-wait probe is not resolved on it (onehour.go).
+	// rewind of another thread). A cold read on such a request does not say the cache tier failed.
+	// The keeper no longer reads it since v0.7.12 (the 1-hour-on-wait probe is gone). The field stays so that a
+	// host that sets it still builds.
+	//
+	// Deprecated: removed in the release after v0.7.12 (N+1).
 	PrefixRewritten bool
 	Key             Key
 	StartedAt       time.Time // when the upstream request STARTED
@@ -450,9 +427,9 @@ type Record struct {
 	// TouchAtMs is the time that request wrote under TouchAlias (apply.Trace.TouchAtMs). Record ends only the carry
 	// written at that time (apply.ConfirmRealTouch). 0: the request wrote no clock, and nothing ends.
 	// A request that took no clock step (a bypassed one) has TouchAtMs 0: it ends neither the stored carry nor, with
-	// a store that keeps nothing, the keeper's own record of the ping (resolveOneHourProbe).
+	// a store that keeps nothing, the keeper's own record of the ping.
 	// A host that runs apply MUST pass Trace.TouchAtMs and Trace.TouchSeq. Without them the confirm is a no-op, and
-	// a free 1-hour ping stays under the clock until its hour ends, with no error.
+	// a stored 1-hour touch stays under the clock until its hour ends, with no error.
 	TouchAtMs int64
 	// TouchSeq numbers that write (apply.Trace.TouchSeq), so the confirm is exact within one millisecond.
 	TouchSeq int64
@@ -586,20 +563,14 @@ type Keeper struct {
 	// thread never repeats the step its predecessor last sent (#706, #712 review). Bounded and reset
 	// exactly as turns is.
 	lastVary map[string]int
-	// oneHourRoutes is the run-time state of the 1-hour ping per provider|endpoint|route|model
-	// (onehour.go): unknown, proven, or off. Bounded by oneHourRoutesMax.
+	// oneHourRoutes is the run-time state of the 1-hour write per provider|endpoint|route|model
+	// (onehour.go): only a route that is off is stored (a silent downgrade). Bounded by oneHourRoutesMax.
 	oneHourRoutes map[string]*oneHourRouteState
-	// routeLooked is the set of routes whose saved proof was already looked up in Options.RouteStore
-	// (routeproof.go). It is apart from oneHourRoutes so a route with no proof takes no state. Bounded by
-	// routeLookedMax.
-	routeLooked map[string]struct{}
-	// oneHourProbes holds, per THREAD (keyed like live), the free probe the thread left for its return.
-	// Resolved and deleted by that thread's next real request. Bounded by MaxTurnKeys.
-	oneHourProbes map[string]oneHourProbe
 	// oneHourThreads is the index of the threads whose last ping was a free 1-hour ping: per THREAD (keyed like
 	// live), where the one record of that fact lives (the store and the alias) and the route. It holds no tier and
 	// no time: the store's cg:seen: value is the only record of both. Read by OneHourTouches for the cache clock,
 	// and by PingNow, which refuses a press while the ping is live (#1259), each through apply.LiveOneHourPing.
+	// Since v0.7.12 nothing fills it (no free 1-hour ping); it is removed in the release after v0.7.12 (N+1).
 	// Bounded by MaxTurnKeys.
 	oneHourThreads map[string]oneHourThread
 	// oneHourFirst holds, per THREAD (keyed like live), the main threads that write at 1 hour from now on
@@ -673,9 +644,6 @@ type Keeper struct {
 	// sweepSubstituted counts pings replaced by extract_llm_sweep's question (see
 	// fireSweepSubstitute), accounted toward `pings` as well, since it IS the ping for that span.
 	sweepSubstituted atomic.Int64
-	// sweepOneHour counts the sweep questions that went out with every marker at 1 hour and were the
-	// 1-hour ping of their wait (#1561). Each is also counted in sweepSubstituted.
-	sweepOneHour atomic.Int64
 	// sweepAskFailed counts a question that left the process but never touched the cache, that
 	// never left, or that panicked: the ordinary ping went out instead.
 	sweepAskFailed atomic.Int64
@@ -707,7 +675,7 @@ func New(o Options) *Keeper {
 		o.Go = func(f func()) { go f() }
 	}
 	return &Keeper{o: o, stop: make(chan struct{}), done: make(chan struct{}),
-		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, headTok: map[string]int64{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, routeLooked: map[string]struct{}{}, oneHourProbes: map[string]oneHourProbe{}, oneHourThreads: map[string]oneHourThread{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
+		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, headTok: map[string]int64{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, oneHourThreads: map[string]oneHourThread{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
 		routeFails: map[string]int{}, routeTripped: map[string]time.Time{}, credDead: map[string]time.Time{}}
 }
 
@@ -918,13 +886,10 @@ func (k *Keeper) Record(r Record) {
 		return
 	}
 	key := r.Key.id()
-	// A thread that left a free 1-hour probe: this request is its return (onehour.go).
-	model := gjson.GetBytes(body, "model").String() // parsed once: the probe return and the rest of Record use it
-	k.resolveOneHourProbe(key, startedAt, u, usageOK, model, r.PrefixRewritten, r.TouchAtMs > 0)
+	model := gjson.GetBytes(body, "model").String() // parsed once for the rest of Record
 	// An ACCEPTED real request is the next touch (#1350): it ends the tier carried in the stored clock, the
 	// one record of the fact (#1365). A request that failed never gets here, so the record stays. Where this is
-	// never reached (a timeout, a cancel, no Record call) it stays too, and ends an hour after the ping. The
-	// thread's index entry went with resolveOneHourProbe above: it only says where to look.
+	// never reached (a timeout, a cancel, no Record call) it stays too, and ends an hour after the ping.
 	alias := r.TouchAlias
 	if alias == "" && (r.Store != nil || r.TouchAtMs > 0) {
 		alias = apply.TouchAliasFor(r.Key.Tenant, body, r.Provider)
@@ -1091,7 +1056,6 @@ func (k *Keeper) Record(r Record) {
 	guard := pol.WaitPlan && pol.On() && provider != bschemas.OpenAI
 	planned := guard && !ttl1h && pol.Idle < OneHourIdleFloor
 	wait, planBaseWait := "", ""
-	oneHour, planPings, mayProbe := false, 0, false
 	if guard {
 		// The host's reading of this turn's own body joins only where the plan changes the count (#1227).
 		var open *TaskCounts
@@ -1121,16 +1085,6 @@ func (k *Keeper) Record(r Record) {
 			pings = max(pings, pol.WaitPings(planBaseWait, IsSubagentThread(threadID)))
 		}
 		pol.MaxPings = pings
-		// 1-hour-on-wait (#1243), MAIN AGENT ONLY: on a LONG wait the one ping carries every marker at 1
-		// hour, and it is the only ping of the wait (no 59-minute ping). A short wait and every subagent
-		// thread keep the plan above, as auto.
-		// A route where the switch was seen to cost a rewrite is skipped.
-		if pol.OneHourOnWait && LongWait(wait, IsSubagentThread(threadID)) && !k.oneHourBlocked(provider, r.Endpoint, route, model) {
-			planPings = pol.MaxPings
-			pol.MaxPings = 1
-			oneHour = true
-			mayProbe = ProbeWait(wait, IsSubagentThread(threadID))
-		}
 	}
 	// A keeper-OWNED copy, not the slice serve just used. It costs one allocation per tracked
 	// session — and tracked sessions are gated down to a handful — in exchange for being able to
@@ -1148,7 +1102,7 @@ func (k *Keeper) Record(r Record) {
 	if emitter == nil {
 		emitter = components.NopEmitter{}
 	}
-	pingUSD, missUSD := k.projectedPingAndMissUSD(model, prefix, route, r.Endpoint, ttl1h || missAtOneHour(pol, oneHour, IsSubagentThread(threadID)), headOf(pol, ttl1h, oneHour, head))
+	pingUSD, missUSD := k.projectedPingAndMissUSD(model, prefix, route, r.Endpoint, ttl1h || missAtOneHour(pol, IsSubagentThread(threadID)), headOf(pol, ttl1h, head))
 	e := &kaEntry{
 		key: r.Key, tenant: r.Key.Tenant, session: session, client: r.Client, thread: threadID, startedAt: startedAt, gapStart: startedAt,
 		cred: r.Cred, touchAlias: r.TouchAlias,
@@ -1158,9 +1112,6 @@ func (k *Keeper) Record(r Record) {
 		provider: provider, model: model, route: route, preset: r.Preset,
 		identity: r.Identity, pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
 		wait:         wait,
-		oneHour:      oneHour,
-		mayProbe:     mayProbe,
-		planPings:    planPings,
 		recordedReal: time.Now(),
 		toolUseNames: r.ToolUseNames, usageOK: usageOK, terminal: terminalFor(k.o.TerminalTools, r.ToolUseIncomplete), endsAtText: provider != bschemas.OpenAI && endsAtTextTurn(body),
 		pingUSD: pingUSD,
@@ -1377,19 +1328,19 @@ func mixedHead(prev int64, u Usage, usageOK bool) int64 {
 // tail only for a head-TTL thread on the 5-minute ping plan: the ping gap is shorter than 5 minutes, so the
 // 1-hour head lives at every miss that ping can prevent. A 1-hour thread, a 1-hour ping plan or an entry with no
 // remembered head keeps the whole-prefix price (the head's own expiry is then what a ping protects).
-func headOf(pol Policy, ttl1h, oneHourPing bool, head int64) int64 {
-	if head <= 0 || ttl1h || oneHourPing || !pol.HeadTTL1h || pol.Idle >= OneHourIdleFloor {
+func headOf(pol Policy, ttl1h bool, head int64) int64 {
+	if head <= 0 || ttl1h || !pol.HeadTTL1h || pol.Idle >= OneHourIdleFloor {
 		return 0
 	}
 	return head
 }
 
 // missAtOneHour says whether a miss on this entry would rewrite at the 1-hour tier though the provider has
-// not billed it so yet: the policy writes at 1 hour (HeadTTL1h; OneHourAlways on a main thread) or plans the 1-hour ping.
+// not billed it so yet: the policy writes at 1 hour (HeadTTL1h; OneHourAlways on a main thread).
 // The dearer rate keeps the guard on the cautious side.
-func missAtOneHour(pol Policy, oneHourPing, subagent bool) bool {
+func missAtOneHour(pol Policy, subagent bool) bool {
 	// OneHourAlways is the MAIN agent only: a subagent keeps the 5-minute cache, so its miss is a 5-minute rewrite.
-	return pol.HeadTTL1h || (pol.OneHourAlways && !subagent) || oneHourPing
+	return pol.HeadTTL1h || (pol.OneHourAlways && !subagent)
 }
 
 // verdict is the value rule for this entry's own plan: its planned ping count against one miss
@@ -1652,9 +1603,6 @@ func (k *Keeper) Sweep(now time.Time) int {
 			}
 			continue
 		}
-		if e.substituteRunning {
-			continue // the follow-up waits for the question (#1561); it goes at the next sweep after it returns
-		}
 		if !e.due(now) || k.inflight[key] > 0 {
 			continue
 		}
@@ -1688,7 +1636,7 @@ func (k *Keeper) Sweep(now time.Time) int {
 		due = append(due, pingJob{e: e, raw: raw, hdr: e.hdr.Clone(), key: e.key, ref: e.ref,
 			route: e.route, provider: e.provider, model: e.model,
 			tenant: e.tenant, session: e.session, thread: e.thread, st: e.st, emitter: e.emitter, touchAlias: e.touchAlias,
-			ping: e.pings, prevStartedAt: prevStartedAt, gapStart: e.gapStart, oneHour: e.oneHour, mayProbe: e.mayProbe})
+			ping: e.pings, prevStartedAt: prevStartedAt, gapStart: e.gapStart})
 	}
 	k.mu.Unlock()
 
@@ -1730,19 +1678,10 @@ type pingJob struct {
 	// extra marks the one extra sweep question after the last planned ping (kaEntry.extraDue): it sends
 	// the question or nothing, never an ordinary ping.
 	extra bool
-	// oneHour is e.oneHour, copied out under the lock. oneHourSent is set in fire when the body really
-	// went out relabelled (a body with no marker goes out as it is), and read by record1.
-	oneHour, oneHourSent bool
-	// mayProbe is e.mayProbe, copied out under the lock.
-	mayProbe bool
 	// sentOneHour is set in fire (and Press) from the body that really went out: every breakpoint asked
 	// the 1-hour tier. It is the tier the touch leaves the entry at (RecordCacheTouchAliasTier): a
-	// relabelled 1-hour ping, or a plain ping of a body that already writes at 1 hour.
+	// plain ping of a body that already writes at 1 hour.
 	sentOneHour bool
-	// sweepOneHourTried is set when the sweep question had its turn as the 1-hour ping of this wait (#1561).
-	// Whatever the outcome, the question does not go a second time at 5 minutes: a decline leaves the plain
-	// 1-hour ping, and a question that went out at 5 minutes is followed by it.
-	sweepOneHourTried bool
 	// vary is the output-budget step this ping was actually sent with (Keeper.nextVaryLocked), set
 	// in fire at dispatch time and read by record1 for the audit row.
 	vary int
@@ -1814,48 +1753,9 @@ func (k *Keeper) fire(j pingJob) {
 		k.fireExtra(j)
 		return
 	}
-	// THE SWEEP QUESTION IS THE 1-HOUR PING (#1561). On a 1-hour-on-wait wait, the sweep's question goes with
-	// every marker relabelled to 1 hour, as the 1-hour ping's body is. It is then both the question and the
-	// 5-minute to 1-hour switch, and no second call follows. It renews the same entry the ping renews, so the
-	// strategy is not shortened. Every decline (no question, the cost cap, a text turn, a route that may not
-	// be claimed) leaves the plain 1-hour ping below.
-	if j.oneHour && k.fireOneHourSweep(&j) {
+	if k.fireSubstitute(j) {
 		return
 	}
-	// A summary substitute renews the entry for the lifetime of ITS markers: 5 minutes. On a 1-hour-on-wait
-	// entry that would end the wait with a 5-minute entry, shortening the strategy (CLAUDE.md,
-	// "Keep-alive never shortens the cache strategy"). The summary's request is built by the offload
-	// code, so its markers cannot be relabelled here; instead the summary may take the FIRST ping and the
-	// 1-hour ping follows it. The ping that follows is never substituted.
-	substitute := !j.sweepOneHourTried
-	if j.oneHour && substitute {
-		k.mu.Lock()
-		substitute = !j.e.oneHourSubstituted
-		if substitute {
-			// Raise the count BEFORE the substitute runs, not after it returns: a substitute can run for
-			// minutes, and a sweep that sees pings(1) >= MaxPings(1) meanwhile would retire the entry and
-			// lose the 1-hour ping. The flag also keeps that ping from being substituted.
-			j.e.oneHourSubstituted = true
-			j.e.pol.MaxPings = max(j.e.pol.MaxPings, 2)
-			j.e.rearmLocked()
-		}
-		k.mu.Unlock()
-	}
-	if substitute && k.fireSubstitute(j) {
-		return
-	}
-	if substitute && j.oneHour {
-		// The substitute declined or failed: the ordinary ping below IS the 1-hour ping, and the wait
-		// plans one. Unless the follow-up already went out meanwhile, put the count back.
-		k.mu.Lock()
-		j.e.oneHourSubstituted = false
-		if j.e.pings < 2 {
-			j.e.pol.MaxPings = 1
-			j.e.rearmLocked()
-		}
-		k.mu.Unlock()
-	}
-
 	// Falling through to an ordinary ping needs its own slot — the one above was already
 	// released and only ever covered the eligibility check, not this request.
 	release, err = k.spare(j.key.Tenant)
@@ -1874,38 +1774,6 @@ func (k *Keeper) fire(j pingJob) {
 		k.skipped.Add(1)
 		return
 	}
-	// 1-hour-on-wait (onehour.go): relabel every marker, if this wait may. The route can be off, or
-	// another wait can hold the probe of an unproven route: this wait is then plain auto, with the count
-	// the plan gave at record time. A body with no marker is sent as it is.
-	rk := ""
-	if j.oneHour {
-		k.mu.Lock()
-		rk = oneHourRoute(j.provider, j.e.endpoint, j.route, j.e.model)
-		k.mu.Unlock()
-		if claimed, probe := k.oneHourClaim(rk, j.mayProbe); claimed {
-			if probe {
-				slog.Info("context-guru: 1-hour probe started on an unproven route",
-					"route", rk, "model", j.model, "session", j.session, "thread", j.thread)
-			}
-			if out, relabelled := apply.RelabelAllTTL1h(body, j.provider); relabelled {
-				if len(out) == 0 || len(body) == 0 || &out[0] != &body[0] {
-					zero(body) // the abandoned plaintext copy
-				}
-				body, j.oneHourSent = out, true
-			}
-			if !j.oneHourSent {
-				k.oneHourRelease(rk, "the body had no marker to relabel") // no probe was sent
-			}
-		} else {
-			k.mu.Lock()
-			j.e.oneHour = false
-			if j.e.planPings > j.e.pol.MaxPings {
-				j.e.pol.MaxPings = j.e.planPings
-				j.e.rearmLocked()
-			}
-			k.mu.Unlock()
-		}
-	}
 	j.sentOneHour = apply.AllBreakpointsAskExtendedTTL(body)
 	start := k.now()
 	ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
@@ -1923,9 +1791,6 @@ func (k *Keeper) fire(j pingJob) {
 	ms := float64(k.now().Sub(start).Microseconds()) / 1000.0
 	k.pings.Add(1)
 	if err != nil {
-		if j.oneHourSent {
-			k.oneHourRelease(rk, "the ping failed") // a failed probe proves nothing
-		}
 		k.failed.Add(1) // a transport error: counted, not stopped, not a breaker failure
 		retry := k.giveBackFailedPing(j)
 		slog.Debug("context-guru: cache keep-alive ping failed",
@@ -1941,9 +1806,6 @@ func (k *Keeper) fire(j pingJob) {
 			k.recordTimedOut(j, ms)
 		}
 		return
-	}
-	if j.oneHourSent {
-		k.judgeOneHour(j, status, u, start)
 	}
 	if status >= 200 && status < 300 && (u.CacheRead > 0 || max(u.CacheWrite, u.CacheWrite1h) > 0) {
 		// A ping that READ the entry refreshed it, and one that MISSED and re-wrote it started a fresh
@@ -2190,7 +2052,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 			// — tagged on the ping's own row, never on the real request it later rescues, since
 			// only the ping's policy resolution ever consults the strategy list.
 			Strategy:   appliedStrategy,
-			FreshInput: u.FreshInput, CacheWrite1h: u.CacheWrite1h, OneHour: j.oneHourSent,
+			FreshInput: u.FreshInput, CacheWrite1h: u.CacheWrite1h,
 			// What the ping actually asked for, so the row says it rather than reading as a
 			// request with no output budget. The audit trail is the reason these rows exist; a
 			// column that is blank because nobody filled it in is the same defect at a smaller
@@ -2346,7 +2208,9 @@ type Stats struct {
 	// was busy, the summary declined (the sweep does not ask after it), or the question declined or
 	// failed. Each of those also counts under its own substitute reason.
 	SweepSubstituted int64 `json:"keepalive_sweep_substituted"`
-	// SweepOneHour: the questions that were the 1-hour ping (#1561), a subset of SweepSubstituted.
+	// SweepOneHour is always 0 since v0.7.12: no sweep question is the 1-hour ping any more.
+	//
+	// Deprecated: removed in the release after v0.7.12 (N+1).
 	SweepOneHour       int64 `json:"keepalive_sweep_one_hour"`
 	SweepAskFailed     int64 `json:"keepalive_sweep_ask_failed"`
 	SweepOverBudget    int64 `json:"keepalive_sweep_over_budget"`
@@ -2558,7 +2422,6 @@ func (k *Keeper) Stats() Stats {
 		SummarySubstituteRefreshPaid:       k.summarySubstituteRefreshPaid.Load(),
 		SummarySubstituteRefreshNotWorthIt: k.summarySubstituteRefreshNotWorthIt.Load(),
 		SweepSubstituted:                   k.sweepSubstituted.Load(),
-		SweepOneHour:                       k.sweepOneHour.Load(),
 		SweepAskFailed:                     k.sweepAskFailed.Load(),
 		SweepOverBudget:                    k.sweepOverBudget.Load(),
 		SweepExtraAsked:                    k.sweepExtraAsked.Load(),

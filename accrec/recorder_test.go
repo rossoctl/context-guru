@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accwire"
 )
@@ -215,9 +214,9 @@ func TestRecordNamesTheThreadAndKeepsTheFacts(t *testing.T) {
 	req := r.Begin(recMeta(1, "s"), body)
 	var seen string
 	r.OnEnd = func(*accountant.Request, EndRecord) { seen = "ended" }
-	out := r.Record(req, RecordIn{Meta: recMeta(1, "s"), Client: body, Forwarded: body, ThreadID: "main",
-		ReadSets: func(_ bschemas.ModelProvider, _, _, _ string, pinged bool) bool { return true }})
-	if out.Thread != ThreadID("main") || out.NoResult != "" || seen != "ended" || !out.Facts.Provider.ReadSetsTTL {
+	out := r.Record(req, RecordIn{Meta: recMeta(1, "s"), Client: body, Forwarded: body, ThreadID: "main"})
+	// Provider.ReadSetsTTL stays false: the recorder no longer sets it (v0.7.12).
+	if out.Thread != ThreadID("main") || out.NoResult != "" || seen != "ended" || out.Facts.Provider.ReadSetsTTL {
 		t.Fatalf("%+v %q", out, seen)
 	}
 }

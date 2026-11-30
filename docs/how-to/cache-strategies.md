@@ -72,11 +72,6 @@ pings of the strategy (2 for `auto`).
   `done` and `retry`.
 - The numbers 8, +3, +1, 20k and 80k are the defaults. You can change them. See
   [the ping count follows the wait](cache-keepalive.md#the-ping-count-follows-what-the-thread-waits-for).
-- A **long wait** is a main agent in `human`, `teammate`, `background` or `unknown`. A tool wait
-  (`own_tool`) is short. A subagent never has a long wait. Only `1-hour-on-wait` uses this term.
-- A **probe wait** is a main agent in `human` or `unknown`. The wait cause is a guess, and
-  `background` and `teammate` usually return in seconds to minutes. A probe needs a real return 5 to
-  60 minutes later, so only a `human` or `unknown` wait starts it (#2154).
 
 ## Pings and cache lifetime at a glance
 
@@ -121,73 +116,48 @@ and you leave for more than 2 hours.
 
 ### `1-hour-on-wait`
 
-- **Does:** it is `auto`, with one change for a **long wait** of the main agent. The first ping, at
-  the normal time (after 4 minutes), asks for the 1-hour lifetime on every cache marker. It is the
-  **only** ping of that wait. There is no ping at 59 minutes.
-- **Tool waits:** the same as `auto`.
-- **Lifetime:** if the provider grants it, the entry lives 1 hour after the ping.
-  Your next request reads the entry and moves it back to 5 minutes.
-- **Cost trade:** on the gateway we measured, this switch is a read, not a rewrite (15 of 15 runs,
-  2026-11-19). So one read (0.1x) covers a full hour, and no request pays the 2x write.
-- **Pick it when:** you often leave for more than 5 minutes.
+- **Does:** the main agent runs as `auto` (5-minute cache, with pings) until its first **cold rebuild
+  of a big prefix**: at least 150,000 tokens. That rebuild goes out with 1-hour markers, so the proxy
+  writes the whole prompt at 1 hour (2x). From then on, every request of this thread asks for
+  1 hour, and the thread gets **no pings**.
+- **No probe and no 1-hour ping.** The proxy does not send a 1-hour ping, and it does not test a
+  route. The rule holds on every route and model.
+- **Subagents and tool waits:** the same as `auto`. A subagent is never relabelled.
+- **Lifetime:** 1 hour after each request, once the thread has switched.
+- **Cost trade:** every write of a switched thread costs 2x instead of 1.25x. In return, a long wait
+  after the switch costs one read (0.1x) instead of a rebuild (1.25x).
+- **Pick it when:** your main agent has long prompts (150,000 tokens or more) and you often leave for
+  more than 5 minutes.
 
-The proxy checks the grant. It does not assume it. It checks per provider, endpoint, route and model.
+**Why there is no 1-hour ping.** An older version sent one 1-hour ping at the start of a long wait.
+It moved the entry from 5 minutes to 1 hour with a read. That switch depends on the model. We tested
+direct to the gateway on 2026-11-30, with no Cortex or Context Guru in the path:
 
-**The test.** The first `human` or `unknown` wait sends the 1-hour ping as a test. A `background` or
-`teammate` wait never starts the test. On a route that is not yet proven, it keeps the 5-minute pings.
-Only one wait tests a route at a time. The band shows `1h?` (1 hour, not yet proven) until the test ends. There are three outcomes.
-
-| What the proxy sees | What it means | What the proxy does |
+| Test | `claude-haiku-5-5` | `claude-opus-5-5` |
 |---|---|---|
-| The ping reads the prompt and writes almost nothing. You return 5 to 60 minutes later and the prompt is **still cached**. | The provider keeps the 1-hour lifetime. | The route is proven. Every long wait (`human`, `teammate`, `background` or `unknown`) uses the 1-hour ping. The band shows the 1-hour clock without `1h?`. |
-| The ping reads the prompt and writes almost nothing. You return 5 to 60 minutes later and the prompt is **gone** (a rebuild). | The provider **did not keep the 1-hour lifetime**. It quietly gave 5 minutes. | The route is switched off for the life of the proxy. The proxy uses plain `auto` there. It does **not** write at 1 hour: that write would pay more and still lose the prompt after 5 minutes. |
-| The ping itself reads almost nothing and **writes the whole prompt** at 1 hour. | The provider **charged for the switch**: it rewrites the prompt. We expect this on the Anthropic first-party API. We have not tested it. | The route is marked costly. The proxy sends no more 1-hour pings there. The main agent follows the next section. |
+| A read with 1-hour markers on a 5-minute entry. Does the entry live on? | **Yes** (7 of 7 runs) | **No**: the entry went cold (13 of 13 runs) |
+| A 1-hour write. Does the entry live to 15 minutes? | not in this test set | **Yes** (7 of 7 runs), also when a later return carries 5-minute markers |
 
-**The proof is kept.** A proven route stays proven after a restart, for up to 7 days. The proxy
-saves the route name and the time of the proof (no request text). After 7 days the route is unknown
-again and the next long wait tests it. Without the dashboard database, and on a hosted proxy, the proof lives in memory only.
+The main agent is mostly Opus. So the strategy now uses the write, which works on Opus, and not the
+read, which does not. The older 15-of-15 result (2026-11-19) is superseded: the read switch depends on the model.
 
-**A proven route is checked again.** You return 5 to 60 minutes after a 1-hour ping, and the prompt
-is **gone** (a rebuild). The proxy then switches the route off, as in the table, and deletes the saved
-proof. A return that proves nothing (see below) does not switch it off.
+How the switch works:
 
-A ping that failed, landed on an entry that had already expired, or whose usage was neither a free nor a costly switch decides
-nothing. The proxy releases the test, and a later wait tests again.
-
-A return inside 5 minutes, after more than 1 hour, on another model, or after a rewrite of the
-prompt by the client (for example a compaction) proves nothing. The proxy tests again later.
-
-**The sweep question can be the 1-hour ping.** When the sweep (`extract_llm_sweep`) has a question for the
-thread, it goes in place of the 1-hour ping. Every cache marker of the question is set to 1 hour, as in the
-ping. So one call is both the question and the switch to 1 hour, and no second ping follows. This holds for a
-turn that ended with a tool result. The usage of the question judges the switch, as for a ping. After a turn
-that ended with text, no question goes: a request that adds a question does not renew that entry, so the plain
-1-hour ping goes. The same holds when the sweep has no question, or the cost limit refuses it.
-
-If a summary takes the first ping, the 1-hour ping follows it. If the host does not set the markers of the
-question to 1 hour, the 1-hour ping follows the question too, so the wait still ends at 1 hour.
-
-
-#### On a route where the switch is costly
-
-The provider charged for the switch, so 1-hour pings stop on that route. The main agent then does this:
-
-- It runs as `auto` until its first **rebuild of a big prefix**: at least 150,000 tokens.
-- That rebuild goes out with 1-hour markers. The proxy writes the whole prompt at 1 hour (2x).
-- From then on, every request of this thread asks for 1 hour, and the thread gets **no pings**.
-- The thread that found the rewrite does the same from the start.
-
-The proxy decides this before it sends the request. Its last response, ping or summary call is
-older than the entry lifetime, and its last prefix was at least 150,000 tokens. After a
-compaction the real prefix can be smaller than the last one. The rebuild then costs a little more
-than planned.
-
+- **When:** the proxy decides before it sends the request. The thread's last response, ping or summary
+  call is older than the entry lifetime (5 minutes, or 1 hour if that request carried 1-hour markers),
+  and its last prefix was at least 150,000 tokens. After a compaction the real prefix can be
+  smaller than the last one. The rebuild then costs a little more than planned.
 - **Change the size:** `keepalive_one_hour_rebuild_tokens` (default 150,000).
-- **Turn it off:** `-1`. The route then uses plain `auto`.
+- **Turn the rule off:** `-1`. The thread then stays plain `auto`.
 - **Stop:** this mode has its own check. If a request with 1-hour markers writes tokens but the
   provider bills them at 5 minutes, the provider did not keep the 1-hour lifetime. The proxy stops
   this mode for that route and model, and the route uses plain `auto`. A request that wrote nothing
   proves nothing.
+- **A manual ping** on a thread that wrote at 1 hour keeps the 1-hour markers of that request, so it
+  does not shorten the entry.
+
+Old stored data: the saved proof of a route (`cg:1hroute:`) is no longer read or written. The old
+rows end by the disk retention (30 days). Nothing is needed.
 
 ### `1-hour-always`
 
@@ -232,7 +202,7 @@ A subagent has its own cache entry.
 |---|---|
 | `none` | Nothing. |
 | `auto`, `1-ping`, `2-ping` | Pings on a 5-minute entry, as in the table above: up to 8 for `own_tool`, base for every other wait. The prefix must be 20k tokens or more. |
-| `1-hour-on-wait` | The same as `auto`. The 1-hour ping and the 1-hour markers never apply to a subagent. |
+| `1-hour-on-wait` | The same as `auto`. The 1-hour markers never apply to a subagent. |
 | `1-hour-always` | The same as `auto`. The subagent keeps the 5-minute lifetime and the pings. |
 | `1-hour-head` | The 1-hour head on a request body of 200,000 bytes or more (about 50,000 tokens). No ping. |
 | `30-min-ping` | As for the main agent (OpenAI). |
@@ -260,7 +230,6 @@ against `auto`.
 | How long a subagent lives | Median 1.2 minutes. 90% live 14.2 minutes or less. | Median 24.7 minutes. 90% live 180 minutes or less. |
 | Gaps of 5 to 60 minutes | 0.4% of all gaps | 7.9% of all gaps |
 | 1-hour writes from the first request | **37.6% more expensive**. 382 of 387 threads worse. All 7 tenants worse. The 1-hour premium is $41.94 of $142.31. | **13.6% cheaper**, but 32 of 43 threads are worse. |
-| One 1-hour ping on a long wait | 2.8% cheaper | 10.0% cheaper |
 | 1-hour writes after a rebuild of 150,000 tokens or more | 0.6% more expensive (1 thread switched) | 13.7% cheaper |
 
 - Details: [the subagent simulation in #1261](https://github.com/rossoctl/context-guru/issues/1261#issuecomment-7081747363). The table counts each subagent thread as one unit. The code applies none of these variants to subagents today.
@@ -271,27 +240,25 @@ against `auto`.
 ## What the 1-hour options cost: simulations
 
 These are **simulations on real traffic, not live measurements.** They count the main agent only.
-They assume a provider where the switch is a read (Bedrock). Each result is the change in cost
-against `auto`, at each model's input price.
+They assume a model where a 5-minute to 1-hour read keeps the entry (`claude-haiku-5-5` on Bedrock).
+`claude-opus-5-5` does not behave this way, so the rows for the old 1-hour ping do not hold for Opus and
+are removed. Each result is the change in cost against `auto`, at each model's input price.
 
 | Strategy | Hosted traffic (97 main sessions, 16 tenants) | Owner's laptop (33 main sessions) |
 |---|---|---|
-| `1-hour-on-wait` | **24% cheaper**. 44 sessions better, 8 worse. No tenant is worse. | **36% cheaper**. 11 better, 0 worse. |
-| `1-hour-on-wait` on a costly route (150,000-token rule) | **12% cheaper**. 12 better, 12 worse. | **25% cheaper**. 4 better, 2 worse. |
+| `1-hour-on-wait` (150,000-token rule) | **12% cheaper**. 12 better, 12 worse. | **25% cheaper**. 4 better, 2 worse. |
 | `1-hour-always` | **22% more expensive**. 20 better, **77 worse**. | 25% cheaper. 7 better, 26 worse. |
 
-- On the costly route, the result is 15% (hosted) to 18% (laptop) above `1-hour-on-wait` on a free
-  switch. The reason: it pays the full rebuild until its first big rebuild.
+- The 150,000-token rule pays the full rebuild until its first big rebuild. That is why it saves less than an
+  old 1-hour ping would have on a model where the read switch works.
 - `1-hour-always` on hosted traffic: the 1-hour price premium is $359.02. That is 39% of the cost.
-- **Anthropic first-party API: not tested.** One outside report (Sonnet 5.5 and Opus 5.5, one run each) says the switch rewrites the whole
-  prompt there. We have not reproduced it. We have no first-party key to check this.
+- **Anthropic first-party API: not tested.** We have no first-party key. The measurements on this page come from
+  the gateway.
 - Only aggregates are shown. Details: [#1243](https://github.com/rossoctl/context-guru/issues/1243#issuecomment-7037261430)
   and [#1261](https://github.com/rossoctl/context-guru/issues/1261). The `1-hour-on-wait` and `1-hour-always` rows come from [this table in #1261](https://github.com/rossoctl/context-guru/issues/1261#issuecomment-7076076690).
 
 ## What the band and the status line show
 
-- **A 1-hour clock** after a 1-hour ping, a thread in the 1-hour mode, or a 1-hour request.
-- **`1h?`** The clock is a 1-hour ping on a route that the proxy has not yet proven. Your return
-  tests it.
-- **No Ping button** while the clock is on a 1-hour ping. A manual ping uses 5-minute markers and
-  would move the entry back to 5 minutes. The status line has no Ping button.
+- **A 1-hour clock** after a thread in the 1-hour mode, or a 1-hour request.
+- **The Ping button** on a thread that wrote at 1 hour sends the 1-hour markers of that request, so it
+  keeps the entry at 1 hour. The status line has no Ping button.

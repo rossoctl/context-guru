@@ -75,7 +75,7 @@ func pingOf(r components.KeepAliveReport, u Usage, output int) accountant.Ping {
 		Session: r.Session, ThreadID: r.Thread, Model: r.Model, Host: r.Route,
 		Usage: accountant.CallUsage{Usage: u.Accountant(), Output: output},
 		At:    pingStart(r), Window: r.Window,
-		// The TTL the ping asked: 1 hour for a 1-hour-on-wait ping (every marker relabelled). A plain ping
+		// The TTL the ping asked: 1 hour for a ping that carried 1-hour markers (none since v0.7.12). A plain ping
 		// leaves it 0 (not known): the library then judges the entry by the previous request's markers.
 		TTL: oneHourIf(r.OneHour),
 	}

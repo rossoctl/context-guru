@@ -58,7 +58,8 @@ import (
 //
 // The head-only shape protects only `tools` and `system`, a small part of a Claude Code prompt
 // that other sessions keep warm anyway. The message history stays on the 5-minute tier. For long
-// waits use the `1-hour-on-wait` strategy (RelabelAllTTL1h below), which relabels the keep-alive ping.
+// waits use the `1-hour-on-wait` strategy (fallback D): the main thread writes its first cold rebuild of a big
+// prefix at 1 hour (RelabelAllTTL1h below) and gets no pings after it.
 //
 // Fails open: any parse trouble returns the input untouched.
 
@@ -175,10 +176,10 @@ func headPrefixTokens(body []byte) int {
 }
 
 // RelabelAllTTL1h re-labels EVERY existing cache breakpoint of a body as a one-hour entry: tools,
-// system and messages. Two callers use it. The keeper uses it on the keep-alive PING body of
-// `1-hour-on-wait` (#1243): the ping is the request that switches a cached prompt from 5 minutes to 1 hour,
-// and on the measured gateway that switch is a read. And BodyOpts uses it on a REAL main-thread request in
-// the 1-hour modes D and C (#1261): such a request writes at 1 hour, so nothing is switched.
+// system and messages. BodyOpts uses it on a REAL main-thread request in the 1-hour modes D (1-hour-on-wait)
+// and C (1-hour-always) (#1261): such a request writes at 1 hour, so nothing is switched. The keeper no
+// longer uses it on a keep-alive ping (v0.7.12): a 5-minute to 1-hour READ keeps the entry on Haiku 5.5
+// but not on Opus 5.5 (direct to the gateway, 2026-11-30), so the result depends on the model.
 //
 // The same three constraints as upgradeHeadTTL hold, and each is why this is safe:
 //
@@ -257,6 +258,12 @@ func RelabelAllTTL1h(body []byte, provider bschemas.ModelProvider) (out []byte, 
 // (components.WithOneHourMarkers) it relabels every marker, as the 1-hour ping does, and reports what it did
 // (components.NoteOneHour). The ask the host appends then copies a marker that is already at 1 hour. Without a
 // request, or on a provider with no explicit marker, it returns body as it is. It never changes body in place.
+// Deprecated: since v0.7.12 the keeper never asks for 1-hour markers on a prefix call, so this is inert. It
+// stays so that a host (Cortex) that calls it still builds. Removed in the release after v0.7.12 (N+1).
+//
+// It stays as it is (not a pass-through): it relabels only for a context made by components.WithOneHourMarkers,
+// and the keeper makes none, so it already returns its input unchanged. A host that still sets one keeps
+// a working relabel until N+1.
 func RelabelPrefixBodyForAsk(ctx context.Context, body []byte, provider bschemas.ModelProvider) []byte {
 	if !components.OneHourRequested(ctx) {
 		return body

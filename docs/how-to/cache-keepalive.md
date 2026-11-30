@@ -101,10 +101,11 @@ cache:
 
 - `1-hour-head` asks for the 1-hour cache on `tools` and `system` only, and turns the pings off.
   The message history stays on the 5-minute cache, so it goes cold after 5 idle minutes.
-- `1-hour-on-wait` is `auto`, but on a long wait of the **main agent** the first ping moves the entry to 1 hour and is
-  the only ping. On a route where that switch costs a rewrite, it stops the 1-hour pings there instead. A main thread then switches to 1
-  hour at its first cold rebuild of a prefix of at least `keepalive_one_hour_rebuild_tokens` (150,000; `-1` turns it off), with no pings
-  after. A manager's stored strategy can switch it on too (`one_hour_on_wait`). Opt-in; no default changes.
+- `1-hour-on-wait` is `auto` until the **main agent** has its first cold rebuild of a prefix of at least
+  `keepalive_one_hour_rebuild_tokens` (150,000; `-1` turns it off). That rebuild is written at 1 hour, and
+  the thread then writes at 1 hour with no pings. There is no probe and no 1-hour ping: a 5-minute to 1-hour
+  read keeps the entry on Haiku 5.5 but not on Opus 5.5 (direct to the gateway, 2026-11-30). A manager's stored
+  strategy can switch it on too (`one_hour_on_wait`). Opt-in; no default changes.
 - `1-hour-always` writes at 1 hour from the first request of the main agent, with no pings on it.
   **On most users it does not pay off:** hosted, 97 main sessions, +22% cost against `auto`, 77 worse, the premium 39% of
   the cost; the owner's laptop -25%. It is an explicit opt-in (`keepalive_one_hour_always`), never a default. A manager's stored strategy can set it too (`one_hour_always`), for local and hosted installs alike, with the same warning: a manager sets it knowingly, and it only turns the mode on.

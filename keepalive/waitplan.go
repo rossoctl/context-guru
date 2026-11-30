@@ -63,42 +63,18 @@ func WindowsApply(cause string, subagent bool) bool {
 	return true
 }
 
-// LongWait reports whether a thread that waits for cause waits long enough for the 1-hour-on-wait
+// LongWait reports whether a thread that waits for cause waits long enough for the old 1-hour-on-wait
 // ping (#1243): the MAIN agent, waiting for a person, a teammate, background work, or a cause the proxy
-// cannot name. MAIN AGENT ONLY: a subagent thread is never a long wait here, whatever its cause, and
-// keeps auto's 5-minute pings. A tool wait, a retry and a finished thread are short or over. The
-// classification is waitcause's. This only groups its values.
+// cannot name.
 //
-// On a route PROVEN to grant the 1-hour tier, every long wait gets the 1-hour ping. Whether a wait may
-// START the probe of an unproven route is a narrower question: see ProbeWait.
+// Deprecated: since v0.7.12 nothing calls it. 1-hour-on-wait is fallback D (onehour.go) and sends no ping.
+// Removed in the release after v0.7.12 (N+1).
 func LongWait(cause string, subagent bool) bool {
 	if subagent {
 		return false
 	}
 	switch cause {
 	case waitcause.WaitingHuman, waitcause.WaitingBackground, waitcause.WaitingTeammate, waitcause.WaitingUnknown, "":
-		return true
-	}
-	return false
-}
-
-// ProbeWait reports whether a wait may start the 1-hour PROBE of a route not yet proven (#2154): the
-// MAIN agent, waiting for a person or a cause the proxy cannot name. The probe needs a real return
-// 5 to 60 minutes later to prove the route. The wait cause is a heuristic, and background work and a
-// teammate usually return in seconds to minutes, so a probe on them would often prove nothing.
-//
-// BEHAVIOR CHANGE (#2154). Affects: every main thread on a strategy with OneHourOnWait set, that waits
-// on open background work or a teammate, on a route not yet proven. Old: that wait started the probe.
-// New: it keeps the 5-minute plan, like a tool wait. On a PROVEN route nothing changes: it still gets
-// the 1-hour ping. To turn off: use the auto strategy, or revert this rule to re-add
-// waitcause.WaitingBackground and waitcause.WaitingTeammate. Needs a human developer's yes before merge
-// (see CLAUDE.md, "No behavior change for an edge case").
-func ProbeWait(cause string, subagent bool) bool {
-	if subagent {
-		return false
-	}
-	switch cause {
-	case waitcause.WaitingHuman, waitcause.WaitingUnknown, "":
 		return true
 	}
 	return false

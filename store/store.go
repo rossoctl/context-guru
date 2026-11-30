@@ -238,6 +238,9 @@ const (
 	// is overwritten with "0"). Metadata only. It is a fact about the route, not a session, so the key
 	// carries no session id (a global namespace). PINNED: losing the record sends the next long wait
 	// back to a probe, which keeps the route on the plain 5-minute plan for hours.
+	//
+	// UNUSED since v0.7.12: the probe is gone, nothing writes or reads these rows. The old rows end by the
+	// disk retention (30 days, swept hourly). The name stays until the release after v0.7.12 (N+1).
 	RouteProofPrefix = "cg:1hroute:"
 	// SumPrefix is summarize's per-session checkpoint: the exact summary text, the span it
 	// covers, and that span's hash.

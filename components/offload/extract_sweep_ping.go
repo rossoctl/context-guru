@@ -89,9 +89,11 @@ type SweepPingWait struct {
 	// answers its per-ping cost ceiling admits (#132). The sweep then asks that many and leaves the rest
 	// of the candidates unasked, counted as sweep_over_ask_cap. 0 = no limit beyond max_ask_batches.
 	MaxBatches int
-	// OneHour asks the question to carry every cache marker at 1 hour, because it stands in for the 1-hour
-	// ping of a 1-hour-on-wait wait (#1561). The relabel is the one the ping uses. SweepPingResult.OneHourSent
-	// says whether it really happened: a host asker that does not relabel leaves it false.
+	// OneHour asks the question to carry every cache marker at 1 hour. The relabel is the one the old 1-hour
+	// ping used. SweepPingResult.OneHourSent says whether it really happened.
+	//
+	// Deprecated: since v0.7.12 the keeper never sets it (no sweep question is the 1-hour ping). Removed in the
+	// release after v0.7.12 (N+1).
 	OneHour bool
 }
 
@@ -119,7 +121,9 @@ type SweepPingResult struct {
 	// sends the ordinary ping: the call never left, or failed before using the cache.
 	Substituted bool
 	// OneHourSent is true when SweepPingWait.OneHour was set and every question that went out carried its
-	// markers at 1 hour. The keeper then books the call as the 1-hour switch and sends no 1-hour ping.
+	// markers at 1 hour.
+	//
+	// Deprecated: since v0.7.12 the keeper never reads it. Removed in the release after v0.7.12 (N+1).
 	OneHourSent bool
 	// Held is true when the model's reply parsed and the answer is now held for this thread.
 	Held bool

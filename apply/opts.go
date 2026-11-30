@@ -120,8 +120,8 @@ type Opts struct {
 	// touches shared behaviour.
 	HeadTTL1h bool
 	// OneHourFirst asks the host whether THIS request must carry the 1-hour tier on EVERY existing cache
-	// breakpoint (tools, system and messages): the 1-hour-on-wait strategy on a route where the switch from 5
-	// minutes costs a rewrite, so the main thread writes at 1 hour from its first request (#1261). It is
+	// breakpoint (tools, system and messages): 1-hour-always (from the first request) or 1-hour-on-wait (from the
+	// first cold rebuild of a big prefix), so the main thread writes at 1 hour (#1261). It is
 	// asked at the end of apply, once the thread and the session are known, with the model of the FINAL
 	// body (the one the keeper keys its route state by) and whether the body declares tools. It adds no breakpoint and changes no other request. nil never relabels.
 	OneHourFirst func(session, threadID, model string, toolsDeclared bool) bool

@@ -83,9 +83,6 @@ func newKeeper(h *Handler) *keeper {
 	o := keepalive.Options{}
 	if h != nil {
 		o.TerminalTools = h.opts.TerminalTools
-		// The proof that a route grants the 1-hour tier is a fact about the route, not a tenant: the
-		// process store, which has the disk copy when the dashboard database is on, keeps it (#1514).
-		o.RouteStore = h.store
 	}
 	return newKeeperWith(h, o)
 }
@@ -468,11 +465,6 @@ func (h *Handler) oneHourFirstFor(r *reqInfo) func(session, threadID, model stri
 			return pol
 		}, r.tn.ID, session, threadID, r.provider, r.endpoint, r.route, model, toolsDeclared)
 	}
-}
-
-// readSetsTTL is Keeper.ReadSetsTTL, nil-safe for a deployment with no keep-alive.
-func (k *keeper) readSetsTTL(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool {
-	return k != nil && k.Keeper != nil && k.Keeper.ReadSetsTTL(provider, endpoint, route, model, pinged)
 }
 
 // canSweepAtPing reports whether the sweep can ask its question at a keep-alive ping of a thread of this
