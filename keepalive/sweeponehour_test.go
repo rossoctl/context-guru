@@ -462,6 +462,8 @@ func TestSlowOneHourQuestionKeepsTheEntryForTheFollowUp(t *testing.T) {
 				if n != 0 || fd.n() != 0 {
 					t.Errorf("a ping followed a question that was the 1-hour ping (%d, %d)", n, fd.n())
 				}
+				// This check is skipped when the entry is already retired, as it is here. The give-back of the
+				// count is covered by TestSweepQuestionIsTheOneHourPing.
 				if e, ok := k.Entry(sess1); ok && e.Policy.MaxPings > 1 {
 					t.Errorf("the count was not put back: %+v", e.Policy)
 				}

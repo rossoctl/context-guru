@@ -583,9 +583,12 @@ func (k *Keeper) askSweep(j *pingJob, oneHour bool) (substituted bool) {
 		// THE OVERLAP: with the count raised, the follow-up is due at dispatch + Idle, and a question may run
 		// longer (up to 300 s). substituteRunning holds the follow-up back until the question returns, so a
 		// relabelled question is never followed by a second call. A follow-up that is late goes at the next
-		// sweep, and is never dropped: the hold deadline is (MaxPings+1) x Idle from the record, 720 s at the
-		// defaults, and a question ends 540 s after the record at the latest. The summary substitute had the
-		// same window before. It needs no guard: its follow-up is wanted anyway, and may go while it runs.
+		// sweep, and is not dropped: the hold deadline is (MaxPings+1) x Idle from the record, 720 s at the
+		// defaults, and a question ends 540 s after the record at the latest. That holds only while
+		// 2 x Idle is more than the 300 s question bound, that is Idle above 150 s. With a shorter
+		// keepalive_idle_seconds the hard deadline can release the entry before the question returns.
+		// The summary substitute had the same window before. It needs no guard: its follow-up is wanted
+		// anyway, and may go while it runs.
 		k.mu.Lock()
 		j.e.oneHourSubstituted = true
 		j.e.pol.MaxPings = max(j.e.pol.MaxPings, 2)
