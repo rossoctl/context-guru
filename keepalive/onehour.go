@@ -45,7 +45,10 @@ import (
 //	             windows, the retry window, Entry.TTL1h) believes it.
 //	proven       a main-thread return read comes more than 5 minutes after the probe and still reads the
 //	             prefix: the entry lived, so the tier was granted. From then on the 1-hour ping is sent
-//	             freely and the entry is marked 1-hour.
+//	             freely and the entry is marked 1-hour. With Options.RouteStore the proof is saved and a
+//	             restart loads it (routeproof.go): it lasts oneHourProofLife and ends on any switch-off. A
+//	             return 5 to 60 minutes after a free 1-hour ping on a proven route is judged the same way:
+//	             a cold rebuild switches the route off.
 //	downgrading  that return is a cold rebuild: the entry died at 5 minutes. The route is switched off.
 //	off          the probe itself rewrote the prefix (a costly switch), as above.
 //
@@ -82,9 +85,11 @@ type oneHourProbe struct {
 // oneHourBlocked reports whether the route is switched off. Record uses it: a route that is off gets the
 // plain plan from the start.
 func (k *Keeper) oneHourBlocked(provider bschemas.ModelProvider, endpoint, route, model string) bool {
+	rk := oneHourRoute(provider, endpoint, route, model)
+	k.loadRouteProof(rk)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	st := k.oneHourRoutes[oneHourRoute(provider, endpoint, route, model)]
+	st := k.oneHourRoutes[rk]
 	return st != nil && (st.off || st.costly)
 }
 
@@ -104,9 +109,11 @@ func (k *Keeper) ReadSetsTTL(provider bschemas.ModelProvider, endpoint, route, m
 	if k == nil {
 		return false
 	}
+	rk := oneHourRoute(provider, endpoint, route, model)
+	k.loadRouteProof(rk)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	st := k.oneHourRoutes[oneHourRoute(provider, endpoint, route, model)]
+	st := k.oneHourRoutes[rk]
 	switch {
 	case st != nil && (st.off || st.costly):
 		return false
@@ -120,12 +127,14 @@ func (k *Keeper) ReadSetsTTL(provider bschemas.ModelProvider, endpoint, route, m
 // may. An unknown route may for ONE wait at a time (the probe: probe is true then), and only if the
 // wait may probe (mayProbe, ProbeWait). An off route may not.
 func (k *Keeper) oneHourClaim(rk string, mayProbe bool) (ok, probe bool) {
+	k.loadRouteProof(rk)
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	st := k.oneHourRoutes[rk]
 	if st == nil {
 		if len(k.oneHourRoutes) >= oneHourRoutesMax {
 			k.oneHourRoutes = map[string]*oneHourRouteState{}
+			k.routeLooked = map[string]struct{}{} // a proven route that left the map loads again from the store
 		}
 		st = &oneHourRouteState{}
 		k.oneHourRoutes[rk] = st
@@ -195,12 +204,15 @@ func (k *Keeper) judgeOneHour(j pingJob, status int, u Usage, start time.Time) {
 		k.oneHourThreads[j.key.id()] = th
 		if st != nil && st.proven {
 			e.ttl1h = true // a route proven to grant: from now until the next real request it is a 1-hour session
-		} else {
-			if len(k.oneHourProbes) >= MaxTurnKeys {
-				k.oneHourProbes = map[string]oneHourProbe{}
-			}
-			k.oneHourProbes[j.key.id()] = oneHourProbe{route: rk, provider: j.provider, model: e.model, at: start, prefix: e.prefix}
 		}
+		// The thread's return is judged on a proven route too (#1514): a cold rebuild 5 to 60 minutes after a
+		// free 1-hour ping switches the route off. On a proven route a read changes nothing, and a return that
+		// proves nothing releases nothing (resolveOneHourProbe). The entries are bounded by MaxTurnKeys, as the
+		// probes of unknown routes always were: a thread that never returns leaves its entry until the map starts over.
+		if len(k.oneHourProbes) >= MaxTurnKeys {
+			k.oneHourProbes = map[string]oneHourProbe{}
+		}
+		k.oneHourProbes[j.key.id()] = oneHourProbe{route: rk, provider: j.provider, model: e.model, at: start, prefix: e.prefix}
 		k.mu.Unlock()
 	case read < oneHourCostlyRead*prefix && write >= oneHourCostlyWrit*prefix:
 		k.oneHourMarkCostly(rk, j, "cache_read", u.CacheRead, "cache_write", u.CacheWrite, "cache_write_1h", u.CacheWrite1h,
@@ -268,6 +280,7 @@ func (k *Keeper) oneHourSwitchOff(rk string, provider bschemas.ModelProvider, ro
 		apply.EndTouchTier(t.st, t.alias, apply.RouteTag(t.route))
 	}
 	if first {
+		k.endRouteProof(rk) // the saved proof ends with the route's grant (#1514)
 		slog.Warn("context-guru: no more 1-hour keep-alive pings on this route; the threads fall back to the plain schedule: "+why,
 			append([]any{"provider", string(provider), "route", route, "endpoint", endpoint, "model", model}, kv...)...)
 	}
@@ -313,6 +326,7 @@ func (k *Keeper) resolveOneHourProbe(key string, startedAt time.Time, u Usage, u
 		}
 		k.mu.Unlock()
 		if newly {
+			k.saveRouteProof(p.route)
 			slog.Info("context-guru: 1-hour keep-alive grant proven; the entry outlived 5 minutes after the ping",
 				"route", p.route, "model", p.model, "cache_read", u.CacheRead, "expected_prefix", p.prefix, "gap", gap.String())
 		}
@@ -618,6 +632,7 @@ func (k *Keeper) oneHourMarkCostly(rk string, j pingJob, kv ...any) {
 	endpoint, model := j.e.endpoint, j.e.model
 	k.mu.Unlock()
 	if first {
+		k.endRouteProof(rk) // a costly route no longer holds a free 1-hour grant (#1514)
 		slog.Warn("context-guru: a 1-hour keep-alive ping rewrote the prefix on this route; no more 1-hour pings. "+
 			"A main thread now switches to 1 hour at its first cold rebuild of a big prefix (no pings after)",
 			append([]any{"provider", string(j.provider), "route", j.route, "endpoint", endpoint, "model", model,

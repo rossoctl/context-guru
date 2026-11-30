@@ -83,6 +83,9 @@ func newKeeper(h *Handler) *keeper {
 	o := keepalive.Options{}
 	if h != nil {
 		o.TerminalTools = h.opts.TerminalTools
+		// The proof that a route grants the 1-hour tier is a fact about the route, not a tenant: the
+		// process store, which has the disk copy when the dashboard database is on, keeps it (#1514).
+		o.RouteStore = h.store
 	}
 	return newKeeperWith(h, o)
 }
