@@ -162,6 +162,10 @@ type kaEntry struct {
 	// pingRunning is set while one of e's own pings is out (Sweep sets it, fire clears it), so the extra
 	// request never starts before the last plain ping's response is in.
 	pingRunning bool
+	// substituteRunning is set while a 1-hour sweep question runs in the place of this entry's 1-hour ping
+	// (askSweep). The follow-up 1-hour ping is not due until it returns, so the two calls never overlap.
+	// Guarded by Keeper.mu.
+	substituteRunning bool
 	// oneHour marks an entry whose one planned ping carries every cache marker at the 1-hour tier
 	// (Policy.OneHourOnWait, #1243). Set at record time; cleared if the ping falls back to the plain plan.
 	// The ping is the only ping of that wait (the policy's MaxPings is 1). Guarded by Keeper.mu.
@@ -1647,6 +1651,9 @@ func (k *Keeper) Sweep(now time.Time) int {
 				delete(k.live, key)
 			}
 			continue
+		}
+		if e.substituteRunning {
+			continue // the follow-up waits for the question (#1561); it goes at the next sweep after it returns
 		}
 		if !e.due(now) || k.inflight[key] > 0 {
 			continue

@@ -436,10 +436,14 @@ func TestSlowOneHourQuestionKeepsTheEntryForTheFollowUp(t *testing.T) {
 			proveRoute(k)
 			t0 := clock.now()
 			var retiredDuring bool
+			var midCalls, midPings int
 			asker := &oneHourAsker{honor: honor, usageOfNo: freeQuestion}
 			asker.during = func() {
-				clock.advance(250 * time.Second) // past Idle (240 s)
-				k.Sweep(clock.now())
+				// The question was dispatched at t0+240 s, so the retire line and the follow-up's due time are
+				// t0+480 s. Cross it.
+				clock.advance(500 * time.Second)
+				midCalls = k.Sweep(clock.now())
+				midPings = fd.n()
 				k.mu.Lock()
 				retiredDuring = k.live[sess1.id()] == nil
 				k.mu.Unlock()
@@ -450,8 +454,10 @@ func TestSlowOneHourQuestionKeepsTheEntryForTheFollowUp(t *testing.T) {
 			if retiredDuring {
 				t.Fatal("the entry was retired while the question ran")
 			}
-			now := clock.now()
-			n := k.Sweep(now.Add(240 * time.Second))
+			if midCalls != 0 || midPings != 0 {
+				t.Fatalf("a second call went while the question ran (%d dispatched, %d pings)", midCalls, midPings)
+			}
+			n := k.Sweep(clock.now())
 			if honor {
 				if n != 0 || fd.n() != 0 {
 					t.Errorf("a ping followed a question that was the 1-hour ping (%d, %d)", n, fd.n())
