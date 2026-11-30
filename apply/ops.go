@@ -20,7 +20,16 @@ import (
 // slots can share one wire message (an Anthropic user message with several tool_result blocks).
 // The hash is of the text as the client sent it (components.changesOf).
 func changeID(component string, c components.Change) string {
-	return "cg:" + component + ":" + strconv.Itoa(c.Idx) + ":" + c.Hash
+	return changeIDAt(component, c.Idx, c.Hash)
+}
+
+// changeIDAt is changeID for an index given apart from the change. A change made after a splice names
+// the slot of the body the client sent (the one before the splice), not the shifted index it was
+// reported under: the same message then gets the same ChangeID on the request that asked for the
+// summary and on every request that replays it, so the library replaces the active change and does
+// not count the message twice.
+func changeIDAt(component string, idx int, hash string) string {
+	return "cg:" + component + ":" + strconv.Itoa(idx) + ":" + hash
 }
 
 // OpsFromRun turns a run's per-message changes into accountant operations, in pipeline
@@ -31,8 +40,11 @@ func changeID(component string, c components.Change) string {
 //
 // A reverted or skipped report changed nothing upstream and reports nothing. The first report that
 // changed the message count carries one splice change, mapped to a MessageSplice operation when it
-// covers whole wire messages (else dropped). Every report after it indexes a req.Input that no
-// longer lines up with wire, so those changes are dropped, never guessed.
+// covers whole wire messages (else dropped). Every report after it indexes the req.Input the splice
+// left. A change on a message the splice kept is mapped back to the slot and wire message it came from
+// and reported in the forwarded space, with the ChangeID of the pre-splice slot. A change on the
+// inserted message, or after a splice that was itself dropped or a second splice, cannot be placed and
+// is dropped, never guessed.
 func OpsFromRun(rr components.RunReport, wire []int, applied bool) (ops []accountant.Operation, dropped int) {
 	return opsFromRun(rr, wire, applied, nil)
 }
@@ -52,6 +64,9 @@ func opsFromRun(rr components.RunReport, wire []int, applied bool, keep func(idx
 		for _, c := range r.Changes {
 			if c.Splice != nil {
 				if countChanged {
+					// A second splice: its indexes are in a space this code does not track, so
+					// nothing after it can be placed either.
+					after = nil
 					dropped++
 					continue
 				}
@@ -65,7 +80,7 @@ func opsFromRun(rr components.RunReport, wire []int, applied bool, keep func(idx
 				continue
 			}
 			if after != nil && wire != nil && c.Idx >= 0 && (keep == nil || keep(c.Idx)) {
-				if wi, ok := after.postWire(c.Idx, wire); ok {
+				if wi, p, ok := after.postWire(c.Idx, wire); ok {
 					ops = append(ops, accountant.Operation{
 						Kind:       accountant.KindRewrite,
 						Operator:   accwire.Operator(r.Component),
@@ -73,7 +88,7 @@ func opsFromRun(rr components.RunReport, wire []int, applied bool, keep func(idx
 						At:         accountant.Position{Section: accountant.SectionMessages, Index: wi},
 						SizeBefore: accountant.Size{Bytes: c.BytesBefore},
 						SizeAfter:  accountant.Size{Bytes: c.BytesAfter},
-						ChangeID:   changeID(r.Component, c),
+						ChangeID:   changeIDAt(r.Component, p, c.Hash),
 					})
 					continue
 				}
@@ -108,30 +123,31 @@ type spliceMap struct {
 
 // postWire maps a req.Input index AFTER the splice to the wire index of that message in the body
 // after the splice, which is the space the library expects a later operation in (it undoes the
-// splices of the operations before it). pre is the wire map of the body the pipeline read. It reports
+// splices of the operations before it). It also returns the slot of the body the pipeline read (the
+// ChangeID's index). pre is the wire map of the body the pipeline read. It reports
 // false for a slot inside the inserted range (the summary itself: the splice's own sizes already hold a
 // later rewrite of it) and for a slot that is not in the wire map.
-func (m *spliceMap) postWire(j int, pre []int) (int, bool) {
+func (m *spliceMap) postWire(j int, pre []int) (wireIdx, slot int, ok bool) {
 	var p int
 	switch {
 	case j < m.slot.At:
 		p = j
 	case j < m.slot.At+m.slot.Inserted:
-		return 0, false
+		return 0, 0, false
 	default:
 		p = j - m.slot.Inserted + m.slot.Removed
 	}
 	if p < 0 || p >= len(pre) {
-		return 0, false
+		return 0, 0, false
 	}
 	w := pre[p]
 	if w >= m.wire.At+m.wire.Removed {
-		return w - m.wire.Removed + m.wire.Inserted, true
+		return w - m.wire.Removed + m.wire.Inserted, p, true
 	}
 	if w < m.wire.At {
-		return w, true
+		return w, p, true
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 // spliceOp maps a run's splice, in req.Input (slot) space, to a MessageSplice operation in wire
@@ -228,6 +244,9 @@ func denseAcross(wire []int, at, end int) bool {
 // operation, so the event falls back to the legacy figures rather than publish a figure the bytes
 // do not support.
 func wireSizes(ops []accountant.Operation, inLen, outLen func(i int) (int, bool), inTotal, outTotal int) bool {
+	// opsFromRun maps changes through the FIRST splice and drops everything after a second, so a list it
+	// builds holds at most one splice and "the last" is "the first". A caller that builds a list with
+	// two splices must change both places together.
 	var sp *accountant.MessageSplice
 	spAt := -1
 	for k, o := range ops {

@@ -3,12 +3,14 @@ package apply_test
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 
+	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
@@ -104,8 +106,11 @@ func TestSummarizerWithSearchfoldPassesTheSumCheck(t *testing.T) {
 	}
 }
 
-// The live shape: a checkpoint stored on turn 1 is replayed on every later, longer turn, and searchfold
-// folds the output of the newest tool exchange in the kept tail.
+// The live shape, on ONE accountant tracker kept across the turns, as a host does. Turn 0 is the ask
+// turn: the summary is commissioned, nothing is spliced, and searchfold folds the tool outputs. The
+// next turns replay the checkpoint on longer transcripts, and searchfold folds the same outputs again,
+// now after the splice. The same message must get the same ChangeID on both sides of the splice, or the
+// library holds two active changes for it and the sum check fails.
 func TestReplayedSummaryWithSearchfoldPassesTheSumCheck(t *testing.T) {
 	cfg := pipe(t, "pipeline: [cache_aware_summarizer, searchfold]\ncomponents:\n  cache_aware_summarizer:\n"+
 		"    keep_last_turns: 2\n    min_tokens: 1\n"+
@@ -121,22 +126,28 @@ func TestReplayedSummaryWithSearchfoldPassesTheSumCheck(t *testing.T) {
 			Provider: bschemas.Anthropic, Body: body, Models: components.ModelSpec{Incoming: model},
 		})
 	}
-	run(summSearchfoldBodyN(t, 0))
+	ts := accountant.NewTrackers()
+	check := func(turn string, body []byte, res apply.Result) {
+		t.Helper()
+		t.Logf("%s: ops=%d dropped=%d", turn, len(res.Trace.Ops), res.Trace.OpsDropped)
+		r := libraryResultOn(ts, turn, body, res.Body, res.Trace.Ops)
+		for _, c := range r.Checks {
+			t.Errorf("%s: check %s failed: %s", turn, c.Check, c.Detail)
+		}
+	}
+	ask := summSearchfoldBodyN(t, 0)
+	res := run(ask)
+	if strings.Contains(string(res.Body), "SUMMARY-MARKER") {
+		t.Fatal("the ask turn already spliced")
+	}
+	check("ask", ask, res)
 	offload.WaitForAllSummariesForTest(5 * time.Second)
-	run(summSearchfoldBodyN(t, 0))
-	for turn := 1; turn <= 3; turn++ {
+	for turn := 0; turn <= 3; turn++ {
 		body := summSearchfoldBodyN(t, turn)
 		res := run(body)
 		if !strings.Contains(string(res.Body), "SUMMARY-MARKER") {
 			t.Fatalf("turn %d: the checkpoint was not replayed:\n%.300s", turn, res.Body)
 		}
-		t.Logf("turn %d: ops=%d dropped=%d", turn, len(res.Trace.Ops), res.Trace.OpsDropped)
-		for _, o := range res.Trace.Ops {
-			t.Logf("  op %s at %d splice=%v %d->%d", o.Operator, o.At.Index, o.MessageSplice != nil, o.SizeBefore.Bytes, o.SizeAfter.Bytes)
-		}
-		r := libraryResult(body, res.Body, res.Trace.Ops)
-		for _, c := range r.Checks {
-			t.Errorf("turn %d: check %s failed: %s", turn, c.Check, c.Detail)
-		}
+		check("replay"+strconv.Itoa(turn), body, res)
 	}
 }

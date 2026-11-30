@@ -214,3 +214,31 @@ func TestShiftingSplice(t *testing.T) {
 		}
 	}
 }
+
+// After a second splice (dropped), a later change cannot be placed either: the indexes are in a space the
+// code does not track. It stays dropped, even though the first splice's map would give it a position.
+func TestOpsFromRun_ChangeAfterASecondSpliceStaysDropped(t *testing.T) {
+	rr := spliceReport(1, 1, 1)
+	rr.Components = append(rr.Components, spliceReport(0, 1, 0).Components...)
+	rr.Components = append(rr.Components, components.Report{Component: "mask",
+		Changes: []components.Change{{Idx: 2, BytesBefore: 5, BytesAfter: 1, Hash: "m"}}})
+	ops, dropped := OpsFromRun(rr, []int{0, 1, 2, 3}, true)
+	if len(ops) != 1 || ops[0].MessageSplice == nil || dropped != 2 {
+		t.Fatalf("ops = %+v dropped = %d, want the first splice only and 2 dropped", ops, dropped)
+	}
+}
+
+// The ChangeID of a change after a splice names the slot of the body the client sent, so the same
+// message has the same ChangeID on the request that asked for the summary (no splice) and on a replay.
+func TestOpsFromRun_ChangeIDAfterASpliceIsThePreSpliceSlot(t *testing.T) {
+	ch := components.Change{Idx: 3, BytesBefore: 5, BytesAfter: 1, Hash: "m"}
+	ask := components.RunReport{Components: []components.Report{{Component: "mask", Changes: []components.Change{
+		{Idx: 4, BytesBefore: 5, BytesAfter: 1, Hash: "m"}}}}}
+	askOps, _ := OpsFromRun(ask, []int{0, 1, 2, 3, 4}, true)
+	rr := spliceReport(1, 2, 1) // slots 1..2 become one: client slot 4 is slot 3 now
+	rr.Components = append(rr.Components, components.Report{Component: "mask", Changes: []components.Change{ch}})
+	ops, dropped := OpsFromRun(rr, []int{0, 1, 2, 3, 4}, true)
+	if dropped != 0 || len(ops) != 2 || len(askOps) != 1 || ops[1].ChangeID != askOps[0].ChangeID {
+		t.Fatalf("ask %+v, replay %+v dropped %d: want equal ChangeIDs", askOps, ops, dropped)
+	}
+}
