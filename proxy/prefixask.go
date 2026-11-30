@@ -274,7 +274,7 @@ func (p prefixAsker) AskCovered(ctx context.Context, session string, count int, 
 	if err != nil {
 		return "", components.PrefixUsage{}, err
 	}
-	reply, u, err := p.cli.CompletePrefixed(ctx, body, ask)
+	reply, u, err := p.cli.CompletePrefixed(ctx, apply.RelabelPrefixBodyForAsk(ctx, body, bschemas.Anthropic), ask)
 	return reply, components.PrefixUsage(u), err
 }
 
@@ -296,7 +296,7 @@ func (p prefixAsker) AskRead(ctx context.Context, session string, count int, has
 	if err != nil {
 		return "", components.PrefixUsage{}, "", err
 	}
-	reply, u, err := p.cli.CompletePrefixed(ctx, body, ask)
+	reply, u, err := p.cli.CompletePrefixed(ctx, apply.RelabelPrefixBodyForAsk(ctx, body, bschemas.Anthropic), ask)
 	return reply, components.PrefixUsage(u), readText(prov, body), err
 }
 
@@ -348,7 +348,7 @@ func (p prefixAsker) Ask(ctx context.Context, session, ask string) (string, comp
 	if len(body) == 0 {
 		return "", components.PrefixUsage{}, components.ErrNoPrefix
 	}
-	reply, u, err := p.cli.CompletePrefixed(ctx, body, ask)
+	reply, u, err := p.cli.CompletePrefixed(ctx, apply.RelabelPrefixBodyForAsk(ctx, body, bschemas.Anthropic), ask)
 	return reply, components.PrefixUsage(u), err
 }
 

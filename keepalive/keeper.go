@@ -176,8 +176,9 @@ type kaEntry struct {
 	// recordedReal is the wall-clock time of the record, for the hard deadline: (K+1) x X from the record,
 	// whatever changes K later.
 	recordedReal time.Time
-	// oneHourSubstituted is set when a substitute (a summary or a sweep question) took the place of the
-	// first ping of a 1-hour-on-wait entry. A substitute renews the entry at 5 minutes, which is not the
+	// oneHourSubstituted is set when a substitute (a summary, or a sweep question that went out at 5
+	// minutes) took the place of the first ping of a 1-hour-on-wait entry. A sweep question that went out
+	// at 1 hour is the 1-hour ping itself and does not set it (#1561). A 5-minute substitute renews the entry at 5 minutes, which is not the
 	// 1-hour entry the strategy plans, so the 1-hour ping is planned AFTER it: the entry's MaxPings goes
 	// to 2 and the next ping is the 1-hour ping, with no substitute. Guarded by Keeper.mu.
 	oneHourSubstituted bool
@@ -668,6 +669,9 @@ type Keeper struct {
 	// sweepSubstituted counts pings replaced by extract_llm_sweep's question (see
 	// fireSweepSubstitute), accounted toward `pings` as well, since it IS the ping for that span.
 	sweepSubstituted atomic.Int64
+	// sweepOneHour counts the sweep questions that went out with every marker at 1 hour and were the
+	// 1-hour ping of their wait (#1561). Each is also counted in sweepSubstituted.
+	sweepOneHour atomic.Int64
 	// sweepAskFailed counts a question that left the process but never touched the cache, that
 	// never left, or that panicked: the ordinary ping went out instead.
 	sweepAskFailed atomic.Int64
@@ -1728,6 +1732,10 @@ type pingJob struct {
 	// the 1-hour tier. It is the tier the touch leaves the entry at (RecordCacheTouchAliasTier): a
 	// relabelled 1-hour ping, or a plain ping of a body that already writes at 1 hour.
 	sentOneHour bool
+	// sweepOneHourTried is set when the sweep question had its turn as the 1-hour ping of this wait (#1561).
+	// Whatever the outcome, the question does not go a second time at 5 minutes: a decline leaves the plain
+	// 1-hour ping, and a question that went out at 5 minutes is followed by it.
+	sweepOneHourTried bool
 	// vary is the output-budget step this ping was actually sent with (Keeper.nextVaryLocked), set
 	// in fire at dispatch time and read by record1 for the audit row.
 	vary int
@@ -1799,13 +1807,21 @@ func (k *Keeper) fire(j pingJob) {
 		k.fireExtra(j)
 		return
 	}
-	// A substitute renews the entry for the lifetime of ITS markers: 5 minutes. On a 1-hour-on-wait
+	// THE SWEEP QUESTION IS THE 1-HOUR PING (#1561). On a 1-hour-on-wait wait, the sweep's question goes with
+	// every marker relabelled to 1 hour, as the 1-hour ping's body is. It is then both the question and the
+	// 5-minute to 1-hour switch, and no second call follows. It renews the same entry the ping renews, so the
+	// strategy is not shortened. Every decline (no question, the cost cap, a text turn, a route that may not
+	// be claimed) leaves the plain 1-hour ping below.
+	if j.oneHour && k.fireOneHourSweep(&j) {
+		return
+	}
+	// A summary substitute renews the entry for the lifetime of ITS markers: 5 minutes. On a 1-hour-on-wait
 	// entry that would end the wait with a 5-minute entry, shortening the strategy (CLAUDE.md,
-	// "Keep-alive never shortens the cache strategy"). The substitute's request is built by the offload
-	// code, so its markers cannot be relabelled here (option (a)); instead the substitute may take the
-	// FIRST ping and the 1-hour ping follows it (option (b)). The ping that follows is never substituted.
-	substitute := true
-	if j.oneHour {
+	// "Keep-alive never shortens the cache strategy"). The summary's request is built by the offload
+	// code, so its markers cannot be relabelled here; instead the summary may take the FIRST ping and the
+	// 1-hour ping follows it. The ping that follows is never substituted.
+	substitute := !j.sweepOneHourTried
+	if j.oneHour && substitute {
 		k.mu.Lock()
 		substitute = !j.e.oneHourSubstituted
 		if substitute {
@@ -2322,7 +2338,9 @@ type Stats struct {
 	// (#776), by kind. SweepExtraSkipped counts every extra slot that sent nothing at all: the thread
 	// was busy, the summary declined (the sweep does not ask after it), or the question declined or
 	// failed. Each of those also counts under its own substitute reason.
-	SweepSubstituted   int64 `json:"keepalive_sweep_substituted"`
+	SweepSubstituted int64 `json:"keepalive_sweep_substituted"`
+	// SweepOneHour: the questions that were the 1-hour ping (#1561), a subset of SweepSubstituted.
+	SweepOneHour       int64 `json:"keepalive_sweep_one_hour"`
 	SweepAskFailed     int64 `json:"keepalive_sweep_ask_failed"`
 	SweepOverBudget    int64 `json:"keepalive_sweep_over_budget"`
 	SweepExtraAsked    int64 `json:"keepalive_sweep_extra_asked"`
@@ -2533,6 +2551,7 @@ func (k *Keeper) Stats() Stats {
 		SummarySubstituteRefreshPaid:       k.summarySubstituteRefreshPaid.Load(),
 		SummarySubstituteRefreshNotWorthIt: k.summarySubstituteRefreshNotWorthIt.Load(),
 		SweepSubstituted:                   k.sweepSubstituted.Load(),
+		SweepOneHour:                       k.sweepOneHour.Load(),
 		SweepAskFailed:                     k.sweepAskFailed.Load(),
 		SweepOverBudget:                    k.sweepOverBudget.Load(),
 		SweepExtraAsked:                    k.sweepExtraAsked.Load(),
@@ -2763,7 +2782,7 @@ func (k *Keeper) fireSubstitute(j pingJob) bool {
 		}
 		return k.fireSummarySubstitute(j)
 	case offload.PingSweep:
-		if j.e.endsAtTextLocked(k) {
+		if j.e.endsAtTextLocked(k) || j.sweepOneHourTried {
 			return false // a plain ping, as the strategy plans; the question waits for the extra slot
 		}
 		return k.fireSweepSubstitute(j)
@@ -2772,7 +2791,7 @@ func (k *Keeper) fireSubstitute(j pingJob) bool {
 		if j.e.endsAtTextLocked(k) {
 			return false
 		}
-		return k.fireSummarySubstitute(j) || k.fireSweepSubstitute(j)
+		return k.fireSummarySubstitute(j) || (!j.sweepOneHourTried && k.fireSweepSubstitute(j))
 	}
 	return false
 }

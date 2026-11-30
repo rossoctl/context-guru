@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"context"
 	"hash/fnv"
 	"log/slog"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/tokens"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -248,6 +250,23 @@ func RelabelAllTTL1h(body []byte, provider bschemas.ModelProvider) (out []byte, 
 		return body, false
 	}
 	return next, true
+}
+
+// RelabelPrefixBodyForAsk is the host's half of the 1-hour sweep question (#1561). A host PrefixAsker calls it
+// on the stashed body before it appends the ask. When the caller asked for 1-hour markers
+// (components.WithOneHourMarkers) it relabels every marker, as the 1-hour ping does, and reports what it did
+// (components.NoteOneHour). The ask the host appends then copies a marker that is already at 1 hour. Without a
+// request, or on a provider with no explicit marker, it returns body as it is. It never changes body in place.
+func RelabelPrefixBodyForAsk(ctx context.Context, body []byte, provider bschemas.ModelProvider) []byte {
+	if !components.OneHourRequested(ctx) {
+		return body
+	}
+	out, relabelled := RelabelAllTTL1h(body, provider)
+	components.NoteOneHour(ctx, relabelled)
+	if relabelled {
+		return out
+	}
+	return body
 }
 
 // relabelOps reports the relabel of RelabelAllTTL1h on the MESSAGES section, one rewrite

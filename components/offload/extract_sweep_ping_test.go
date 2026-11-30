@@ -1159,3 +1159,51 @@ func TestThePingGateWriteExcludesTheRealAsk(t *testing.T) {
 		t.Errorf("a write of the whole ask (%d tokens) was accepted: the cap (forced on here) no longer separates the shapes", askTokens)
 	}
 }
+
+// oneHourPingAsker is a host asker that reads the keeper's request for 1-hour markers.
+type oneHourPingAsker struct {
+	*labelAsker
+	honor bool
+	asked atomic.Int64
+}
+
+func (a *oneHourPingAsker) Ask(ctx context.Context, session, ask string) (string, components.PrefixUsage, error) {
+	if components.OneHourRequested(ctx) {
+		a.asked.Add(1)
+		components.NoteOneHour(ctx, a.honor)
+	}
+	return a.labelAsker.Ask(ctx, session, ask)
+}
+
+// #1561: SweepPingWait.OneHour reaches the host asker, and the result says whether the markers went out at 1
+// hour. A host that did not relabel leaves it false; a wait that did not ask never reports it.
+func TestSweepPingOneHourReachesTheAskerAndReportsWhatWentOut(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		oneHour, hon bool
+		wantAsked    int64
+		want         bool
+	}{
+		{"asked and relabelled", true, true, 1, true},
+		{"asked, host did not relabel", true, false, 1, false},
+		{"not asked", false, true, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asker := &oneHourPingAsker{labelAsker: pingAsker(), honor: tc.hon}
+			key, _ := registered(t, shippedSweep(t, ""), "ping-onehour-"+strings.ReplaceAll(tc.name, " ", "-"),
+				asker, newMemStore(), deepCandidates(2))
+			dispatch, _, reason, ok := SweepPingSubstitute(key)
+			if !ok {
+				t.Fatalf("no question offered: %s", reason)
+			}
+			res := dispatch(time.Second, SweepPingWait{WaitingFor: "human", OneHour: tc.oneHour})
+			if !res.Substituted {
+				t.Fatalf("the question did not stand in for the ping: %+v", res)
+			}
+			if asker.asked.Load() != tc.wantAsked || res.OneHourSent != tc.want {
+				t.Errorf("asker saw the request %d times, OneHourSent %v, want %d and %v",
+					asker.asked.Load(), res.OneHourSent, tc.wantAsked, tc.want)
+			}
+		})
+	}
+}

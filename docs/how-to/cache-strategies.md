@@ -157,7 +157,15 @@ nothing. The proxy releases the test, and a later wait tests again.
 A return inside 5 minutes, after more than 1 hour, on another model, or after a rewrite of the
 prompt by the client (for example a compaction) proves nothing. The proxy tests again later.
 
-If a summary or a sweep call takes the first ping, the 1-hour ping follows it.
+**The sweep question can be the 1-hour ping.** When the sweep (`extract_llm_sweep`) has a question for the
+thread, it goes in place of the 1-hour ping. Every cache marker of the question is set to 1 hour, as in the
+ping. So one call is both the question and the switch to 1 hour, and no second ping follows. This holds for a
+turn that ended with a tool result. The usage of the question judges the switch, as for a ping. After a turn
+that ended with text, no question goes: a request that adds a question does not renew that entry, so the plain
+1-hour ping goes. The same holds when the sweep has no question, or the cost limit refuses it.
+
+If a summary takes the first ping, the 1-hour ping follows it. If the host does not set the markers of the
+question to 1 hour, the 1-hour ping follows the question too, so the wait still ends at 1 hour.
 
 
 #### On a route where the switch is costly

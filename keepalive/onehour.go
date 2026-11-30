@@ -176,6 +176,17 @@ const (
 //     thread's return (resolveOneHourProbe).
 //   - Anything else decides nothing, and releases the probe.
 func (k *Keeper) judgeOneHour(j pingJob, status int, u Usage, start time.Time) {
+	k.judgeOneHourCall(j, status, u, start, false)
+}
+
+// judgeOneHourCall is judgeOneHour for a ping or, with question true, for the sweep question that was the
+// 1-hour ping (#1561). A question differs in two ways, and the judgment allows for both.
+//   - It may be several questions (batches), and each reads the prefix again. The read is then a multiple of
+//     the prefix, so "a read under 10% of the prefix" cannot show a rewrite: the first batch rewrote it and the
+//     others read it. The WRITE shows it: a costly switch writes at least half the prefix, whatever was read.
+//   - Each question appends a short bridge that carries a copy of the last marker, so it writes a few tokens
+//     at 1 hour. That is far under the 10% a free switch may write.
+func (k *Keeper) judgeOneHourCall(j pingJob, status int, u Usage, start time.Time, question bool) {
 	k.mu.Lock()
 	e := j.e
 	rk := oneHourRoute(j.provider, e.endpoint, j.route, e.model)
@@ -214,7 +225,7 @@ func (k *Keeper) judgeOneHour(j pingJob, status int, u Usage, start time.Time) {
 		}
 		k.oneHourProbes[j.key.id()] = oneHourProbe{route: rk, provider: j.provider, model: e.model, at: start, prefix: e.prefix}
 		k.mu.Unlock()
-	case read < oneHourCostlyRead*prefix && write >= oneHourCostlyWrit*prefix:
+	case (question || read < oneHourCostlyRead*prefix) && write >= oneHourCostlyWrit*prefix:
 		k.oneHourMarkCostly(rk, j, "cache_read", u.CacheRead, "cache_write", u.CacheWrite, "cache_write_1h", u.CacheWrite1h,
 			"expected_prefix", int64(prefix))
 	default:

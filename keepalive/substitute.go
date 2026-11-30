@@ -279,7 +279,8 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 		// The question is built from the forwarded body, so it carries that body's own markers: a read with
 		// plain markers moves a 1-hour entry back to 5 minutes (the same rule as PingNow). The tier is the one
 		// those markers state, not the one the entry holds.
-		j.touch(provider, startedAt.UnixMilli(), apply.AllBreakpointsAskExtendedTTL(j.raw), oneHourRoute(provider, endpoint, route, model))
+		// A 1-hour question (#1561) went out with every marker relabelled: it leaves the entry at 1 hour.
+		j.touch(provider, startedAt.UnixMilli(), j.sentOneHour || apply.AllBreakpointsAskExtendedTTL(j.raw), oneHourRoute(provider, endpoint, route, model))
 	}
 	var cost float64
 	if priced && !price.Zero() && (u.CacheRead > 0 || u.CacheWrite > 0 || u.Output > 0) {
@@ -294,7 +295,7 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 		e.refreshedAt = startedAt
 		// The substitute renewed the entry at the tier its markers carry (the client's): D must not call the
 		// entry gone from the last request alone.
-		k.noteTouchLocked(j.key.id(), startedAt, cacheLifetime(j.provider, model, apply.AllBreakpointsAskExtendedTTL(j.raw)), u.CacheRead+u.CacheWrite)
+		k.noteTouchLocked(j.key.id(), startedAt, cacheLifetime(j.provider, model, j.sentOneHour || apply.AllBreakpointsAskExtendedTTL(j.raw)), u.CacheRead+u.CacheWrite)
 	}
 	k.mu.Unlock()
 	for {
@@ -312,6 +313,8 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset,
 			Strategy:       appliedStrategy,
 			FreshInput:     u.FreshInput,
+			CacheWrite1h:   u.CacheWrite1h,
+			OneHour:        j.oneHourSent,
 			SweepAnswerUSD: answerUSD,
 			// 0, not pingOutputBudget(route): this call asked for a full answer, not the 1-token read
 			// an ordinary ping would have, so reporting the ping's own budget here would misdescribe
@@ -448,13 +451,50 @@ func (k *Keeper) sweepWaitCause(j pingJob) offload.SweepPingWait {
 // question does not hurt (#422, counted as sweep_model_declined), and its projected cost fits the
 // per-ping ceiling.
 func (k *Keeper) fireSweepSubstitute(j pingJob) (substituted bool) {
+	return k.askSweep(&j, false)
+}
+
+// fireOneHourSweep offers the sweep's question as the 1-hour ping of a 1-hour-on-wait wait (#1561) and
+// reports whether it took the ping. The question then carries every marker at 1 hour, so it is also the
+// 5-minute to 1-hour switch, and no 1-hour ping follows. false leaves the plain 1-hour ping to the caller.
+//
+// It is for the sweep only. A summary keeps the old shape (it takes the first ping and the 1-hour ping
+// follows). After a text turn it asks nothing: a request that appends a question does not renew an entry that
+// ends at a text turn, with 1-hour markers or without (docs/design.md, "Keep-alive: the cache strategy comes
+// first"), and the plain 1-hour ping is the exact request that does.
+func (k *Keeper) fireOneHourSweep(j *pingJob) bool {
+	if j.e.endsAtTextLocked(k) {
+		return false
+	}
+	claim := offload.ClaimPing(thread.Key(j.session, j.thread))
+	defer claim.Release()
+	if claim.Choice != offload.PingSweep && claim.Choice != offload.PingNone {
+		return false // a summary owns this ping
+	}
+	return k.askSweep(j, true)
+}
+
+// askSweep is the question behind fireSweepSubstitute and fireOneHourSweep. With oneHour set, the question
+// must leave the entry at 1 hour: the route is claimed (the same claim the 1-hour ping makes, so a probe of an
+// unproven route is the question itself, and only a wait that may probe starts one), every marker is relabelled,
+// and the usage is judged as a 1-hour switch.
+func (k *Keeper) askSweep(j *pingJob, oneHour bool) (substituted bool) {
 	// Last line of defence: a panic anywhere in the question's bookkeeping leaves the ordinary ping.
+	rk, probe := "", false
+	if oneHour {
+		// Whatever this attempt decides, the old shape does not ask a second time at 5 minutes. Only a route
+		// that cannot be claimed (below) hands the whole ping back to it.
+		j.sweepOneHourTried = true
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			k.sweepAskFailed.Add(1)
 			slog.Error("context-guru: sweep keep-alive question panicked; pinging normally instead",
 				"tenant", tenantLabel(j.tenant), "session", j.session, "thread", j.thread, "panic", r)
 			substituted = false
+			if probe {
+				k.oneHourRelease(rk, "the question panicked")
+			}
 		}
 	}()
 	// No sweep question while the thread waits for its own tool (#858): that span stays warm until the
@@ -493,7 +533,7 @@ func (k *Keeper) fireSweepSubstitute(j pingJob) (substituted bool) {
 			"tenant", tenantLabel(j.tenant), "session", j.session, "estimate_usd", cost, "miss_usd", miss, "cap_usd", ceiling)
 		return false
 	}
-	wait := k.sweepWaitCause(j)
+	wait := k.sweepWaitCause(*j)
 	if allowed < planned {
 		k.sweepBatchesLowered.Add(1)
 		wait.MaxBatches = allowed
@@ -502,10 +542,31 @@ func (k *Keeper) fireSweepSubstitute(j pingJob) (substituted bool) {
 			"tenant", tenantLabel(j.tenant), "session", j.session, "planned", planned, "allowed", allowed,
 			"ceiling_usd", ceiling)
 	}
+	if oneHour {
+		// The route is claimed late, after every cheap decline, so a decline never holds a probe. A claim
+		// that fails (the route is off, the wait may not probe, another wait probes) leaves the old shape to
+		// the caller: nothing here was tried.
+		k.mu.Lock()
+		rk = oneHourRoute(j.provider, e.endpoint, j.route, e.model)
+		k.mu.Unlock()
+		var claimed bool
+		if claimed, probe = k.oneHourClaim(rk, j.mayProbe); !claimed {
+			j.sweepOneHourTried = false
+			return false
+		}
+		if probe {
+			slog.Info("context-guru: 1-hour probe started on an unproven route, by the sweep question",
+				"route", rk, "model", model, "session", j.session, "thread", j.thread)
+		}
+		wait.OneHour = true
+	}
 	start := k.now()
 	res := dispatch(offload.CacheAwareSummarizerCallTimeout(), wait)
 	ms := float64(k.now().Sub(start).Microseconds()) / 1000.0
 	if !res.Substituted {
+		if probe {
+			k.oneHourRelease(rk, "the question did not use the cache") // no probe was sent
+		}
 		// A full slot is counted by the offload side as sweep_concurrency_full. It is not a failed ask.
 		if res.Reason != offload.SweepReasonConcurrencyFull {
 			k.sweepAskFailed.Add(1)
@@ -516,8 +577,14 @@ func (k *Keeper) fireSweepSubstitute(j pingJob) (substituted bool) {
 	}
 	u := Usage{FreshInput: int64(res.FreshInput), CacheRead: int64(res.CacheRead),
 		CacheWrite: int64(res.CacheWrite), Output: int64(res.Output), CacheWrite1h: int64(res.CacheWrite1h)}
-	spent := k.recordSubstitutePing(j, res.Model, u, ms, start, k.sweepAnswerUSD(j, res.Model, u), res.Header)
+	if oneHour {
+		k.settleOneHourQuestion(j, res, u, start, rk, probe)
+	}
+	spent := k.recordSubstitutePing(*j, res.Model, u, ms, start, k.sweepAnswerUSD(*j, res.Model, u), res.Header)
 	k.sweepSubstituted.Add(1)
+	if j.oneHourSent {
+		k.sweepOneHour.Add(1)
+	}
 	// THE guard, as in fire(): a question that wrote more than it read did not match the prefix. The
 	// cache is refreshed by the write, but a repeat would pay the same mismatch, so stop.
 	if u.CacheWrite > u.CacheRead {
@@ -534,4 +601,30 @@ func (k *Keeper) fireSweepSubstitute(j pingJob) (substituted bool) {
 		"cache_read", res.CacheRead, "cache_write", res.CacheWrite, "output", res.Output,
 		"cost_usd", spent, "ms", ms)
 	return true
+}
+
+// settleOneHourQuestion applies what the 1-hour question did, before it is booked (#1561). Call order matters:
+// the judgment reads the entry's last refresh, which the booking moves.
+//
+//   - It went out at 1 hour (res.OneHourSent): it is the 1-hour ping. The job says so (oneHourSent, sentOneHour),
+//     so the booking and the cache clock carry the 1-hour tier, and the usage is judged as the switch of a
+//     ping is. The wait's state is already right: one planned ping, spent.
+//   - It went out at 5 minutes (a host asker that did not relabel): the entry is at 5 minutes. This is the old
+//     shape, and the 1-hour ping must follow. A probe, if this call held one, proved nothing and is released.
+func (k *Keeper) settleOneHourQuestion(j *pingJob, res offload.SweepPingResult, u Usage, start time.Time, rk string, probe bool) {
+	if res.OneHourSent {
+		j.oneHourSent, j.sentOneHour = true, true
+		k.judgeOneHourCall(*j, http.StatusOK, u, start, true)
+		return
+	}
+	if probe {
+		k.oneHourRelease(rk, "the question was not relabelled to 1 hour")
+	}
+	slog.Warn("context-guru: the sweep question was asked to carry 1-hour markers and did not; the 1-hour ping follows it",
+		"session", j.session, "thread", j.thread)
+	k.mu.Lock()
+	j.e.oneHourSubstituted = true
+	j.e.pol.MaxPings = max(j.e.pol.MaxPings, 2)
+	j.e.rearmLocked()
+	k.mu.Unlock()
 }
