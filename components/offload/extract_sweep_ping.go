@@ -89,6 +89,10 @@ type SweepPingWait struct {
 	// answers its per-ping cost ceiling admits (#132). The sweep then asks that many and leaves the rest
 	// of the candidates unasked, counted as sweep_over_ask_cap. 0 = no limit beyond max_ask_batches.
 	MaxBatches int
+	// OneHour asks the question to carry every cache marker at 1 hour, because it stands in for the 1-hour
+	// ping of a 1-hour-on-wait wait (#1561). The relabel is the one the ping uses. SweepPingResult.OneHourSent
+	// says whether it really happened: a host asker that does not relabel leaves it false.
+	OneHour bool
 }
 
 // SweepPingInfo is what a registered candidate looks like before the question is sent, for the
@@ -114,6 +118,9 @@ type SweepPingResult struct {
 	// wrote it). The keeper then counts it as the ping for this idle span. False means the keeper
 	// sends the ordinary ping: the call never left, or failed before using the cache.
 	Substituted bool
+	// OneHourSent is true when SweepPingWait.OneHour was set and every question that went out carried its
+	// markers at 1 hour. The keeper then books the call as the 1-hour switch and sends no 1-hour ping.
+	OneHourSent bool
 	// Held is true when the model's reply parsed and the answer is now held for this thread.
 	Held bool
 	// Offered, Proposed and ProposedTokens describe the answer: candidates asked, drops voted for,
@@ -641,6 +648,10 @@ func (cand *sweepPingCandidate) ask(cands []sweepCand, collected *components.Rep
 	// A DETACHED sink: this call belongs to no request. A chained one would double-charge the request
 	// whose context this inherited. Same as the summarizer's keep-alive substitute.
 	ctx, sink := cheapmodel.WithDetachedSink(ctx)
+	var oneHour *components.OneHourAsk
+	if wait.OneHour {
+		ctx, oneHour = components.WithOneHourMarkers(ctx)
+	}
 	c.Ctx = ctx
 	req := &bschemas.BifrostChatRequest{Input: cand.input}
 	// THE QUESTIONS, in sequence, over the same cached prefix, under the one slot and claim this function and
@@ -682,6 +693,7 @@ func (cand *sweepPingCandidate) ask(cands []sweepCand, collected *components.Rep
 	if res.Model == "" {
 		res.Model = c.ModelName
 	}
+	res.OneHourSent = oneHour.AllRelabelled()
 	// The provider touched the prefix if it read or wrote any of it. That refreshed the TTL, which is
 	// all a ping is for, so the keeper counts this as the ping.
 	res.Substituted = res.CacheRead > 0 || res.CacheWrite > 0
