@@ -120,7 +120,7 @@ The proxy keeps its own `Pricer` and its own extra metrics under its own prefix 
 
 Fix these in the spec, or map them in the module, before the work starts.
 
-1. **Cache effect kinds.** The library has `break`, `rescue`, `split`, `ttlPremium`, `ttlRescue` and `markPremium`. The spec (section 5.2) lists the first five, in snake case. `markPremium` is missing. The module maps it to `mark_premium`, a value of `effect`. **Open:** add it to the spec table. The module maps the camel case names to snake case.
+1. **Cache effect kinds.** The library has `break`, `rescue`, `split`, `ttlPremium`, `ttlRescue`, `markPremium` and `markPayback`. The spec (section 5.2) lists all seven, in snake case: the module maps the camel case names to snake case, so `markPremium` is `mark_premium` and `markPayback` is `mark_payback`.
 2. **Check names.** The library has `bad_usage`, `ratio_range`, `breakpoints`, `media_tokens`, `size_tokens` and `size_range`, which the spec's `check` list does not name.
 3. **Interaction tokens.** `Result.Interaction` and `Result.InteractionCaused` are tokens that no op owns (a rescued request). The module prices the difference and books it in `llm_savings_interaction_usd_total{direction}`. **Open:** add it to the spec table.
 4. **Compaction spend.** R45 books the cost of a component's own LLM call as `added`. The library carries such a call in `PricedOp.Call` for the host to price. **Check** that both proxies fill `Call.Usage` from the call's response.
