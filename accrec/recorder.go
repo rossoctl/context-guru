@@ -247,10 +247,8 @@ type RecordIn struct {
 	ThreadID, Parent string
 	HasParent        bool
 	Provider         bschemas.ModelProvider
-	Endpoint, Route  string
-	// ReadSets tells whether a read sets the entry's TTL on this route (the keeper's readSetsTTL). nil: never.
-	ReadSets func(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool
-	Pings    *PingStore
+	Route            string
+	Pings            *PingStore
 }
 
 // RecordOut is what Record decided. NoResult is set only when the request books no figure (a deferral that
@@ -277,14 +275,8 @@ func (s *Recorder) Record(req *accountant.Request, in RecordIn) RecordOut {
 	out.NoResult = noResult
 	ops := append(append([]accountant.Operation(nil), in.Ops...), EnvelopeOpsFor(in.Client, billed, in.PreDefer)...)
 	facts := EntryFacts(in.Provider, in.Meta.Model, in.Forwarded, in.Pings, in.Meta.Session, t)
-	// A read sets the entry's TTL on a route the keeper PROVED does so (the 1-hour-on-wait probe), and on the
-	// return that decides that proof: facts.PingTTL is 1 hour when a 1-hour ping served the gap. The keeper
-	// records the proof after this request is priced, so without the second case the proof return would book
-	// no rescue. Nowhere else: Provider.ReadSetsTTL is off by default, as the library asks for a provider not
-	// measured. The rescue is itself evidence (it credits only tokens the return READ), see Keeper.ReadSetsTTL.
-	if in.ReadSets != nil && in.ReadSets(in.Provider, in.Endpoint, in.Route, in.Meta.Model, facts.PingTTL >= OneHourTTL) {
-		facts.Provider.ReadSetsTTL = true
-	}
+	// Provider.ReadSetsTTL stays false: a 5-minute to 1-hour read does not keep the entry on every model (it
+	// does on Haiku 5.5, not on Opus 5.5), and the keeper sends no such ping any more.
 	out.Facts = facts
 	s.End(req, t, billed, ops, facts)
 	return out

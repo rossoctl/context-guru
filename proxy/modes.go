@@ -67,8 +67,8 @@ func (h *Handler) applyMode(r *reqInfo) ([]byte, time.Duration, apply.Trace) {
 	o.CanSweepAtPing = func(session, thread string) bool {
 		return h.keeper.canSweepAtPing(r.tn, session, thread, r.provider)
 	}
-	// The 1-hour-on-wait strategy on a route where the switch costs a rewrite: a main thread writes at 1
-	// hour from its first request (keepalive.Keeper.OneHourFirst, #1261). Only for an account that opted in.
+	// The 1-hour modes (#1261): 1-hour-always, and 1-hour-on-wait (fallback D: a main thread writes at 1 hour
+	// from its first cold rebuild of a big prefix; keepalive.Keeper.OneHourFirst). Only for an account that opted in.
 	o.OneHourFirst = h.oneHourFirstFor(r)
 	// The keeper's record of the last free 1-hour ping, for a store that keeps nothing: apply asks it only then.
 	o.FreePing = h.freePing
@@ -85,7 +85,7 @@ func (h *Handler) applyMode(r *reqInfo) ([]byte, time.Duration, apply.Trace) {
 // therefore hold a copy of everything, never a pointer into request-scoped state.
 type reqInfo struct {
 	// endpoint and route are the upstream base and path this request goes to. The keeper keys its route state
-	// by them (the 1-hour-on-wait probe).
+	// by them (the 1-hour write modes).
 	endpoint, route string
 	// threadOf resolves the request's session thread once apply knows the session id; see
 	// apply.Opts.ThreadOf. nil leaves the request to be resolved after the pipeline.

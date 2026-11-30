@@ -44,7 +44,7 @@ func (c *capture) accEnd(th thread.Result, forwarded []byte, ops []accountant.Op
 		return
 	}
 	w := &capture{savings: c.savings, provider: c.provider, pings: c.pings, accClient: c.accClient, accPreDefer: c.accPreDefer, accMeta: c.accMeta,
-		route: c.route, endpoint: c.endpoint, readSets: c.readSets}
+		route: c.route}
 	job := &accJob{done: make(chan struct{}), w: w}
 	meta, client := c.accMeta, c.accClient
 	ops = append([]accountant.Operation(nil), ops...)
@@ -99,7 +99,7 @@ func (c *capture) accEndNow(th thread.Result, forwarded []byte, ops []accountant
 	out := c.savings.Record(c.accReq, accrec.RecordIn{
 		Meta: c.accMeta, Client: c.accClient, PreDefer: c.accPreDefer, Forwarded: forwarded, Ops: ops,
 		ThreadID: th.ID, Parent: parent, HasParent: hasParent,
-		Provider: bschemas.ModelProvider(c.provider), Endpoint: c.endpoint, Route: c.route, ReadSets: c.readSets, Pings: c.pings,
+		Provider: bschemas.ModelProvider(c.provider), Route: c.route, Pings: c.pings,
 	})
 	c.accThread, c.accPingWindow, c.accFacts = out.Thread, out.Facts.PingWindow, out.Facts
 	if out.NoResult != "" {

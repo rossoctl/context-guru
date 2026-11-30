@@ -1326,7 +1326,6 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		// ac is what the accountant runs on: cp, or a lean capture when the dashboard is off (#1451).
 		ac := h.accCapture(cp, capStart, string(provider), up.path, tn)
 		ac.noteModel(gjson.GetBytes(body, "model").String())
-		ac.noteReadSets(up.base, h.keeper.readSetsTTL)
 		cp.noteCompactionPoint(cpoint.Tokens(window), string(cpoint.Source))
 		cp.noteAgentCompaction(agentCompaction)
 		// The request's own metadata (effort, thinking, sampling, tool_choice, shape),

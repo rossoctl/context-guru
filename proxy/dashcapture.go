@@ -196,12 +196,8 @@ type capture struct {
 	// and the accountant figure must not be booked.
 	observe bool
 	// pings holds the keep-alive ping facts the next request consumes (Options.Pings; nil = none).
-	pings *PingStore
-	// endpoint and readSets tell the accountant whether a read sets the TTL on this route
-	// (Provider.ReadSetsTTL). readSets is the keeper's readSetsTTL; nil = never.
-	endpoint string
-	readSets func(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool
-	accReq   *accountant.Request
+	pings  *PingStore
+	accReq *accountant.Request
 	// accRes is the accountant's Result for this request, set once by accCompute (nil when the request books no figure).
 	accRes *accountant.Result
 	// accMu guards accCompute on a lean capture, where the ledger's hook and the finish goroutine can both call it. nil otherwise.
@@ -328,13 +324,6 @@ func (c *capture) noteAgentCompaction(v bool) {
 	defer c.timed("noteAgentCompaction")()
 	if c != nil {
 		c.agentComp = v
-	}
-}
-
-// noteReadSets gives the capture the upstream and the keeper's proof, for Provider.ReadSetsTTL. Nil-safe.
-func (c *capture) noteReadSets(endpoint string, f func(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool) {
-	if c != nil {
-		c.endpoint, c.readSets = endpoint, f
 	}
 }
 
