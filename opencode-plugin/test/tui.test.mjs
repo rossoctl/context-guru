@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { existsSync, mkdtempSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -100,6 +100,43 @@ test("falls back to the legacy api.command when there is no keymap, and to nothi
   assert.deepEqual(items.map((item) => item.title).sort(), ["Context Guru: cache strategy", "Context Guru: preset"])
   const none = fakeApi("/tmp/x", { keymap: false })
   assert.equal(registerPickerCommands(none.api, "/tmp/x"), "none")
+})
+
+// #1291 review, round 4: the pickers stay in ctrl+p until a restart. They must say "uninstalled", not "no script".
+test("in the session of an uninstall, the picker shows the uninstalled note and no dialog", async () => {
+  const directory = "/tmp/context-guru-tui-uninstalled"
+  const state = await setup(directory)
+  const before = JSON.parse(readFileSync(join(state, "install.json"), "utf8"))
+  try {
+    writeFileSync(join(state, "disabled"), "disabled by context-guru-uninstall\n")
+    const { api, shown, toasts } = fakeApi(directory)
+
+    await pickAndSwitch(api, directory, "preset")
+
+    assert.deepEqual(shown, [])
+    assert.equal(toasts.length, 1)
+    assert.equal(toasts[0].variant, "info")
+    assert.match(toasts[0].message, /^context-guru is uninstalled for this project; to turn it on again, run \/context-guru-install in this project/)
+  } finally {
+    delete process.env.CONTEXT_GURU_BIN
+    process.kill(before.pid, "SIGTERM")
+    await waitUntilUnhealthy(before.port)
+  }
+})
+
+test("when the picker script is gone after an uninstall, the picker shows the uninstalled note", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "context-guru-tui-gone-"))
+  const state = stateDirectory(directory)
+  mkdirSync(state, { recursive: true })
+  writeFileSync(join(state, "disabled"), "disabled by context-guru-uninstall\n")
+  const { api, shown, toasts } = fakeApi(directory)
+
+  await pickAndSwitch(api, directory, "strategy")
+
+  assert.deepEqual(shown, [])
+  assert.deepEqual(toasts.map(({ variant, message }) => ({ variant, message })), [
+    { variant: "info", message: "context-guru is uninstalled for this project; restart OpenCode to remove these commands" },
+  ])
 })
 
 test("native preset flow: select, confirm switch, confirm restart, then the proxy restarts", async () => {
