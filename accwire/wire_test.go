@@ -120,3 +120,27 @@ func TestOnlyTheResponsesWireReadsInput(t *testing.T) {
 		t.Fatalf("a body with a messages array reads as messages on every wire: %d positions", n)
 	}
 }
+
+// #1138: the same deferral edit keeps its ChangeID when the client's tail cache mark moves. The bytes of
+// the message before the edit carry that mark, so a ChangeID built from them changed with every move.
+func TestMessageOpsRewriteKeepsItsChangeIDWhenTheTailMarkMoves(t *testing.T) {
+	marked := `{"role":"system","content":[{"type":"text","text":"env","cache_control":{"type":"ephemeral"}}]}`
+	plain := `{"role":"system","content":[{"type":"text","text":"env"}]}`
+	listed := `{"role":"system","content":[{"type":"text","text":"env\n\nlist of names"}]}`
+	u := `{"role":"user","content":"hi"}`
+	r1 := For([]byte(`{"messages":[` + u + `,` + marked + `]}`))
+	ops1 := r1.MessageOps("tooldefer", []byte(`{"messages":[`+u+`,`+marked+`]}`), []byte(`{"messages":[`+u+`,`+listed+`]}`))
+	ops2 := r1.MessageOps("tooldefer", []byte(`{"messages":[`+u+`,`+plain+`]}`), []byte(`{"messages":[`+u+`,`+listed+`]}`))
+	if len(ops1) != 1 || len(ops2) != 1 {
+		t.Fatalf("ops %+v and %+v, want one each", ops1, ops2)
+	}
+	if ops1[0].ChangeID != ops2[0].ChangeID {
+		t.Errorf("ChangeID moved with the mark: %q then %q", ops1[0].ChangeID, ops2[0].ChangeID)
+	}
+	// A rewrite of a different message is a different change.
+	other := For(nil).MessageOps("tooldefer",
+		[]byte(`{"messages":[`+plain+`,`+u+`]}`), []byte(`{"messages":[`+listed+`,`+u+`]}`))
+	if len(other) != 1 || other[0].ChangeID == ops1[0].ChangeID {
+		t.Errorf("a rewrite at another index shares the ChangeID: %+v vs %+v", other, ops1)
+	}
+}

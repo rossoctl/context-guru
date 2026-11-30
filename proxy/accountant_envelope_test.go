@@ -320,3 +320,43 @@ func hasEffect(res accountant.Result, k accountant.CacheEffectKind) bool {
 	}
 	return false
 }
+
+// #1138: tool deferral appends its list to messages[1]. The client's tail cache mark moves between two
+// requests, so the bytes of that message differ before the edit. The deferral is the same change, so the
+// library must see one ChangeID and the sum check must hold on both requests.
+func TestMessageOpsKeepOneChangeIDWhenTheTailMarkMoves(t *testing.T) {
+	u0 := `{"role":"user","content":"hi"}`
+	mark := `,"cache_control":{"type":"ephemeral"}`
+	sys := func(m string) string {
+		return `{"role":"system","content":[{"type":"text","text":"env"` + m + `}]}`
+	}
+	sysList := `{"role":"system","content":[{"type":"text","text":"env\n\nlist of names"}]}`
+	u1 := func(m string) string { return `{"role":"user","content":[{"type":"text","text":"more"` + m + `}]}` }
+	body := func(ms ...string) []byte { return []byte(`{"messages":[` + strings.Join(ms, ",") + `]}`) }
+
+	st := newSavingsTracker()
+	t0 := time.Unix(1_700_000_000, 0)
+	facts := accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact}
+	var ids []string
+	for i, tc := range []struct{ cl, fw []byte }{
+		{body(u0, sys(mark)), body(u0, sysList)},
+		{body(u0, sys(""), u1(mark)), body(u0, sysList, u1(mark))},
+	} {
+		ops := messageOps("tooldefer", tc.cl, tc.fw)
+		if len(ops) != 1 {
+			t.Fatalf("request %d: ops %+v, want one", i, ops)
+		}
+		ids = append(ids, ops[0].ChangeID)
+		req := st.begin(accountant.RequestMeta{RequestID: "r" + strings.Repeat("x", i+1), Session: "s", Model: "m", At: t0.Add(time.Duration(i) * time.Minute)}, tc.cl)
+		st.end(req, accountant.Thread{ID: "main"}, tc.fw, ops, facts)
+		res := st.compute(req, Usage{CacheWrite: 100})
+		for _, c := range res.Checks {
+			if c.Check == "sum" || c.Check == "unique_change" {
+				t.Errorf("request %d: check %q failed: %+v", i, c.Check, c)
+			}
+		}
+	}
+	if ids[0] != ids[1] {
+		t.Errorf("ChangeID moved with the mark: %q then %q", ids[0], ids[1])
+	}
+}
