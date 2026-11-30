@@ -10,6 +10,7 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/internal/testutil/testdb"
 	"github.com/rossoctl/context-guru/store"
 )
@@ -78,7 +79,7 @@ func TestASavedProofStartsTheRouteAsProven(t *testing.T) {
 	if !k.ReadSetsTTL(bschemas.Anthropic, "", "/v1/messages", "aws/claude-sonnet-5", false) {
 		t.Error("a route with a saved proof is not priced as proven")
 	}
-	if ok, probe := k.oneHourClaim(oneHourKeyOf()); !ok || probe {
+	if ok, probe := k.oneHourClaim(oneHourKeyOf(), true); !ok || probe {
 		t.Errorf("claim = %v, probe %v: a proven route sends the 1-hour ping with no probe", ok, probe)
 	}
 	if st := routeState(k); !st.proven {
@@ -100,7 +101,7 @@ func TestASavedProofExpires(t *testing.T) {
 			rs := newRouteStore()
 			k, _, clock := keeperWithRouteStore(t, rs)
 			putProof(rs, clock.now().Add(-tc.age))
-			ok, probe := k.oneHourClaim(oneHourKeyOf())
+			ok, probe := k.oneHourClaim(oneHourKeyOf(), true)
 			if st := routeState(k); st.proven != tc.want || probe == tc.want || !ok {
 				t.Errorf("state = %+v, probe = %v, want proven %v", st, probe, tc.want)
 			}
@@ -113,7 +114,7 @@ func TestAnEndedOrBrokenRecordIsNoProof(t *testing.T) {
 		rs := newRouteStore()
 		k, _, _ := keeperWithRouteStore(t, rs)
 		rs.Put(store.RouteProofPrefix+oneHourKeyOf(), []byte(v))
-		if _, probe := k.oneHourClaim(oneHourKeyOf()); !probe {
+		if _, probe := k.oneHourClaim(oneHourKeyOf(), true); !probe {
 			t.Errorf("value %q read as a proof", v)
 		}
 	}
@@ -211,7 +212,7 @@ func TestTheOneHourFirstDowngradeEndsTheSavedProof(t *testing.T) {
 	rs := newRouteStore()
 	k, _, clock := keeperWithRouteStore(t, rs)
 	putProof(rs, clock.now().Add(-time.Hour))
-	k.oneHourClaim(oneHourKeyOf()) // loads the proof
+	k.oneHourClaim(oneHourKeyOf(), true) // loads the proof
 	key := Key{Tenant: "t1", Session: "sess-2"}
 	if !firstFor(k, key, true, modeC) {
 		t.Fatal("not in the mode")
@@ -250,7 +251,7 @@ func TestAFailingRouteStoreLeavesTheInMemoryBehaviour(t *testing.T) {
 
 func TestNoRouteStoreKeepsTheMemoryOnlyBehaviour(t *testing.T) {
 	k, _, _ := testKeeper(t)
-	if ok, probe := k.oneHourClaim(oneHourKeyOf()); !ok || !probe {
+	if ok, probe := k.oneHourClaim(oneHourKeyOf(), true); !ok || !probe {
 		t.Errorf("claim = %v, %v, want a probe", ok, probe)
 	}
 }
@@ -307,7 +308,7 @@ func TestAnEndedProofReadFromTheDiskCopyStartsUnknown(t *testing.T) {
 	if k2.ReadSetsTTL(bschemas.Anthropic, "", "/v1/messages", "aws/claude-sonnet-5", false) {
 		t.Error("an ended proof read as proven")
 	}
-	if _, probe := k2.oneHourClaim(oneHourKeyOf()); !probe {
+	if _, probe := k2.oneHourClaim(oneHourKeyOf(), true); !probe {
 		t.Error("an ended proof did not leave the route unknown")
 	}
 }
@@ -351,5 +352,38 @@ func TestManyRoutesInTrafficKeepTheOffAndCostlyStates(t *testing.T) {
 	}
 	if got := rc.gets.Load(); got > int64(3*oneHourRoutesMax)+2 {
 		t.Errorf("%d store reads for %d routes: a route is read more than once", got, 3*oneHourRoutesMax)
+	}
+}
+
+// #1550 and #1514 together: on a proven route a background or teammate wait keeps the 1-hour ping. The
+// return after that ping is judged like any other: a cold return 16 minutes later switches the route off and
+// ends the saved proof. The wait cause does not matter for this check.
+func TestAColdReturnAfterABackgroundOrTeammateWaitOnAProvenRouteSwitchesItOff(t *testing.T) {
+	for _, wc := range waitCases {
+		t.Run(wc.name, func(t *testing.T) {
+			rs := newRouteStore()
+			k, fd, clock := testKeeperWith(t, func(o *Options) {
+				o.RouteStore = rs
+				o.OpenTasks = func(string, string, string) (int, int) { return wc.bg, wc.tm }
+			})
+			fd.setResp(func(DispatchRequest) (Usage, int, error) {
+				return Usage{CacheRead: 49500, CacheWrite: 50, Output: 1}, http.StatusOK, nil
+			})
+			putProof(rs, clock.now().Add(-time.Hour))
+			start := clock.now()
+			recordWait(k, onWaitPolicy(), sess1, start, "end_turn", nil)
+			k.Sweep(start.Add(240 * time.Second))
+			waitPings(t, k, 1)
+			if !apply.AllBreakpointsAskExtendedTTL(fd.sent[0].Body) {
+				t.Fatalf("a %s wait on a proven route did not get the 1-hour ping", wc.name)
+			}
+			returnWith(k, sess1, start.Add(16*time.Minute), kaBody, 0, 50000, false)
+			if st := routeState(k); !st.off || st.proven {
+				t.Fatalf("state = %+v, want off", st)
+			}
+			if got := savedProof(rs); got != routeProofEnded {
+				t.Errorf("saved proof = %q, want the ended marker", got)
+			}
+		})
 	}
 }

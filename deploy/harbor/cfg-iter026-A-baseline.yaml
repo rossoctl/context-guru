@@ -34,7 +34,7 @@
 # READ THESE FIRST on the results: sweep_below_min_pressure against sweep_offered says what the floor
 # cost, summarize acted/runs against arm A says whether anything was actually deferred, and approval in
 # cg.sweep.econ says whether the estimator stayed usable this time.
-pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, collapse, cachesplit, toolfilter, summarize]
+pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, collapse, toolfilter, summarize]
 components:
   extract: {min_tokens: 400}
   extract_llm:

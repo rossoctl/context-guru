@@ -24,7 +24,7 @@
 # some of it) and W leans the other way (an unknown cache boundary is assumed to be the whole
 # transcript). Neither is calibrated, so prefix_rewrite_repaid vs prefix_rewrite_not_repaid is the
 # endpoint, not an assumed saving.
-pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, collapse, cachesplit, toolfilter, summarize]
+pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, collapse, toolfilter, summarize]
 components:
   extract: {min_tokens: 400}
   extract_llm:

@@ -52,7 +52,7 @@ the part that changes each session. It did nothing on current Claude Code, so we
 !!! info "Reformat — lossless. **In no preset: opt in explicitly.**"
     Places Anthropic `cache_control` breakpoints at the positions that minimise billed input
     cost, so the provider KV cache is read rather than re-processed. Placement has never been
-    shown to help, so no shipped preset enables it. See [Configuration](#configuration_1).
+    shown to help, so no shipped preset enables it. See [Configuration](#configuration).
 
 ### How it works
 

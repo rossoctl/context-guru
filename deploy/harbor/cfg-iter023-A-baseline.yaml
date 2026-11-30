@@ -25,7 +25,7 @@
 # collapse and summarize are unchanged from iteration 022 and identical across arms. collapse bought 0
 # errored runs and 0 HTML 400s there, which is worth more than the summarize endpoint it costs (see that
 # iteration's results.md section 4b).
-pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, collapse, cachesplit, toolfilter, summarize]
+pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, collapse, toolfilter, summarize]
 components:
   extract: {min_tokens: 400}
   extract_llm:
