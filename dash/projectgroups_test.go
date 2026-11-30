@@ -160,8 +160,22 @@ func TestReadCwdCountsSanitisesTheWorkingDirectory(t *testing.T) {
 		if strings.Contains(folder, canary) {
 			t.Fatalf("a credential-shaped directory name reached the project key: %q", folder)
 		}
-		if n != 1 {
-			t.Fatalf("count for %q = %d; want 1", folder, n)
+		if folder != Redacted || n != 1 {
+			t.Fatalf("counts = %v; want {%q: 1}", counts, Redacted)
 		}
+	}
+}
+
+// A transcript line holds a whole turn, tool outputs included. readCwdCounts must read a line past
+// bufio's 64 KiB default and keep counting the lines after it (transcriptMaxLine).
+func TestReadCwdCountsReadsPastALongLine(t *testing.T) {
+	home := t.TempDir()
+	long := `{"type":"assistant","cwd":"/Users/v/a","pad":"` + strings.Repeat("x", 100<<10) + `"}`
+	path := writeJSONL(t, home, "-Users-v-a", "s1", long, turnLine("s1", "/Users/v/a", daysAgo(1), 1, 1))
+
+	counts := readCwdCounts(path)
+
+	if len(counts) != 1 || counts["/Users/v/a"] != 2 {
+		t.Fatalf("counts = %v; want {/Users/v/a: 2}", counts)
 	}
 }
