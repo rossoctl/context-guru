@@ -243,7 +243,7 @@ func (k *Keeper) recordSummarySubstitute(j pingJob, res offload.KeepAliveSummary
 	u := Usage{FreshInput: int64(res.FreshInput), CacheRead: int64(res.CacheRead),
 		CacheWrite: int64(res.CacheWrite), Output: int64(res.Output),
 		CacheWrite1h: int64(res.CacheWrite1h)}
-	cost := k.recordSubstitutePing(j, res.Model, u, ms, startedAt, 0, res.Header)
+	cost := k.recordSubstitutePing(j, res.Model, u, ms, startedAt, 0, components.SweepAnswerTokens{}, res.Header)
 	k.summarySubstituted.Add(1)
 	return cost
 }
@@ -256,7 +256,7 @@ func (k *Keeper) recordSummarySubstitute(j pingJob, res offload.KeepAliveSummary
 //
 // hdr is the substitute call's response headers, passed through to the report as record1 does for
 // an ordinary ping (#1016). The keeper reads nothing from them; nil when the call had none.
-func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float64, startedAt time.Time, answerUSD float64, hdr http.Header) float64 {
+func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float64, startedAt time.Time, answerUSD float64, answerTok components.SweepAnswerTokens, hdr http.Header) float64 {
 	e := j.e
 	k.mu.Lock()
 	provider, route, preset, agent := e.provider, e.route, e.preset, e.agentLabel()
@@ -316,7 +316,7 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 			CacheWrite1h:   u.CacheWrite1h,
 			OneHour:        j.oneHourSent,
 			SweepAnswerUSD: answerUSD,
-			SweepAnswer:    sweepAnswerTokens(answerUSD, j.sentOneHour, prefix, u),
+			SweepAnswer:    answerTok,
 			// 0, not pingOutputBudget(route): this call asked for a full answer, not the 1-token read
 			// an ordinary ping would have, so reporting the ping's own budget here would misdescribe
 			// what was actually requested.
@@ -334,6 +334,13 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 // write, each at the model's rate. The read is the ping's and is not the answer's cost. 0 when the
 // model has no price, which reads as unknown and never as free: the ping row's own cost is unchanged.
 func (k *Keeper) sweepAnswerUSD(j pingJob, model string, u Usage) float64 {
+	usd, _ := k.sweepAnswer(j, model, u)
+	return usd
+}
+
+// sweepAnswer is sweepAnswerUSD with the same answer in tokens (#1566). It reads the entry's prefix ONCE, so the
+// dollars and the tokens describe one split.
+func (k *Keeper) sweepAnswer(j pingJob, model string, u Usage) (float64, components.SweepAnswerTokens) {
 	e := j.e
 	k.mu.Lock()
 	endpoint, prefix, em := e.endpoint, e.prefix, e.model
@@ -342,39 +349,40 @@ func (k *Keeper) sweepAnswerUSD(j pingJob, model string, u Usage) float64 {
 		model = em
 	}
 	if model == "" {
-		return 0
+		return 0, components.SweepAnswerTokens{}
 	}
 	price, ok := k.price(endpoint, model, billedPrompt(u, prefix))
 	if !ok || price.Zero() {
-		return 0
+		return 0, components.SweepAnswerTokens{}
 	}
 	prompt := billedPrompt(u, prefix) // the tier of the whole call, as the price lookup above
-	if j.sentOneHour {
-		// THE 1-HOUR QUESTION IS THE 1-HOUR PING (#1561). What the keeper owns is what the plain 1-hour ping
-		// would have cost: ONE read of the prefix and the write of the new tokens at the 1-hour switch (the
-		// bridge copy, about 10 tokens, is counted there too). The sweep owns the rest: the question's own
-		// text, the output, and the reads of any later batch. So SweepAnswerUSD + the ping's share = the
-		// call's cost, and the accountant needs no rule of its own.
-		ping := Usage{CacheRead: min(u.CacheRead, prefix), CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h} // = u minus sweepAnswerTokens
-		return max(0, billedUSD(price, model, prompt, u)-billedUSD(price, model, prompt, ping))
+	ping := pingShare(j.sentOneHour, prefix, u)
+	usd := max(0, billedUSD(price, model, prompt, u)-billedUSD(price, model, prompt, ping))
+	if usd <= 0 {
+		return 0, components.SweepAnswerTokens{}
 	}
-	u.CacheRead = 0 // the answer's own bill: a read of the cached prefix is not part of it
-	return billedUSD(price, model, prompt, u)
+	return usd, components.SweepAnswerTokens{FreshInput: u.FreshInput - ping.FreshInput, Output: u.Output,
+		CacheRead: u.CacheRead - ping.CacheRead, CacheWrite: u.CacheWrite - ping.CacheWrite,
+		CacheWrite1h: u.CacheWrite1h - ping.CacheWrite1h}
 }
 
-// sweepAnswerTokens is the answer of sweepAnswerUSD in tokens: the part of u the sweep owns, with the same split.
-// The ping's part is u minus it, so the two add up to u in every tier (#1566). Zero when the answer is not
-// booked (answerUSD 0: no price, or not a question).
-func sweepAnswerTokens(answerUSD float64, oneHour bool, prefix int64, u Usage) components.SweepAnswerTokens {
-	if answerUSD <= 0 {
-		return components.SweepAnswerTokens{}
-	}
+// pingShare is the part of a question's usage that the keeper owns: what the plain ping it replaced would have
+// billed. The sweep owns the rest, so SweepAnswerUSD + the ping's share = the call's cost, and the accountant
+// needs no rule of its own (#1566).
+//
+//   - A 1-hour question (#1561) is the 1-hour ping: ONE read of the prefix, and the write of the new tokens at
+//     the 1-hour switch (the bridge copy, about 10 tokens, is counted there too). The sweep owns the question's
+//     own text, the output, and the reads of any later batch.
+//   - A 5-minute question: the ping owns the read, and the write that RENEWED the entry. A plain ping that
+//     found the entry gone would have written the prefix too, so the write up to what the read left of the
+//     prefix (prefix - read) is the ping's. On a hit (read >= prefix) that is 0, and the write is the
+//     question's own text, which the sweep owns. A write beyond the prefix is also the question's.
+func pingShare(oneHour bool, prefix int64, u Usage) Usage {
 	if oneHour {
-		// The keeper keeps one read of the prefix and the write; the sweep owns the rest.
-		return components.SweepAnswerTokens{FreshInput: u.FreshInput, Output: u.Output, CacheRead: max(0, u.CacheRead-min(u.CacheRead, prefix))}
+		return Usage{CacheRead: min(u.CacheRead, prefix), CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h}
 	}
-	// The answer's own bill: a read of the cached prefix is the ping's.
-	return components.SweepAnswerTokens{FreshInput: u.FreshInput, Output: u.Output, CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h}
+	w := min(u.CacheWrite, max(0, prefix-u.CacheRead))
+	return Usage{CacheRead: u.CacheRead, CacheWrite: w, CacheWrite1h: min(u.CacheWrite1h, w)}
 }
 
 // sweepOutputBudgetGuess is the assumed output size of the sweep's question, used ONLY to project its
@@ -645,7 +653,8 @@ func (k *Keeper) askSweep(j *pingJob, oneHour bool) (substituted bool) {
 			*followUp = true // a 5-minute question: the 1-hour ping follows it
 		}
 	}
-	spent := k.recordSubstitutePing(*j, res.Model, u, ms, start, k.sweepAnswerUSD(*j, res.Model, u), res.Header)
+	answerUSD, answerTok := k.sweepAnswer(*j, res.Model, u)
+	spent := k.recordSubstitutePing(*j, res.Model, u, ms, start, answerUSD, answerTok, res.Header)
 	k.sweepSubstituted.Add(1)
 	if j.oneHourSent {
 		k.sweepOneHour.Add(1)

@@ -29,8 +29,9 @@ func ReportUsage(r components.KeepAliveReport) Usage {
 	return Usage{FreshInput: r.FreshInput, CacheRead: r.CacheRead, CacheWrite: r.CacheWrite, CacheWrite1h: r.CacheWrite1h}
 }
 
-// SweepOperator is the operator a sweep question's own spend is booked on.
-var SweepOperator = accwire.Operator("extract_llm_sweep")
+// SweepOperator is the operator a sweep question's own spend is booked on: accwire.Operator("extract_llm_sweep").
+// extract_llm_sweep is a registered component, so it is not in accwire's list of operators outside the registry.
+const SweepOperator = accwire.OperatorPrefix + "extract_llm_sweep"
 
 // PingFromReport maps a keeper report to the library's Ping, with the WHOLE call as the ping. A host that books a
 // keep-alive report calls KeepAliveEntries instead: it takes the sweep's answer out of the ping. r.CostUSD is
@@ -51,7 +52,9 @@ func PingFromReport(r components.KeepAliveReport) accountant.Ping {
 // A host prices both with its own rates.
 func KeepAliveEntries(r components.KeepAliveReport) (ping accountant.Ping, sweep *accountant.Operation) {
 	a := r.SweepAnswer
-	if r.SweepAnswerUSD <= 0 || a.IsZero() || a.FreshInput > r.FreshInput || a.CacheRead > r.CacheRead ||
+	// The ping part must hold something: the library marks a spend with no usage as unpriced (ping_result_unknown).
+	if r.SweepAnswerUSD <= 0 || a.IsZero() || a == (components.SweepAnswerTokens{FreshInput: r.FreshInput, CacheRead: r.CacheRead,
+		CacheWrite: r.CacheWrite, CacheWrite1h: r.CacheWrite1h, Output: r.Output}) || a.FreshInput > r.FreshInput || a.CacheRead > r.CacheRead ||
 		a.CacheWrite > r.CacheWrite || a.CacheWrite1h > r.CacheWrite1h || a.Output > r.Output {
 		return PingFromReport(r), nil
 	}
@@ -59,7 +62,7 @@ func KeepAliveEntries(r components.KeepAliveReport) (ping accountant.Ping, sweep
 		CacheWrite: r.CacheWrite - a.CacheWrite, CacheWrite1h: r.CacheWrite1h - a.CacheWrite1h}
 	ping = pingOf(r, rest, int(r.Output-a.Output))
 	sweep = &accountant.Operation{
-		Kind: accountant.KindSpend, Operator: SweepOperator,
+		ID: "sweep-answer", Kind: accountant.KindSpend, Operator: SweepOperator,
 		Call: &accountant.ModelCall{Host: r.Route, Model: r.Model, Usage: accountant.CallUsage{
 			Usage:  Usage{FreshInput: a.FreshInput, CacheRead: a.CacheRead, CacheWrite: a.CacheWrite, CacheWrite1h: a.CacheWrite1h}.Accountant(),
 			Output: int(a.Output)}},
@@ -115,9 +118,14 @@ func PingSavings(r components.KeepAliveReport, st PingSink, calls PingCalls) (re
 		return accountant.Result{}, false
 	}
 	ping, sweep := KeepAliveEntries(r)
-	ops, facts := calls.Ops(ping, accountant.Billing{Mode: accountant.BillingAPI})
+	billing := accountant.Billing{Mode: accountant.BillingAPI}
+	ops, facts := calls.Ops(ping, billing)
 	if sweep != nil {
 		ops.Ops = append(ops.Ops, *sweep) // the sweep's own spend, beside the keeper's ping (#1566)
+		// The facts describe the WHOLE call, as before the split: the thread's next request reads them to find
+		// what the ping kept warm, and a write that renewed the entry counts. The split changes the ledger
+		// entries only.
+		_, facts = calls.Ops(PingFromReport(r), billing)
 	}
 	res = calls.Standalone(ops)
 	if st != nil {

@@ -104,3 +104,51 @@ func TestPingSavingsBooksTheSweepEntryBesideThePing(t *testing.T) {
 		t.Errorf("calls %+v / %+v", res.Ops[0].Call, res.Ops[1].Call)
 	}
 }
+
+// A write-only answer (the entry was gone, the question rewrote it) leaves the keeper's part empty only when the
+// sweep is given the whole call. That is refused: one ping, the whole call, no sweep entry (an empty keeper spend
+// is unpriced in the library).
+func TestKeepAliveEntriesRefusesAnEmptyPingPart(t *testing.T) {
+	r := splitReport()
+	r.CacheWrite, r.FreshInput, r.Output = 50000, 600, 300
+	r.SweepAnswerUSD = 0.01
+	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, CacheWrite: 50000, Output: 300}
+	p, s := KeepAliveEntries(r)
+	if s != nil || p != PingFromReport(r) {
+		t.Fatalf("ping %+v sweep %+v", p, s)
+	}
+	// The keeper's own rule keeps the renewing write with the ping: two entries, both with usage.
+	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300}
+	p, s = KeepAliveEntries(r)
+	if s == nil || p.Usage.CacheWrite != 50000 {
+		t.Fatalf("ping %+v sweep %+v", p, s)
+	}
+}
+
+// The facts stored for the next request describe the whole call, whatever the ledger split.
+func TestPingSavingsFactsDescribeTheWholeCall(t *testing.T) {
+	r := splitReport()
+	r.CacheRead, r.CacheWrite, r.FreshInput, r.Output = 100, 50000, 600, 300
+	plain := NewPingStore()
+	if _, ok := PingSavings(r, plain, PingCalls{}); !ok {
+		t.Fatal("plain ping not converted")
+	}
+	r.SweepAnswerUSD = 0.01
+	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300, CacheWrite: 49000}
+	split := NewPingStore()
+	res, ok := PingSavings(r, split, PingCalls{})
+	if !ok || len(res.Ops) != 2 {
+		t.Fatalf("ok %v ops %d", ok, len(res.Ops))
+	}
+	a, _ := plain.Take(PingKey("s", ThreadID("")))
+	b, _ := split.Take(PingKey("s", ThreadID("")))
+	if a.PingUsage.CacheWrite != 50000 || a != b {
+		t.Errorf("facts differ: plain %+v split %+v", a, b)
+	}
+}
+
+func TestSweepOperatorIsTheBookedOperator(t *testing.T) {
+	if SweepOperator != accwire.Operator("extract_llm_sweep") {
+		t.Fatal(SweepOperator)
+	}
+}
