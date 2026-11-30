@@ -296,7 +296,7 @@ func hex(v uint64) string { return strconv.FormatUint(v, 16) }
 // the edit's own, so its row and its ChangeID do not collide with a pipeline component's.
 //
 // The ChangeID of an in-place rewrite is the message index only. The bytes of b[i] are not part of it:
-// they carry the client's cache mark, and the mark moves from one request to the next while the
+// they carry a cache mark in the pre-edit bytes (the tail breakpoint apply adds, or the client's own), and the mark moves from one request to the next while the
 // deferral stays the same. A ChangeID that followed those bytes gave the same change a new ID on each
 // move, the library could not replace the old operation, and the sum check failed (#1138).
 func (k kind) messageOps(operator string, before, after []byte) []accountant.Operation {

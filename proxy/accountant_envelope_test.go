@@ -321,7 +321,7 @@ func hasEffect(res accountant.Result, k accountant.CacheEffectKind) bool {
 	return false
 }
 
-// #1138: tool deferral appends its list to messages[1]. The client's tail cache mark moves between two
+// #1138: tool deferral appends its list to messages[1]. A cache mark in the pre-edit bytes (the tail breakpoint apply adds, or the client's own) moves between two
 // requests, so the bytes of that message differ before the edit. The deferral is the same change, so the
 // library must see one ChangeID and the sum check must hold on both requests.
 func TestMessageOpsKeepOneChangeIDWhenTheTailMarkMoves(t *testing.T) {

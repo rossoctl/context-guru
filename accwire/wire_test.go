@@ -121,7 +121,7 @@ func TestOnlyTheResponsesWireReadsInput(t *testing.T) {
 	}
 }
 
-// #1138: the same deferral edit keeps its ChangeID when the client's tail cache mark moves. The bytes of
+// #1138: the same deferral edit keeps its ChangeID when the tail cache mark in the pre-edit bytes (the tail breakpoint apply adds, or the client's own) moves. The bytes of
 // the message before the edit carry that mark, so a ChangeID built from them changed with every move.
 func TestMessageOpsRewriteKeepsItsChangeIDWhenTheTailMarkMoves(t *testing.T) {
 	marked := `{"role":"system","content":[{"type":"text","text":"env","cache_control":{"type":"ephemeral"}}]}`
