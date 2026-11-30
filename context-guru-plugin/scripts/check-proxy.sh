@@ -138,7 +138,7 @@ STARTER="${CLAUDE_PLUGIN_ROOT:-}/scripts/start-proxy.sh"
 # CLAUDE_PLUGIN_OPTION_* values this hook can see are invisible there, so a bare invocation would
 # start on 8787 with the default preset.
 # No option set: the printed command passes no --preset, and start-proxy.sh then keeps the preset the
-# keep-alive file records (`off` when there is no file, matching DEFAULT_PRESET in settings.py).
+# keep-alive file records (`off` only when there is no file, matching DEFAULT_PRESET in settings.py).
 PRESET="${CLAUDE_PLUGIN_OPTION_PRESET:-}"
 PRESET_FLAG=""
 [ -n "$PRESET" ] && PRESET_FLAG=" --preset '${PRESET}'"
