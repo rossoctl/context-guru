@@ -39,7 +39,7 @@ import (
 // no write, so zero at 1h says nothing). So a route is in one of four states, per provider, endpoint,
 // route and MODEL (the grant varies by model):
 //
-//	unknown      the default. The first long wait sends the 1-hour ping as a PROBE. The probe is claimed
+//	unknown      the default. The first probe wait (ProbeWait) sends the 1-hour ping as a PROBE. The probe is claimed
 //	             (oneHourClaim) so only one wait per route runs on an unproven grant. While the route is
 //	             unknown the entry is NOT marked 1-hour: nothing that reads cacheTTL (the substitute
 //	             windows, the retry window, Entry.TTL1h) believes it.
