@@ -954,29 +954,6 @@ func headerKey(name, key string) func(http.Header) {
 	return func(h http.Header) { h.Set(name, key) }
 }
 
-// selfRates resolves the per-token rates of the model THIS request targets, for a component
-// that will call the same model itself (model.source: incoming, the shipped default). Without
-// it such a component prices its own spend at a built-in constant — measured on a real
-// session, that understated one call by about 3x, and the economic gate spends on that number.
-//
-// Nil pricer or an unnameable model returns the zero value, which the component must read as
-// "unknown" and fall back on, never as free.
-func (h *Handler) selfRates(ctx context.Context, model string) components.TokenRates {
-	return lifecycle.SelfRates(ctx, h.opts.Prices, model)
-}
-
-// ratesFor hands the pipeline the operator's rate card as a lookup, so a component that
-// compacts with a model OTHER than the request's own can price its own spend from the same
-// card the invoice is computed from.
-//
-// selfRates answers "what does the request's model cost"; this answers "what does THIS model
-// cost", which is the question a component naming a cheap model has. Without it the component
-// falls back to CHEAP_MODEL_PRICE_* (haiku LIST rates), which is a different card from the one
-// the dashboard prices with — measured 32% apart on the same 93 calls.
-func (h *Handler) ratesFor(ctx context.Context) func(string) components.TokenRates {
-	return lifecycle.RatesFor(ctx, h.opts.Prices)
-}
-
 // incomingModel builds an LLM client that reuses the proxied request's own model
 // and the route's upstream, so a NeedsModel component can call the same backend the
 // request targets.
@@ -1399,10 +1376,14 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			OnRepair: func(n int) { lg.Debug("cg.expand_repair", "restored", n) },
 			OnStray:  func(n int) { lg.Debug("cg.adjudicate_stray", "answered", n) },
 			Apply: func(b []byte, threadOf func(string) thread.Result) ([]byte, time.Duration, apply.Trace) {
+				// The rate card of the request's model, from the library (the same call Cortex makes).
+				// SelfRates read the request's context, and RatesFor keeps the sink context of the row.
+				rctx := cp.llmCtx(r.Context())
+				selfRates, ratesFor := lifecycle.RequestRates(r.Context(), rctx, h.opts.Prices, gjson.GetBytes(b, "model").String())
 				return h.applyMode(&reqInfo{
 					// cp.llmCtx: context-guru's OWN compaction-model spend under this context
 					// is charged to this request's row, and to no other tenant's.
-					ctx:         cp.llmCtx(r.Context()),
+					ctx:         rctx,
 					provider:    provider,
 					api:         api,
 					body:        b,
@@ -1415,7 +1396,8 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 					// figure — a second resolution is a second thing to keep in agreement.
 					compactionPoint:       cpoint.Tokens(window),
 					compactionPointSource: string(cpoint.Source),
-					rates:                 h.selfRates(r.Context(), gjson.GetBytes(b, "model").String()),
+					rates:                 selfRates,
+					ratesFor:              ratesFor,
 					tn:                    tn,
 					threadOf:              threadOf,
 					endpoint:              up.base,

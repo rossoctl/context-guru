@@ -582,5 +582,7 @@ own settings and the request to two library entry points, then sets the result o
    - `For(ctx, cl, model, window) compactionpoint.Point`: `cl` is `agent.Identify(headers)`. The order is the
      user's setting for that client, then the operator's value, then the built-in table.
    - Set `Opts.CompactionPoint = p.Tokens(window)` and `Opts.CompactionPointSource = string(p.Source)`.
-2. **Rates.** Call `lifecycle.RequestRates(ctx, pricer, model, &opts)`. It sets `Opts.SelfRates` and
-   `Opts.RatesFor` from the pricer the bill uses. A `nil` pricer leaves them as "unknown".
+2. **Rates.** Call `self, byModel := lifecycle.RequestRates(selfCtx, forCtx, pricer, model)`. Set
+   `Opts.SelfRates = self` and `Opts.RatesFor = byModel`. They come from the pricer the bill uses.
+   `selfCtx` prices the request's model now. `byModel` keeps `forCtx` for later lookups. A host with one
+   context passes it twice. A `nil` pricer gives the zero `self` and a `nil` `byModel` ("unknown").

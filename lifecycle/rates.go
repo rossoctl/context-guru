@@ -3,7 +3,6 @@ package lifecycle
 import (
 	"context"
 
-	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
@@ -49,10 +48,14 @@ func RatesOf(pr modelinfo.Price) components.TokenRates {
 	return out
 }
 
-// RequestRates fills the two rate fields of apply.Opts for a request to model: SelfRates is the
-// request model's own rate card, RatesFor the lookup by any model name. Both read the same pricer
-// the bill uses. A nil pricer gives the zero SelfRates and a nil RatesFor, which a component reads
-// as "unknown", never as free. A host calls it once for each request, with its own pricer.
-func RequestRates(ctx context.Context, p modelinfo.Pricer, model string, o *apply.Opts) {
-	o.SelfRates, o.RatesFor = SelfRates(ctx, p, model), RatesFor(ctx, p)
+// RequestRates is the rate card of a request to model, in the two forms apply.Opts takes. self is the
+// request model's own rate card (Opts.SelfRates). byModel is the lookup by any model name (Opts.RatesFor).
+// Both read the same pricer the bill uses. A nil pricer gives the zero self and a nil byModel, which a
+// component reads as "unknown", never as free.
+//
+// selfCtx prices the request's model now. forCtx is kept by byModel and used at each later lookup. A host
+// that has only one context passes it twice. The proxy passes two: the request's context, and the one that
+// carries its own model-spend sink.
+func RequestRates(selfCtx, forCtx context.Context, p modelinfo.Pricer, model string) (self components.TokenRates, byModel func(string) components.TokenRates) {
+	return SelfRates(selfCtx, p, model), RatesFor(forCtx, p)
 }

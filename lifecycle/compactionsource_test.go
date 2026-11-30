@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/rossoctl/context-guru/agent"
-	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
@@ -124,19 +123,47 @@ func TestCompactionSourcePerClient(t *testing.T) {
 	}
 }
 
-func TestRequestRatesFillsBothFields(t *testing.T) {
-	p := fakePricer{"m": {Input: 1, Output: 5, CacheRead: 0.1, CacheWrite: 1.25}}
-	var o apply.Opts
-	RequestRates(context.Background(), p, "m", &o)
-	if o.SelfRates != SelfRates(context.Background(), p, "m") || o.SelfRates.Input != 1 {
-		t.Errorf("SelfRates = %+v", o.SelfRates)
+type ctxKey struct{}
+
+// ctxPricer prices by model, and doubles the price when the context carries the mark. It shows which
+// context each rate reads.
+type ctxPricer map[string]modelinfo.Price
+
+func (f ctxPricer) Price(ctx context.Context, m string) (modelinfo.Price, bool) {
+	p, ok := f[m]
+	if ctx.Value(ctxKey{}) != nil {
+		p.Input *= 2
 	}
-	if o.RatesFor == nil || o.RatesFor("m") != o.SelfRates || o.RatesFor("nope").Input != 0 {
-		t.Error("RatesFor does not give the rate card by model")
+	return p, ok
+}
+
+// The old proxy code: selfRates(r.Context(), model) and ratesFor(r.ctx), as two lines.
+func TestRequestRatesMatchesTheOldProxyLines(t *testing.T) {
+	p := ctxPricer{"m": {Input: 1, Output: 5, CacheRead: 0.1, CacheWrite: 1.25}, "zero": {}}
+	plain := context.Background()
+	marked := context.WithValue(plain, ctxKey{}, true)
+	for _, model := range []string{"m", "zero", "nope", ""} {
+		for _, pr := range []modelinfo.Pricer{p, nil} {
+			wantSelf, wantFor := SelfRates(plain, pr, model), RatesFor(marked, pr)
+			gotSelf, gotFor := RequestRates(plain, marked, pr, model)
+			if gotSelf != wantSelf {
+				t.Errorf("%q self: got %+v, want %+v", model, gotSelf, wantSelf)
+			}
+			if (gotFor == nil) != (wantFor == nil) {
+				t.Fatalf("%q lookup nil mismatch", model)
+			}
+			if gotFor != nil {
+				for _, m := range []string{"m", "zero", "nope"} {
+					if gotFor(m) != wantFor(m) {
+						t.Errorf("lookup %q: got %+v, want %+v", m, gotFor(m), wantFor(m))
+					}
+				}
+			}
+		}
 	}
-	var none apply.Opts
-	RequestRates(context.Background(), nil, "m", &none)
-	if none.SelfRates.Input != 0 || none.RatesFor != nil {
-		t.Errorf("nil pricer: %+v", none)
+	// The two contexts are used as the proxy used them: self from the first, the lookup from the second.
+	self, by := RequestRates(plain, marked, p, "m")
+	if self.Input != 1 || by("m").Input != 2 {
+		t.Errorf("contexts: self %v, lookup %v, want 1 and 2", self.Input, by("m").Input)
 	}
 }
