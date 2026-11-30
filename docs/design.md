@@ -573,7 +573,7 @@ flowchart LR
 A host (the proxy, Cortex) does not port the choice of `CompactionPoint` and the rates. It passes its
 own settings and the request to two library entry points, then sets the result on `apply.Opts`.
 
-1. **Compaction point.** Fill `lifecycle.CompactionSource` once at start-up. Call `For` for each request.
+1. **Compaction point.** Fill `lifecycle.CompactionSource`. Fill it once at start-up when `UserSettings` is fixed, and for each request when it is not (the proxy: it depends on the request). Call `For` for each request.
    - `UserSettings`: `true` for a local host and a real request. `false` for a hosted host.
    - `Settings`: the user's own client settings, read once. The host opens the files, because only the host can.
      Use `compactionpoint.ReadClaude`, `ReadBob` and `ReadCodex`, and pass your own `Open`.

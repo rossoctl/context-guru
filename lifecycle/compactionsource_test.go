@@ -13,14 +13,19 @@ import (
 type statedCP map[string]int
 
 func (statedCP) Window(context.Context, string) (int, bool) { return 0, false }
-func (s statedCP) CompactionPoint(_ context.Context, m string) (int, bool) {
+
+// CompactionPoint answers only for a context that carries the mark, so a lost context fails the test.
+func (s statedCP) CompactionPoint(ctx context.Context, m string) (int, bool) {
+	if ctx.Value(ctxKey{}) == nil {
+		return 0, false
+	}
 	n, ok := s[m]
 	return n, ok
 }
 
 // legacyPoint is the code that lived in proxy.(*Handler).compactionPointFor before it moved here,
 // kept as the reference the library must match.
-func legacyPoint(local bool, set compactionpoint.Settings, bobWin func(string) int, op modelinfo.Resolver,
+func legacyPoint(ctx context.Context, local bool, set compactionpoint.Settings, bobWin func(string) int, op modelinfo.Resolver,
 	cl agent.Client, model string, window int) compactionpoint.Point {
 	if local {
 		if p, ok := set.Pick(legacyClient(cl), model, window, bobWin); ok {
@@ -28,7 +33,7 @@ func legacyPoint(local bool, set compactionpoint.Settings, bobWin func(string) i
 		}
 	}
 	stated := 0
-	if n, found := modelinfo.OperatorCompactionPoint(op, context.Background(), model); found {
+	if n, found := modelinfo.OperatorCompactionPoint(op, ctx, model); found {
 		stated = n
 	}
 	return compactionpoint.Resolve(model, stated, window)
@@ -66,6 +71,7 @@ func TestCompactionSourceMatchesTheOldProxyCode(t *testing.T) {
 		"no client":   "",
 		"other":       "curl/8",
 	}
+	ctx := context.WithValue(context.Background(), ctxKey{}, true)
 	for cname, ua := range clients {
 		for oname, op := range ops {
 			for _, local := range []bool{true, false} {
@@ -76,9 +82,9 @@ func TestCompactionSourceMatchesTheOldProxyCode(t *testing.T) {
 							h.Set("User-Agent", ua)
 						}
 						cl := agent.Identify(h)
-						want := legacyPoint(local, set, bobWin, op, cl, model, window)
+						want := legacyPoint(ctx, local, set, bobWin, op, cl, model, window)
 						got := CompactionSource{UserSettings: local, Settings: set, BobWindow: bobWin, Operator: op}.
-							For(context.Background(), cl, model, window)
+							For(ctx, cl, model, window)
 						if got != want {
 							t.Errorf("%s/%s local=%v model=%s window=%d: got %+v, want %+v", cname, oname, local, model, window, got, want)
 						}

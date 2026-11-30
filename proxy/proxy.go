@@ -2312,13 +2312,6 @@ func writeRaw(w http.ResponseWriter, resp *http.Response, body []byte) {
 	}
 }
 
-// resolveCompactionPoint is C for this request's model: the operator's compaction_point from the MODEL_PRICES
-// table when one is stated, else the bootstrap table of compactionpoint. Both paths (/v1/messages
-// and /compact) go through it, as they do for the window.
-func (h *Handler) resolveCompactionPoint(ctx context.Context, body []byte, window int) compactionpoint.Point {
-	return lifecycle.ResolveCompactionPoint(ctx, h.opts.Windows, gjson.GetBytes(body, "model").String(), window)
-}
-
 // resolveWindow resolves this request's model context window and whether that figure is
 // published for the model rather than guessed at from its family.
 //

@@ -30,8 +30,8 @@ func readOff(getenv func(string) string) bool {
 	return false
 }
 
-// Client names a client for the choice of C. The host maps its own client identity to it (the proxy maps
-// agent.Client.Name), so this package parses no User-Agent.
+// Client names a client for the choice of C. ClientOf maps an agent.Client to it (from agent.Identify, which
+// reads the headers), so this package parses no User-Agent.
 type Client string
 
 const (
