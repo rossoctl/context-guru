@@ -549,3 +549,24 @@ func TestBookPingBooksTheSavingsCounters(t *testing.T) {
 type observerFunc func(acmetrics.Observation)
 
 func (f observerFunc) Observe(o acmetrics.Observation) { f(o) }
+
+// #1566: the proxy books a sweep question as two entries, the keeper's ping and the sweep's own spend, and the
+// two add up to the call's usage.
+func TestBookPingBooksTheSweepQuestionAsTwoEntries(t *testing.T) {
+	r := okReport()
+	r.CacheRead, r.CacheWrite, r.CacheWrite1h, r.FreshInput, r.Output = 5000, 0, 0, 600, 300
+	r.SweepAnswerUSD = 0.01
+	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300}
+	res, ok := BookPing(r, NewPingStore(), nil)
+	if !ok || len(res.Ops) != 2 {
+		t.Fatalf("ok=%v ops=%d", ok, len(res.Ops))
+	}
+	keeper, sweep := res.Ops[0].Call, res.Ops[1].Call
+	if res.Ops[1].Operator != "context-guru.extract_llm_sweep" || keeper == nil || sweep == nil {
+		t.Fatalf("ops %+v", res.Ops)
+	}
+	if keeper.Usage.CacheRead != 5000 || keeper.Usage.Input != 0 || keeper.Usage.Output != 0 ||
+		sweep.Usage.Input != 600 || sweep.Usage.Output != 300 || sweep.Usage.CacheRead != 0 {
+		t.Errorf("keeper %+v sweep %+v", keeper.Usage, sweep.Usage)
+	}
+}

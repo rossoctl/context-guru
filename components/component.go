@@ -1235,6 +1235,15 @@ type NopEmitter struct{}
 func (NopEmitter) Component(Report) {}
 func (NopEmitter) Run(RunReport)    {}
 
+// SweepAnswerTokens is the usage of a sweep question's answer, by tier. Each field is a part of the matching
+// field of the KeepAliveReport (CacheWrite1h is a part of CacheWrite, as there).
+type SweepAnswerTokens struct {
+	FreshInput, CacheRead, CacheWrite, CacheWrite1h, Output int64
+}
+
+// IsZero reports whether the answer holds no tokens.
+func (t SweepAnswerTokens) IsZero() bool { return t == SweepAnswerTokens{} }
+
 // KeepAliveReport is the per-ping result the host-level idle keep-alive mechanism
 // (proxy/keepalive.go) reports — independent of any particular sink. It carries what that
 // mechanism itself knows and prices about one ping: who it was for, what the ping's own
@@ -1303,6 +1312,11 @@ type KeepAliveReport struct {
 	// any fresh input or cache write. Booked here once, on the ping row the question replaced, as the
 	// summary's call is (#458). Part of CostUSD, not added to it. 0 for every other ping.
 	SweepAnswerUSD float64
+	// SweepAnswer is the same answer in tokens, by tier: the part of this report's usage that the sweep owns
+	// and the keeper does not (#1566). The keeper's ping part is the report's usage minus these. The keeper
+	// sets it, from the split it priced SweepAnswerUSD with, so a host splits the ledger without a price. Zero
+	// when SweepAnswerUSD is 0.
+	SweepAnswer SweepAnswerTokens
 	// Window is the start of the idle gap this ping served: the start of the last upstream
 	// request the entry was kept warm after (kaEntry.startedAt as it stood before this ping
 	// began). Zero when the emitter site cannot know it; consumers must then not treat the ping

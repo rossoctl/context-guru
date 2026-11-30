@@ -6,6 +6,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	acmetrics "github.com/rossoctl/accountant/metrics"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/components"
 )
 
@@ -28,12 +29,48 @@ func ReportUsage(r components.KeepAliveReport) Usage {
 	return Usage{FreshInput: r.FreshInput, CacheRead: r.CacheRead, CacheWrite: r.CacheWrite, CacheWrite1h: r.CacheWrite1h}
 }
 
-// PingFromReport maps a keeper report to the library's Ping. r.CostUSD is deliberately not
-// carried: the host prices the ping with its own rates.
+// SweepOperator is the operator a sweep question's own spend is booked on.
+var SweepOperator = accwire.Operator("extract_llm_sweep")
+
+// PingFromReport maps a keeper report to the library's Ping, with the WHOLE call as the ping. A host that books a
+// keep-alive report calls KeepAliveEntries instead: it takes the sweep's answer out of the ping. r.CostUSD is
+// deliberately not carried: the host prices the ping with its own rates.
 func PingFromReport(r components.KeepAliveReport) accountant.Ping {
+	return pingOf(r, ReportUsage(r), int(r.Output))
+}
+
+// KeepAliveEntries is the one call a host makes to book a keep-alive report (#1566). It returns the ledger entries:
+//
+//   - ping: the keeper's ping, with the usage the replaced ping would have had;
+//   - sweep: the sweep's own spend (operator context-guru.extract_llm_sweep), or nil.
+//
+// Without a sweep answer (SweepAnswerUSD 0, or no token parts on the report) there is only the ping, the whole call,
+// as PingFromReport gives it. With one, the answer's tokens (r.SweepAnswer, set by the keeper from the split it
+// priced SweepAnswerUSD with) move from the ping to the sweep, tier by tier, so the two add up to the call. The
+// sweep's operation carries no ChangeID: a spend is booked once, on the entry that paid it. No price is read.
+// A host prices both with its own rates.
+func KeepAliveEntries(r components.KeepAliveReport) (ping accountant.Ping, sweep *accountant.Operation) {
+	a := r.SweepAnswer
+	if r.SweepAnswerUSD <= 0 || a.IsZero() || a.FreshInput > r.FreshInput || a.CacheRead > r.CacheRead ||
+		a.CacheWrite > r.CacheWrite || a.CacheWrite1h > r.CacheWrite1h || a.Output > r.Output {
+		return PingFromReport(r), nil
+	}
+	rest := Usage{FreshInput: r.FreshInput - a.FreshInput, CacheRead: r.CacheRead - a.CacheRead,
+		CacheWrite: r.CacheWrite - a.CacheWrite, CacheWrite1h: r.CacheWrite1h - a.CacheWrite1h}
+	ping = pingOf(r, rest, int(r.Output-a.Output))
+	sweep = &accountant.Operation{
+		Kind: accountant.KindSpend, Operator: SweepOperator,
+		Call: &accountant.ModelCall{Host: r.Route, Model: r.Model, Usage: accountant.CallUsage{
+			Usage:  Usage{FreshInput: a.FreshInput, CacheRead: a.CacheRead, CacheWrite: a.CacheWrite, CacheWrite1h: a.CacheWrite1h}.Accountant(),
+			Output: int(a.Output)}},
+	}
+	return ping, sweep
+}
+
+func pingOf(r components.KeepAliveReport, u Usage, output int) accountant.Ping {
 	return accountant.Ping{
 		Session: r.Session, ThreadID: r.Thread, Model: r.Model, Host: r.Route,
-		Usage: accountant.CallUsage{Usage: ReportUsage(r).Accountant(), Output: int(r.Output)},
+		Usage: accountant.CallUsage{Usage: u.Accountant(), Output: output},
 		At:    pingStart(r), Window: r.Window,
 		// The TTL the ping asked: 1 hour for a 1-hour-on-wait ping (every marker relabelled). A plain ping
 		// leaves it 0 (not known): the library then judges the entry by the previous request's markers.
@@ -77,7 +114,11 @@ func PingSavings(r components.KeepAliveReport, st PingSink, calls PingCalls) (re
 		r.FreshInput+r.CacheRead+r.CacheWrite+r.CacheWrite1h+r.Output == 0 {
 		return accountant.Result{}, false
 	}
-	ops, facts := calls.Ops(PingFromReport(r), accountant.Billing{Mode: accountant.BillingAPI})
+	ping, sweep := KeepAliveEntries(r)
+	ops, facts := calls.Ops(ping, accountant.Billing{Mode: accountant.BillingAPI})
+	if sweep != nil {
+		ops.Ops = append(ops.Ops, *sweep) // the sweep's own spend, beside the keeper's ping (#1566)
+	}
 	res = calls.Standalone(ops)
 	if st != nil {
 		st.NotePriced()

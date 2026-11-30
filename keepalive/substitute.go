@@ -316,6 +316,7 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 			CacheWrite1h:   u.CacheWrite1h,
 			OneHour:        j.oneHourSent,
 			SweepAnswerUSD: answerUSD,
+			SweepAnswer:    sweepAnswerTokens(answerUSD, j.sentOneHour, prefix, u),
 			// 0, not pingOutputBudget(route): this call asked for a full answer, not the 1-token read
 			// an ordinary ping would have, so reporting the ping's own budget here would misdescribe
 			// what was actually requested.
@@ -354,11 +355,26 @@ func (k *Keeper) sweepAnswerUSD(j pingJob, model string, u Usage) float64 {
 		// bridge copy, about 10 tokens, is counted there too). The sweep owns the rest: the question's own
 		// text, the output, and the reads of any later batch. So SweepAnswerUSD + the ping's share = the
 		// call's cost, and the accountant needs no rule of its own.
-		ping := Usage{CacheRead: min(u.CacheRead, prefix), CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h}
+		ping := Usage{CacheRead: min(u.CacheRead, prefix), CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h} // = u minus sweepAnswerTokens
 		return max(0, billedUSD(price, model, prompt, u)-billedUSD(price, model, prompt, ping))
 	}
 	u.CacheRead = 0 // the answer's own bill: a read of the cached prefix is not part of it
 	return billedUSD(price, model, prompt, u)
+}
+
+// sweepAnswerTokens is the answer of sweepAnswerUSD in tokens: the part of u the sweep owns, with the same split.
+// The ping's part is u minus it, so the two add up to u in every tier (#1566). Zero when the answer is not
+// booked (answerUSD 0: no price, or not a question).
+func sweepAnswerTokens(answerUSD float64, oneHour bool, prefix int64, u Usage) components.SweepAnswerTokens {
+	if answerUSD <= 0 {
+		return components.SweepAnswerTokens{}
+	}
+	if oneHour {
+		// The keeper keeps one read of the prefix and the write; the sweep owns the rest.
+		return components.SweepAnswerTokens{FreshInput: u.FreshInput, Output: u.Output, CacheRead: max(0, u.CacheRead-min(u.CacheRead, prefix))}
+	}
+	// The answer's own bill: a read of the cached prefix is the ping's.
+	return components.SweepAnswerTokens{FreshInput: u.FreshInput, Output: u.Output, CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h}
 }
 
 // sweepOutputBudgetGuess is the assumed output size of the sweep's question, used ONLY to project its
