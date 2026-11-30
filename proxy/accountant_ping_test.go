@@ -624,10 +624,11 @@ func TestSweepSplitKeepsTheNextRequestsRescue(t *testing.T) {
 	if !found || saved != wantSaved || ops != 2 {
 		t.Errorf("rescue after a split question: saved %d found %v ops %d; want %d, true, 2", saved, found, ops, wantSaved)
 	}
-	// An old-shape report that gives the sweep the write: the ledger entries differ, the facts do not.
+	// A report that gives the sweep most of the write (the ping keeps 1 input token and no cache tokens): the ledger entries differ, the
+	// facts do not. A split that gave the whole write to the sweep would be refused (empty ping part).
 	saved, found, _ = run(func(r *components.KeepAliveReport, prefix int64) {
 		r.SweepAnswerUSD = 0.01
-		r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300, CacheWrite: prefix}
+		r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 599, Output: 300, CacheWrite: prefix}
 	})
 	if !found || saved != wantSaved {
 		t.Errorf("rescue with the write in the sweep's part: saved %d found %v; want %d", saved, found, wantSaved)
