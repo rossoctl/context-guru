@@ -117,8 +117,9 @@ func (k *Keeper) ReadSetsTTL(provider bschemas.ModelProvider, endpoint, route, m
 }
 
 // oneHourClaim decides, at fire time, whether this ping may be the 1-hour ping. A proven route always
-// may. An unknown route may for ONE wait at a time (the probe: probe is true then). An off route may not.
-func (k *Keeper) oneHourClaim(rk string) (ok, probe bool) {
+// may. An unknown route may for ONE wait at a time (the probe: probe is true then), and only if the
+// wait may probe (mayProbe, ProbeWait). An off route may not.
+func (k *Keeper) oneHourClaim(rk string, mayProbe bool) (ok, probe bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	st := k.oneHourRoutes[rk]
@@ -134,6 +135,8 @@ func (k *Keeper) oneHourClaim(rk string) (ok, probe bool) {
 		return false, false
 	case st.proven:
 		return true, false
+	case !mayProbe:
+		return false, false // a background or teammate wait does not start a probe (#2154)
 	case k.now().Before(st.probeUntil):
 		return false, false // another wait is probing this route
 	}

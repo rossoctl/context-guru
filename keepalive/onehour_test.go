@@ -33,10 +33,10 @@ func TestLongWaitGroupsTheWaitCauses(t *testing.T) {
 		want  bool
 	}{
 		{waitcause.WaitingHuman, false, true},
-		// #2154: background work and a teammate wait are not long waits. Both return in seconds to
-		// minutes, so starting the 1-hour probe on them bought nothing.
-		{waitcause.WaitingTeammate, false, false},
-		{waitcause.WaitingBackground, false, false},
+		// #2154: a long wait still includes these, for the 1-hour ping on a proven route. Only the probe
+		// (ProbeWait) skips them.
+		{waitcause.WaitingTeammate, false, true},
+		{waitcause.WaitingBackground, false, true},
 		{waitcause.WaitingUnknown, false, true},
 		// MAIN AGENT ONLY: a subagent thread is never long, whatever its cause.
 		{waitcause.WaitingBackground, true, false},
@@ -50,6 +50,29 @@ func TestLongWaitGroupsTheWaitCauses(t *testing.T) {
 	} {
 		if got := LongWait(tc.cause, tc.sub); got != tc.want {
 			t.Errorf("LongWait(%q, subagent=%v) = %v, want %v", tc.cause, tc.sub, got, tc.want)
+		}
+	}
+}
+
+func TestProbeWaitIsNarrowerThanLongWait(t *testing.T) {
+	for _, tc := range []struct {
+		cause string
+		sub   bool
+		want  bool
+	}{
+		{waitcause.WaitingHuman, false, true},
+		{waitcause.WaitingUnknown, false, true},
+		{"", false, true},
+		{waitcause.WaitingTeammate, false, false},
+		{waitcause.WaitingBackground, false, false},
+		{waitcause.WaitingOwnTool, false, false},
+		{waitcause.WaitingRetry, false, false},
+		{waitcause.WaitingDone, false, false},
+		{waitcause.WaitingHuman, true, false},
+		{waitcause.WaitingUnknown, true, false},
+	} {
+		if got := ProbeWait(tc.cause, tc.sub); got != tc.want {
+			t.Errorf("ProbeWait(%q, subagent=%v) = %v, want %v", tc.cause, tc.sub, got, tc.want)
 		}
 	}
 }
@@ -1201,5 +1224,90 @@ func TestTheRouteIsKeyedByTheModelOfTheFinalBody(t *testing.T) {
 	}
 	if !k.OneHourFirst(big.Tenant, big.Session, "", bschemas.Anthropic, "", "/v1/messages", "aws/claude-sonnet-5", true, modeD) {
 		t.Error("the probed model did not switch the big cold thread")
+	}
+}
+
+// waitCases are the two causes a probe skips. The second turn ends with a stop and has open tasks.
+var waitCases = []struct {
+	name string
+	bg   int
+	tm   int
+}{{"background", 1, 0}, {"teammate", 0, 1}}
+
+// waitKeeper is testKeeper with the host's open-task counts set.
+func waitKeeper(t *testing.T, bg, tm int) (*Keeper, *fakeDispatcher, *testClock) {
+	return testKeeperWith(t, func(o *Options) {
+		o.OpenTasks = func(string, string, string) (int, int) { return bg, tm }
+	})
+}
+
+// #2154: on a route not yet proven, a background wait does not start the probe. It keeps auto's
+// 5-minute plan: plain pings, no relabel, and the route stays unknown.
+func TestBackgroundOrTeammateWaitDoesNotProbeAnUnprovenRoute(t *testing.T) {
+	for _, wc := range waitCases {
+		t.Run(wc.name, func(t *testing.T) { backgroundNoProbe(t, wc.bg, wc.tm) })
+	}
+}
+
+func backgroundNoProbe(t *testing.T, bg, tm int) {
+	k, fd, clock := waitKeeper(t, bg, tm)
+	start := clock.now()
+	recordWait(k, onWaitPolicy(), sess1, start, "end_turn", nil)
+	if n := k.Sweep(start.Add(240 * time.Second)); n != 1 {
+		t.Fatalf("no ping (%d)", n)
+	}
+	waitPings(t, k, 1)
+	if apply.AllBreakpointsAskExtendedTTL(fd.sent[0].Body) {
+		t.Errorf("a background wait started the 1-hour probe: %s", fd.sent[0].Body)
+	}
+	if st := routeState(k); st.proven || !st.probeUntil.IsZero() {
+		t.Errorf("route state changed by a background wait: %+v", st)
+	}
+	if n := k.Sweep(start.Add(480 * time.Second)); n != 1 {
+		t.Errorf("the background wait lost its 5-minute plan (%d)", n)
+	}
+}
+
+// A person's wait still starts the probe on an unproven route.
+func TestPersonWaitStillProbesAnUnprovenRoute(t *testing.T) {
+	k, fd, clock := testKeeper(t)
+	start := clock.now()
+	recordWait(k, onWaitPolicy(), sess1, start, "end_turn", nil)
+	k.Sweep(start.Add(240 * time.Second))
+	waitPings(t, k, 1)
+	if !apply.AllBreakpointsAskExtendedTTL(fd.sent[0].Body) {
+		t.Errorf("a person's wait did not probe: %s", fd.sent[0].Body)
+	}
+	if st := routeState(k); st.probeUntil.IsZero() {
+		t.Errorf("no probe recorded: %+v", st)
+	}
+}
+
+// On a PROVEN route a background wait keeps the one 1-hour ping, and then no 5-minute pings.
+func TestBackgroundOrTeammateWaitKeepsTheOneHourPingOnAProvenRoute(t *testing.T) {
+	for _, wc := range waitCases {
+		t.Run(wc.name, func(t *testing.T) { backgroundProven(t, wc.bg, wc.tm) })
+	}
+}
+
+func backgroundProven(t *testing.T, bg, tm int) {
+	k, fd, clock := waitKeeper(t, bg, tm)
+	fd.setResp(func(DispatchRequest) (Usage, int, error) {
+		return Usage{CacheRead: 49000, CacheWrite: 100, Output: 1}, http.StatusOK, nil
+	})
+	proveRoute(k)
+	start := clock.now()
+	recordWait(k, onWaitPolicy(), sess1, start, "end_turn", nil)
+	if n := k.Sweep(start.Add(240 * time.Second)); n != 1 {
+		t.Fatalf("no ping (%d)", n)
+	}
+	waitPings(t, k, 1)
+	if !apply.AllBreakpointsAskExtendedTTL(fd.sent[0].Body) {
+		t.Errorf("a background wait on a proven route got no 1-hour ping: %s", fd.sent[0].Body)
+	}
+	for _, at := range []time.Duration{480, 720, 960, 3540, 3600} {
+		if n := k.Sweep(start.Add(at * time.Second)); n != 0 {
+			t.Fatalf("another ping fired at %ds (%d)", at, n)
+		}
 	}
 }
