@@ -121,7 +121,7 @@ func touchAliasOf(j pingJob) string {
 	return apply.TouchAliasFor(j.tenant, j.raw, j.provider)
 }
 
-// The keeper reads the store while it holds k.mu (here, in OneHourTouches and in makeRoomForThreadLocked). That
+// The keeper reads the store while it holds k.mu (here, in OneHourTouches). That
 // costs one map lookup on store.Memory. A slow store would hold the lock for each read, one per thread of the
 // asked session: such a host must give the keeper a store with a fast PeekValue.
 //

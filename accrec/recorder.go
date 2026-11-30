@@ -248,7 +248,15 @@ type RecordIn struct {
 	HasParent        bool
 	Provider         bschemas.ModelProvider
 	Route            string
-	Pings            *PingStore
+	// Endpoint is ignored.
+	//
+	// Deprecated: since v0.7.12 nothing reads it. Removed in the release after v0.7.12 (N+1).
+	Endpoint string
+	// ReadSets is ignored: the recorder never sets Provider.ReadSetsTTL.
+	//
+	// Deprecated: removed in the release after v0.7.12 (N+1).
+	ReadSets func(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool
+	Pings    *PingStore
 }
 
 // RecordOut is what Record decided. NoResult is set only when the request books no figure (a deferral that

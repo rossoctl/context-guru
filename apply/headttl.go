@@ -58,7 +58,8 @@ import (
 //
 // The head-only shape protects only `tools` and `system`, a small part of a Claude Code prompt
 // that other sessions keep warm anyway. The message history stays on the 5-minute tier. For long
-// waits use the `1-hour-on-wait` strategy (RelabelAllTTL1h below), which relabels the keep-alive ping.
+// waits use the `1-hour-on-wait` strategy (fallback D): the main thread writes its first cold rebuild of a big
+// prefix at 1 hour (RelabelAllTTL1h below) and gets no pings after it.
 //
 // Fails open: any parse trouble returns the input untouched.
 

@@ -146,8 +146,8 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 		k.unclaimManual(id, now)
 		return ManualResult{}, ErrNotHeld
 	}
-	// The press now really dispatches. It sends the held body with its own 5-minute markers, and a read at 5
-	// minutes moves a 1-hour entry back to 5 minutes. The press is the thread's new last touch and is not a free
+	// The press now really dispatches. It sends the held body with its own markers: 5-minute ones, or 1-hour ones on a
+	// thread that writes at 1 hour. A read at 5 minutes moves a 1-hour entry back to 5 minutes. The press is the thread's new last touch and is not a free
 	// 1-hour ping, so any stale touch (an hour old, or on a route switched off) ends here, as at a real request
 	// (#1258). A refused or failed-early press never reaches this line.
 	k.mu.Lock()

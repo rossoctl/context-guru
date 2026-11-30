@@ -72,8 +72,6 @@ pings of the strategy (2 for `auto`).
   `done` and `retry`.
 - The numbers 8, +3, +1, 20k and 80k are the defaults. You can change them. See
   [the ping count follows the wait](cache-keepalive.md#the-ping-count-follows-what-the-thread-waits-for).
-- A **long wait** is a main agent in `human`, `teammate`, `background` or `unknown`. A tool wait
-  (`own_tool`) is short. A subagent never has a long wait.
 
 ## Pings and cache lifetime at a glance
 
