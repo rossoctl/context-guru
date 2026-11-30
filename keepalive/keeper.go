@@ -581,6 +581,10 @@ type Keeper struct {
 	// oneHourRoutes is the run-time state of the 1-hour ping per provider|endpoint|route|model
 	// (onehour.go): unknown, proven, or off. Bounded by oneHourRoutesMax.
 	oneHourRoutes map[string]*oneHourRouteState
+	// routeLooked is the set of routes whose saved proof was already looked up in Options.RouteStore
+	// (routeproof.go). It is apart from oneHourRoutes so a route with no proof takes no state. Bounded by
+	// routeLookedMax.
+	routeLooked map[string]struct{}
 	// oneHourProbes holds, per THREAD (keyed like live), the free probe the thread left for its return.
 	// Resolved and deleted by that thread's next real request. Bounded by MaxTurnKeys.
 	oneHourProbes map[string]oneHourProbe
@@ -692,7 +696,7 @@ func New(o Options) *Keeper {
 		o.Go = func(f func()) { go f() }
 	}
 	return &Keeper{o: o, stop: make(chan struct{}), done: make(chan struct{}),
-		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, headTok: map[string]int64{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, oneHourProbes: map[string]oneHourProbe{}, oneHourThreads: map[string]oneHourThread{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
+		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, headTok: map[string]int64{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, routeLooked: map[string]struct{}{}, oneHourProbes: map[string]oneHourProbe{}, oneHourThreads: map[string]oneHourThread{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
 		routeFails: map[string]int{}, routeTripped: map[string]time.Time{}, credDead: map[string]time.Time{}}
 }
 

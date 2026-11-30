@@ -141,7 +141,7 @@ time. The band shows `1h?` (1 hour, not yet proven) until the test ends. There a
 
 **The proof is kept.** A proven route stays proven after a restart, for up to 7 days. The proxy
 saves the route name and the time of the proof (no request text). After 7 days the route is unknown
-again and the next long wait tests it. Without the dashboard database, the proof lives in memory only.
+again and the next long wait tests it. Without the dashboard database, and on a hosted proxy, the proof lives in memory only.
 
 **A proven route is checked again.** You return 5 to 60 minutes after a 1-hour ping, and the prompt
 is **gone** (a rebuild). The proxy then switches the route off, as in the table, and deletes the saved

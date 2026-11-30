@@ -34,10 +34,18 @@ func (k *Keeper) routeProofStore() store.Store {
 	return k.o.RouteStore
 }
 
-// loadRouteProof gives the route a state. A route with a valid saved proof starts as proven. It runs before the
-// first read of the route's state (a claim, a pricing question, a block test). It reads the store outside k.mu,
-// and only once per route and process: a route with no proof gets an empty (unknown) state, which is what the
-// first claim would make anyway.
+// routeLookedMax bounds the set of routes already looked up in the store. A reset of the set costs one more
+// store read for each route, nothing else.
+const routeLookedMax = 4096
+
+// loadRouteProof loads the saved proof of a route, once per route and process. A route with a valid saved
+// proof starts as proven. It runs before the first read of the route's state (a claim, a pricing question, a
+// block test). It reads the store outside k.mu.
+//
+// It inserts a state ONLY for a valid proof. A route with no proof gets no entry in oneHourRoutes: that map is
+// bounded, and a reset loses the off and costly states, so traffic that only asks about a route (ReadSetsTTL runs
+// for every recorded request) must not fill it. The routes already looked up are kept apart, in routeLooked, with
+// their own bound, so a route with no proof does not reach the store on every request.
 func (k *Keeper) loadRouteProof(rk string) {
 	rs := k.routeProofStore()
 	if rs == nil {
@@ -45,23 +53,26 @@ func (k *Keeper) loadRouteProof(rk string) {
 	}
 	k.mu.Lock()
 	_, have := k.oneHourRoutes[rk]
-	k.mu.Unlock()
-	if have {
+	_, looked := k.routeLooked[rk]
+	if have || looked {
+		k.mu.Unlock()
 		return
 	}
-	proven := k.readRouteProof(rs, rk)
+	if len(k.routeLooked) >= routeLookedMax {
+		k.routeLooked = map[string]struct{}{}
+	}
+	k.routeLooked[rk] = struct{}{}
+	k.mu.Unlock()
+	if !k.readRouteProof(rs, rk) {
+		return
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.oneHourRoutes[rk] != nil {
-		return
+	if k.oneHourRoutes[rk] != nil || len(k.oneHourRoutes) >= oneHourRoutesMax {
+		return // another goroutine made the state, or the map is full: the first claim handles it
 	}
-	if len(k.oneHourRoutes) >= oneHourRoutesMax {
-		k.oneHourRoutes = map[string]*oneHourRouteState{}
-	}
-	k.oneHourRoutes[rk] = &oneHourRouteState{proven: proven}
-	if proven {
-		slog.Info("context-guru: 1-hour keep-alive grant loaded from a saved proof", "route", rk)
-	}
+	k.oneHourRoutes[rk] = &oneHourRouteState{proven: true}
+	slog.Info("context-guru: 1-hour keep-alive grant loaded from a saved proof", "route", rk)
 }
 
 // readRouteProof reports whether the store holds a proof of the route that is still valid.
@@ -72,8 +83,9 @@ func (k *Keeper) readRouteProof(rs store.Store, rk string) (valid bool) {
 			valid = false
 		}
 	}()
-	// PeekValue: asking is not a touch. The caller refreshes the record by saving a new proof.
-	b, ok := store.PeekValue(rs, store.RouteProofPrefix+rk)
+	// Get, not PeekValue: only Get reads the disk copy of a global key after a restart. The slide of the
+	// entry's lifetime does no harm: validity comes from the time in the value.
+	b, ok := rs.Get(store.RouteProofPrefix + rk)
 	if !ok {
 		return false
 	}

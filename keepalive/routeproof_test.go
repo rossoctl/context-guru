@@ -2,12 +2,15 @@ package keepalive
 
 import (
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/internal/testutil/testdb"
 	"github.com/rossoctl/context-guru/store"
 )
 
@@ -246,9 +249,107 @@ func TestAFailingRouteStoreLeavesTheInMemoryBehaviour(t *testing.T) {
 }
 
 func TestNoRouteStoreKeepsTheMemoryOnlyBehaviour(t *testing.T) {
-	k, _, clock := testKeeper(t)
+	k, _, _ := testKeeper(t)
 	if ok, probe := k.oneHourClaim(oneHourKeyOf()); !ok || !probe {
 		t.Errorf("claim = %v, %v, want a probe", ok, probe)
 	}
-	_ = clock
+}
+
+// diskStore is a process store with the disk copy on, over the file at path.
+func diskStore(t *testing.T, path string) (*store.Memory, *store.Disk) {
+	t.Helper()
+	d, err := store.OpenDisk(testdb.Open(t, path), store.DiskOptions{LoadTimeout: time.Minute})
+	if err != nil {
+		t.Fatalf("OpenDisk: %v", err)
+	}
+	m := store.NewMemory(store.Options{StateTTLSeconds: int(store.DefaultStateTTL / time.Second)})
+	m.AttachDisk(d)
+	return m, d
+}
+
+// The restart: a proof saved through one process store is read back from the disk copy by a new one.
+func TestASavedProofSurvivesARestartThroughTheDiskCopy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	m1, d1 := diskStore(t, path)
+	k1, _, clock := keeperWithRouteStore(t, m1)
+	start := clock.now()
+	recordWait(k1, onWaitPolicy(), sess1, start, "end_turn", nil)
+	k1.Sweep(start.Add(240 * time.Second))
+	waitPings(t, k1, 1)
+	returnAt(k1, sess1, start.Add(20*time.Minute), 49500)
+	if st := routeState(k1); !st.proven {
+		t.Fatalf("state = %+v, want proven", st)
+	}
+	d1.Close() // flushes
+
+	m2, d2 := diskStore(t, path)
+	defer d2.Close()
+	k2, _, _ := keeperWithRouteStore(t, m2)
+	if !k2.ReadSetsTTL(bschemas.Anthropic, "", "/v1/messages", "aws/claude-sonnet-5", false) {
+		t.Error("after a restart the saved proof was not read from the disk copy")
+	}
+	if st := routeState(k2); !st.proven {
+		t.Errorf("state = %+v, want proven", st)
+	}
+}
+
+func TestAnEndedProofReadFromTheDiskCopyStartsUnknown(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	m1, d1 := diskStore(t, path)
+	k1, _, clock := keeperWithRouteStore(t, m1)
+	putProof(m1, clock.now().Add(-time.Hour))
+	k1.oneHourSwitchOff(oneHourKeyOf(), bschemas.Anthropic, "/v1/messages", "", "aws/claude-sonnet-5", "test")
+	d1.Close()
+
+	m2, d2 := diskStore(t, path)
+	defer d2.Close()
+	k2, _, _ := keeperWithRouteStore(t, m2)
+	if k2.ReadSetsTTL(bschemas.Anthropic, "", "/v1/messages", "aws/claude-sonnet-5", false) {
+		t.Error("an ended proof read as proven")
+	}
+	if _, probe := k2.oneHourClaim(oneHourKeyOf()); !probe {
+		t.Error("an ended proof did not leave the route unknown")
+	}
+}
+
+// getCounter counts the reads of the store.
+type getCounter struct {
+	store.Store
+	gets atomic.Int64
+}
+
+func (c *getCounter) Get(key string) ([]byte, bool) {
+	c.gets.Add(1)
+	return c.Store.Get(key)
+}
+
+// Traffic that only asks about routes must not fill the route map, or a reset loses the off and costly states.
+func TestManyRoutesInTrafficKeepTheOffAndCostlyStates(t *testing.T) {
+	rc := &getCounter{Store: newRouteStore()}
+	k, _, _ := keeperWithRouteStore(t, rc)
+	k.oneHourSwitchOff(oneHourKeyOf(), bschemas.Anthropic, "/v1/messages", "", "aws/claude-sonnet-5", "test")
+	costly := oneHourRoute(bschemas.Anthropic, "", "/v1/messages", "model-costly")
+	k.mu.Lock()
+	k.oneHourRoutes[costly] = &oneHourRouteState{costly: true}
+	k.mu.Unlock()
+	for i := 0; i < 3*oneHourRoutesMax; i++ {
+		m := "model-" + strconv.Itoa(i)
+		k.ReadSetsTTL(bschemas.Anthropic, "", "/v1/messages", m, false)
+		k.ReadSetsTTL(bschemas.Anthropic, "", "/v1/messages", m, false) // the second call reads no store
+	}
+	k.mu.Lock()
+	n := len(k.oneHourRoutes)
+	k.mu.Unlock()
+	if n != 2 {
+		t.Errorf("%d states after traffic over many routes, want only the off and the costly one", n)
+	}
+	if st := routeState(k); !st.off {
+		t.Errorf("the off route lost its state: %+v", st)
+	}
+	if !k.oneHourBlocked(bschemas.Anthropic, "", "/v1/messages", "model-costly") {
+		t.Error("the costly route lost its state")
+	}
+	if got := rc.gets.Load(); got > int64(3*oneHourRoutesMax)+2 {
+		t.Errorf("%d store reads for %d routes: a route is read more than once", got, 3*oneHourRoutesMax)
+	}
 }

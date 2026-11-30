@@ -133,6 +133,7 @@ func (k *Keeper) oneHourClaim(rk string) (ok, probe bool) {
 	if st == nil {
 		if len(k.oneHourRoutes) >= oneHourRoutesMax {
 			k.oneHourRoutes = map[string]*oneHourRouteState{}
+			k.routeLooked = map[string]struct{}{} // a proven route that left the map loads again from the store
 		}
 		st = &oneHourRouteState{}
 		k.oneHourRoutes[rk] = st
@@ -203,7 +204,8 @@ func (k *Keeper) judgeOneHour(j pingJob, status int, u Usage, start time.Time) {
 		}
 		// The thread's return is judged on a proven route too (#1514): a cold rebuild 5 to 60 minutes after a
 		// free 1-hour ping switches the route off. On a proven route a read changes nothing, and a return that
-		// proves nothing releases nothing (resolveOneHourProbe).
+		// proves nothing releases nothing (resolveOneHourProbe). The entries are bounded by MaxTurnKeys, as the
+		// probes of unknown routes always were: a thread that never returns leaves its entry until the map starts over.
 		if len(k.oneHourProbes) >= MaxTurnKeys {
 			k.oneHourProbes = map[string]oneHourProbe{}
 		}
@@ -261,7 +263,6 @@ func (k *Keeper) oneHourSwitchOff(rk string, provider bschemas.ModelProvider, ro
 		k.oneHourRoutes[rk] = st
 	}
 	first := !st.off
-	wasProven := st.proven
 	st.off, st.costly, st.proven, st.probeUntil = true, false, false, time.Time{}
 	// The pings this route gave no longer count. The one record is the store's, so ending it there ends it for
 	// the cold check, the dashboard and the manual ping at once.
@@ -275,10 +276,8 @@ func (k *Keeper) oneHourSwitchOff(rk string, provider bschemas.ModelProvider, ro
 	for _, t := range ended {
 		apply.EndTouchTier(t.st, t.alias, apply.RouteTag(t.route))
 	}
-	if first || wasProven {
-		k.endRouteProof(rk) // the saved proof ends with the route's grant (#1514)
-	}
 	if first {
+		k.endRouteProof(rk) // the saved proof ends with the route's grant (#1514)
 		slog.Warn("context-guru: no more 1-hour keep-alive pings on this route; the threads fall back to the plain schedule: "+why,
 			append([]any{"provider", string(provider), "route", route, "endpoint", endpoint, "model", model}, kv...)...)
 	}
@@ -618,7 +617,6 @@ func (k *Keeper) oneHourMarkCostly(rk string, j pingJob, kv ...any) {
 		k.oneHourRoutes[rk] = st
 	}
 	first := !st.costly && !st.off
-	wasProven := st.proven
 	st.costly, st.proven, st.probeUntil = !st.off, false, time.Time{}
 	if first {
 		if len(k.oneHourFirst) >= MaxTurnKeys {
@@ -630,10 +628,8 @@ func (k *Keeper) oneHourMarkCostly(rk string, j pingJob, kv ...any) {
 	}
 	endpoint, model := j.e.endpoint, j.e.model
 	k.mu.Unlock()
-	if first || wasProven {
-		k.endRouteProof(rk) // a costly route no longer holds a free 1-hour grant (#1514)
-	}
 	if first {
+		k.endRouteProof(rk) // a costly route no longer holds a free 1-hour grant (#1514)
 		slog.Warn("context-guru: a 1-hour keep-alive ping rewrote the prefix on this route; no more 1-hour pings. "+
 			"A main thread now switches to 1 hour at its first cold rebuild of a big prefix (no pings after)",
 			append([]any{"provider", string(j.provider), "route", j.route, "endpoint", endpoint, "model", model,
