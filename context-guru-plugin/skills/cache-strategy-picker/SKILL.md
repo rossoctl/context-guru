@@ -131,8 +131,10 @@ Stop it exactly the way `/context-guru:uninstall` step 2 does — pidfile first,
 before any signal, **never** a `pkill` pattern — then:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/start-proxy.sh" --unrouted
+"${CLAUDE_PLUGIN_ROOT}/scripts/start-proxy.sh" --unrouted --preset <preset>
 ```
+
+Pass the same `<preset>` you resolved in step 1 and wrote in step 3. A restart from a Bash call has no preset option.
 
 Confirm it came back and that it picked up what you wrote: the startup note now names the strategy
 (`proxy up on 127.0.0.1:<port> (preset cache, cache strategy auto, idle-exit 24h)`), which is

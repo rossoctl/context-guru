@@ -1344,3 +1344,55 @@ func TestStrategyKnownWithABareDashDashBinOnPathIsKnown(t *testing.T) {
 		t.Errorf("a bare name on PATH was not run:\n%s", b)
 	}
 }
+
+// #1244: Claude Code sets CLAUDE_PLUGIN_OPTION_PRESET in hook environments only. A restart from a
+// Bash call has no option, and the script used to fall back to `off` and write it into the armed
+// file. With no preset given, a restart now keeps the preset the file records.
+func TestStartProxyKeepsTheRecordedPresetWhenNoneIsGiven(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		args []string
+		opt  string
+		want string
+	}{
+		{"no flag and no option keeps the file's preset", nil, "", "ultrahigh"},
+		{"an explicit --preset still wins", []string{"--preset", "medium"}, "", "medium"},
+		{"the option still wins over the file", nil, "high", "high"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, state, home := t.TempDir(), t.TempDir(), t.TempDir()
+			port := freePort(t)
+			if facts, code := settingsIn(t, state, home,
+				"strategy", "set", "--name", "auto", "--port", port, "--preset", "ultrahigh"); code != 0 {
+				t.Fatalf("arming failed: %v", facts)
+			}
+			bin := servingProxy(t, dir, port, filepath.Join(dir, "started"))
+			out, code := startProxyArgs(t, c.args, state, bin, port,
+				"TMPDIR="+dir, "CLAUDE_PLUGIN_OPTION_PRESET="+c.opt)
+			t.Cleanup(func() { stopByPidfile(filepath.Join(state, "proxy-"+port+".pid")) })
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, out)
+			}
+			cfg := filepath.Join(state, "keepalive-"+port+".yaml")
+			if got := presetLine(t, cfg); got != c.want {
+				t.Errorf("file records preset %q after the restart, want %q:\n%s", got, c.want, out)
+			}
+		})
+	}
+}
+
+// A fresh install has no file and no option: the default stays `off`.
+func TestStartProxyFreshInstallWithNoPresetKeepsTheDefault(t *testing.T) {
+	dir, state := t.TempDir(), t.TempDir()
+	port := freePort(t)
+	bin := servingProxy(t, dir, port, filepath.Join(dir, "started"))
+	out, code := startProxyIn(t, state, bin, port, "TMPDIR="+dir, "CLAUDE_PLUGIN_OPTION_PRESET=")
+	t.Cleanup(func() { stopByPidfile(filepath.Join(state, "proxy-"+port+".pid")) })
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	fp := readFileString(t, filepath.Join(state, "proxy-"+port+".fingerprint"))
+	if !strings.Contains(fp, "preset=off") {
+		t.Errorf("fingerprint %q, want preset=off on a fresh install", fp)
+	}
+}

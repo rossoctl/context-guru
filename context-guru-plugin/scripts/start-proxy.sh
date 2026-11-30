@@ -578,6 +578,16 @@ fi
 # python at all - because this runs on SessionStart and a config we cannot rewrite is never a reason
 # to leave the user without a proxy. `strategy sync` itself refuses to touch anything without our
 # ownership marker.
+# No preset was given (no --preset, and no option: Claude Code sets CLAUDE_PLUGIN_OPTION_PRESET in
+# hook environments only, so a restart from a Bash call has none) -> keep the preset the strategy
+# file records. Falling back to `off` here made sync rewrite the file to `preset: off` (#1244).
+# Same read as compute_preset_and_strategy_notes: top-level key, comment and quotes stripped.
+# No file, or no preset line in it: keep the default (`off`).
+if [ -z "$PRESET_ARG" ] && [ -z "${CLAUDE_PLUGIN_OPTION_PRESET:-}" ]; then
+  kept_preset=$(sed -n 's/^preset:[[:space:]]*//p' "${STATE}/keepalive-${PORT}.yaml" 2>/dev/null \
+                  | head -1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'" | sed 's/[[:space:]]*$//') || kept_preset=""
+  [ -n "$kept_preset" ] && PRESET="$kept_preset"
+fi
 SYNC_OUT=""
 if [ -n "$HERE" ] && [ -x "${HERE}/settings.py" ]; then
   SYNC_OUT=$(CONTEXT_GURU_STATE="$STATE" "${HERE}/settings.py" strategy sync \
