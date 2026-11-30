@@ -230,8 +230,9 @@ fi
 case "$PORT" in ''|*[!0-9]*) emit "restart=skipped"; die "port_unknown: pass --port <n>; this project has no recorded port" ;; esac
 emit "port=${PORT}"
 
-# The preset: a restart without --preset resets it to off (#1244). Use the configured one; if
-# none is configured, use the one the running proxy was started with.
+# The preset: use the configured one; if none is configured, use the one the running proxy was
+# started with. If neither is known, pass no --preset: start-proxy.sh then keeps the preset the
+# keep-alive file records (#1244), and uses `off` only when there is no file.
 pshow=$(python3 "$SCRIPTS/settings.py" preset show 2>/dev/null)
 preset=$(printf '%s\n' "$pshow" | kv preset)
 pfile=$(printf '%s\n' "$pshow" | kv file)
@@ -239,8 +240,7 @@ if [ -z "$preset" ] || [ "$pfile" = "(none)" ]; then
   fp=$(sed -n 's/^preset=\([^ ]*\).*/\1/p' "$STATE/proxy-${PORT}.fingerprint" 2>/dev/null | head -n 1)
   [ -n "$fp" ] && preset="$fp"
 fi
-[ -n "$preset" ] || preset=off
-emit "preset=${preset}"
+emit "preset=${preset:-kept}"
 
 # Stop by pidfile, after proving the pid is our proxy on this port and owned by this user.
 # Never pkill: the machine is shared with other sessions and other proxies.
@@ -269,7 +269,8 @@ else
   emit "stopped_pid=none"
 fi
 
-cmd=("$SCRIPTS/start-proxy.sh" --unrouted --no-update-check --port "$PORT" --preset "$preset")
+cmd=("$SCRIPTS/start-proxy.sh" --unrouted --no-update-check --port "$PORT")
+[ -n "$preset" ] && cmd+=(--preset "$preset")
 up=$(python3 "$SCRIPTS/settings.py" config 2>/dev/null | kv option_upstream)
 [ -n "$up" ] && cmd+=(--upstream "$up")
 idle=$(python3 "$SCRIPTS/settings.py" config 2>/dev/null | kv option_idle_exit)

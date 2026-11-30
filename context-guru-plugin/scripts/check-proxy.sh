@@ -137,9 +137,11 @@ STARTER="${CLAUDE_PLUGIN_ROOT:-}/scripts/start-proxy.sh"
 # otherwise decline and do nothing. The port and preset must be passed for the same reason — the
 # CLAUDE_PLUGIN_OPTION_* values this hook can see are invisible there, so a bare invocation would
 # start on 8787 with the default preset.
-# `off` by default, matching DEFAULT_PRESET in settings.py. TestThePresetDefaultIsEncodedOnce keeps
-# every copy of this default agreeing; there were five.
-PRESET="${CLAUDE_PLUGIN_OPTION_PRESET:-off}"
+# No option set: the printed command passes no --preset, and start-proxy.sh then keeps the preset the
+# keep-alive file records (`off` when there is no file, matching DEFAULT_PRESET in settings.py).
+PRESET="${CLAUDE_PLUGIN_OPTION_PRESET:-}"
+PRESET_FLAG=""
+[ -n "$PRESET" ] && PRESET_FLAG=" --preset '${PRESET}'"
 IDLE_EXIT="${CLAUDE_PLUGIN_OPTION_IDLE_EXIT:-24h}"
 UPSTREAM="${CLAUDE_PLUGIN_OPTION_UPSTREAM:-${ANTHROPIC_UPSTREAM:-}}"
 if [ -x "$STARTER" ]; then
@@ -152,7 +154,7 @@ if [ -x "$STARTER" ]; then
   # Single quotes rather than double: double quotes still expand `$` and backticks in the user's shell,
   # so a value containing either would be silently rewritten at paste time. Single quotes suppress all
   # of it, and none of these values can legitimately contain an apostrophe.
-  RECOVER="\"${STARTER}\" --unrouted --port '${PORT}' --preset '${PRESET}' --idle-exit '${IDLE_EXIT}'"
+  RECOVER="\"${STARTER}\" --unrouted --port '${PORT}'${PRESET_FLAG} --idle-exit '${IDLE_EXIT}'"
   if [ -n "$UPSTREAM" ]; then
     RECOVER="${RECOVER} --upstream '${UPSTREAM}'"
   fi
