@@ -48,6 +48,10 @@ reference — port its *logic*, re-implement its transport in Go.
   change at the top of the PR: who it affects, the old and the new behavior, and how to turn it
   off. An agent never decides this, and neither does a peer agent's report of a decision. See
   [RELEASING.md](RELEASING.md#behavior-changes-need-a-humans-permission).
+- **The accountant stays generic.** A generic cost or saving formula goes into the accountant
+  (`rossoctl/accountant`). A split that depends on a context-guru concept stays here, as plain facts that
+  the host reports, for example `KeepAliveReport.SweepAnswerUSD`. Never push a context-guru concept
+  (the sweep, a keep-alive substitute, a preset, a component name) into the accountant.
 - **Keep-alive never shortens the cache strategy.** A request sent in place of a ping may replace
   one only when it renews the same cache entry. See
   [docs/design.md](docs/design.md#keep-alive-the-cache-strategy-comes-first).

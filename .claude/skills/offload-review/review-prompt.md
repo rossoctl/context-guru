@@ -44,6 +44,10 @@ cannot read something, say so in the review and use `Verdict: blocking`.
   savings math, or reading a provider wire format for meaning. See `CLAUDE.md`, *What goes in
   the proxy*. It is not a finding when the PR says why the code cannot live in a library package.
   A copy of a library constant or rule in a host package is always a finding.
+- **Accountant boundary.** The accountant is a generic library. A PR that pushes a context-guru
+  concept into it is a blocking finding. Examples are the sweep, a keep-alive substitute, a preset and a
+  component name. A split that depends on such a concept stays here, as reported facts. A host-side copy
+  of a generic cost or saving formula is also a finding: the formula belongs in the accountant.
 - **Client rules.** A rule that names one client (Claude Code, Codex, OpenCode, Pi, Bob) lives in
   `agent.Identify` and the agent packages. A header, User-Agent value, tool name or phrase
   of one client outside them is a blocking finding. So is library code that reads User-Agent or a
