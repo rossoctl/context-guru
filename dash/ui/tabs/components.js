@@ -160,7 +160,6 @@ function activitySummary(gates, events) {
  * REASON_TEXT: plain phrases for gate/event codes. An unknown code prints with spaces, never dropped.
  */
 const STEP_INFO = {
-  cachesplit: ['Cache placement', 'moves the cache breakpoint so more of the prompt is reused'],
   cacheinject: ['Cache marker', 'adds cache markers to the request'],
   cmdfilter: ['Command output trimmer', 'cuts noise out of shell command output'],
   dedup: ['Duplicate remover', 'drops text the prompt already contains'],

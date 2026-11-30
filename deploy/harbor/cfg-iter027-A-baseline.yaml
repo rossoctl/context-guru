@@ -38,7 +38,7 @@
 # anyone ships. THE RISK OF REMOVING IT is an uncapped oversized output causing an upstream 400; that is
 # measured as absent on this band and these tasks, and is NOT a claim about a 128k band or another task
 # set. If step 2 ever moves off this configuration, re-check capfail before assuming this still holds.
-pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, cachesplit, toolfilter, summarize]
+pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, toolfilter, summarize]
 components:
   extract: {min_tokens: 400}
   extract_llm:
