@@ -420,6 +420,12 @@ test("uninstall names a proxy binary it kept", () => {
     "context-guru removed (models.json: restored, service: stopped). Re-select the model with /model, or restart Pi.");
 });
 
+test("an uninstall that could not read models.json says how to finish it", () => {
+  assert.equal(uninstallText({ models_restore: "models_unreadable", service: "stopped" }),
+    "context-guru removed (models.json: models_unreadable, service: stopped). " +
+    "models.json was not restored: fix the file, then run /context-guru uninstall again.");
+});
+
 test("a setup that fell back to the none strategy says so", () => {
   const text = setupDoneText({ port: "8787", routes: "r", preset: "off", cache_strategy: "none",
     cache_strategy_note: "cache strategy auto is not offered for Pi, so setup uses none", dashboard: "d", reset_hatch: "h" });

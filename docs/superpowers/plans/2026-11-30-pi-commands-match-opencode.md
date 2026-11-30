@@ -25,6 +25,8 @@ it shows only `/context-guru-install`.
 | Never installed | No such state: the plugin installs itself when it loads | Only `install` | Pi routing needs a yes, given in `install`. Without it, a new user cannot turn context-guru on |
 | Uninstalled, same window | The other commands stay until a restart and print `enabled=no` | The list shows only `install` at once; the other subcommands say "not installed" | Pi reads the install record each time it builds the list |
 | Uninstalled, after a restart | Only `/context-guru-install` | Only `install` | Same |
+| Uninstall could not restore `models.json` | — | `install` and `uninstall` | The routing record stays, so a second uninstall can finish the restore |
+| The text next to `/context-guru` | — | Fixed until the next start, `/new` or `/resume` | Pi copies the command description at load. The subcommand list is correct at once |
 
 ## Out of scope
 

@@ -95,7 +95,7 @@ as usual.
 - The proxy appends `/v1/messages` (Anthropic) or `/v1/responses` (OpenAI) to its upstream. So an
   OpenAI `baseUrl` of `https://gw.example/openai/v1` becomes the upstream `https://gw.example/openai`.
 - The upstream goes on the service command (`--anthropic-upstream`, `--openai-upstream`) and into the
-  install record. `preset`, `cache-strategy`, `update` and a new `setup` keep it.
+  install record. `preset`, `strategy`, `update` and a new `install` keep it.
 - `/context-guru status` shows each route, for example `anthropic -> proxy -> https://gw.example/anthropic`.
 - **One answer for both providers.** If both providers have a `baseUrl` and one of them cannot be
   chained, setup does not offer chain. Replace then applies to both.
@@ -184,7 +184,7 @@ only `none` for Pi, because its ping strategies serve Anthropic only. A strategy
 
 One cache strategy drives both providers. The package keeps no list of strategies. It asks the proxy
 (`context-guru-proxy strategies`) for the names and the texts, and offers the strategies that serve both
-Anthropic and OpenAI. `/context-guru strategy` shows the names. The proxy's text for a strategy is in the `setup` question and in `python3 scripts/pi_plugin.py configure --list`.
+Anthropic and OpenAI. `/context-guru strategy` shows the names. The proxy's text for a strategy is in the `install` question and in `python3 scripts/pi_plugin.py configure --list`.
 
 ## The proxy config
 
@@ -194,20 +194,20 @@ the package's marker. The second line names the cache strategy.
 - **A proxy of v0.7.1 or later** gets the strategy by name (`cache:` / `strategy: auto`). The proxy
   fills the cache keys from its own table at each start. So a new proxy release brings new values.
 - **An older proxy** cannot list or set a strategy other than `none`, and the package has no fallback
-  table. `setup`, `cache-strategy` and `preset` with another name refuse, and say:
+  table. `install`, `strategy` and `preset` with another name refuse, and say:
   "update the proxy to v0.7.1 or later". An existing config is left as it is on such a proxy.
 - The package reads the version from `context-guru-proxy --version`. That command never starts a proxy.
   A release before v0.7.1 counts as old. The strategy list then comes from `context-guru-proxy strategies`,
   which runs with a 5-second limit, no config, no dashboard and no stored state, in a fresh temp directory.
 - `none` writes no `cache:` block, on any proxy.
-- **The config is written again before each start:** in `setup`, `preset`, `cache-strategy`,
+- **The config is written again before each start:** in `install`, `preset`, `strategy`,
   `update` (with the new binary) and the session-start `restart`. It comes from the install record:
   the preset, the cache strategy and any chained upstream. A proxy that already answers is not
   restarted for it. It reads the new file at its next start.
 - **A hand edit inside a file with the marker does not stay.** The next `restart`, `update`,
-  `preset` or `cache-strategy` writes the file again. To keep your edits, remove the marker line.
+  `preset` or `strategy` writes the file again. To keep your edits, remove the marker line.
 - **A file without the marker is yours.** The package never writes it. `restart` and `update` report
-  `config=not_owned` and start the proxy with your file. `setup` and `configure` refuse.
+  `config=not_owned` and start the proxy with your file. `install`, `preset` and `strategy` refuse.
 
 A ping goes to the provider with your own credential, so it uses your API quota (or your
 subscription's limits). The proxy pings only a session with a prefix of 80,000 tokens or more (20,000 while a tool runs, for background work or a teammate, and on a subagent), and

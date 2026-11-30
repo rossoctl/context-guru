@@ -57,9 +57,11 @@ export const PRESET_TEXT: Record<string, string> = {
 const SUBCOMMANDS = ["install", "status", "preset", "strategy", "update", "uninstall"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number];
 /** The commands that can do something now. Without an installed proxy (after an uninstall too), only
- *  install: as in the OpenCode plugin, the others have nothing to act on (#1290). */
-export function subcommandsFor(install: Install | undefined): readonly Subcommand[] {
-  return install?.port ? SUBCOMMANDS : ["install"];
+ *  install: as in the OpenCode plugin, the others have nothing to act on (#1290). An uninstall that could
+ *  not restore models.json leaves the routing record, so uninstall stays until it can finish (#1581). */
+export function subcommandsFor(install: Install | undefined, routingLeft = false): readonly Subcommand[] {
+  if (install?.port) return SUBCOMMANDS;
+  return routingLeft ? ["install", "uninstall"] : ["install"];
 }
 const NOT_INSTALLED = "context-guru is not installed for Pi. Run /context-guru install.";
 /** The OpenCode plugin's command descriptions, so each harness explains a command in the same words. */
@@ -383,8 +385,12 @@ export function strategyChoices(facts: Record<string, string>): { names: string[
 
 /** The message after `uninstall`. A binary the person supplied stays, and the message names it (#1153). */
 export function uninstallText(f: Record<string, string>): string {
-  return `context-guru removed (models.json: ${f.models_restore}, service: ${f.service}). ` +
-    (f.binary_kept ? `Kept your proxy binary ${f.binary_kept}. ` : "") + "Re-select the model with /model, or restart Pi.";
+  const text = `context-guru removed (models.json: ${f.models_restore}, service: ${f.service}). `;
+  // pi_plugin.py keeps the routing record in this case, so the next uninstall can restore models.json.
+  if (f.models_restore === "models_unreadable") {
+    return text + "models.json was not restored: fix the file, then run /context-guru uninstall again.";
+  }
+  return text + (f.binary_kept ? `Kept your proxy binary ${f.binary_kept}. ` : "") + "Re-select the model with /model, or restart Pi.";
 }
 
 type Message = { text: string; level: "info" | "error" };
@@ -752,6 +758,7 @@ export default function contextGuru(pi: ExtensionAPI) {
     say(ctx, m.text, m.level);
   };
 
+  const offeredNow = () => subcommandsFor(readInstall(), existsSync(join(STATE_DIR, "routing.json")));
   pi.registerCommand("context-guru", {
     // Pi copies the description at load. It loads the extension again at each start, /new and /resume.
     description: install?.port ? `context-guru: ${SUBCOMMANDS.join(", ")}` : "Run /context-guru install to turn context-guru on for Pi",
@@ -759,7 +766,7 @@ export default function contextGuru(pi: ExtensionAPI) {
       const [sub, rest] = prefix.split(/\s+/, 2);
       // Read the record on each call, so an uninstall in any window changes the list at once.
       const now = readInstall();
-      const offered = subcommandsFor(now);
+      const offered = offeredNow();
       const describe = (s: Subcommand) => (s === "install" && !now?.port ? INSTALL_FIRST : DESCRIPTIONS[s]);
       if (rest === undefined) {
         return offered.filter((s) => s.startsWith(sub)).map((s) => ({ value: s, label: s, description: describe(s) }));
@@ -770,7 +777,7 @@ export default function contextGuru(pi: ExtensionAPI) {
     },
     handler: async (args, ctx) => {
       const { sub, value } = parseArgs(args);
-      const offered = subcommandsFor(readInstall());
+      const offered = offeredNow();
       if ((SUBCOMMANDS as readonly string[]).includes(sub) && !offered.includes(sub as Subcommand)) {
         return say(ctx, NOT_INSTALLED);
       }

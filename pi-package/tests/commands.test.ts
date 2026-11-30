@@ -5,12 +5,19 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 
 const stateHome = mkdtempSync(join(tmpdir(), "cg-commands-"));
 process.env.XDG_STATE_HOME = stateHome;
 const stateDir = join(stateHome, "context-guru-pi");
 const record = join(stateDir, "install.json");
+const routing = join(stateDir, "routing.json");
+// Each test starts with nothing installed, so a test that fails early leaves nothing for the next one.
+beforeEach(() => {
+  rmSync(record, { force: true });
+  rmSync(routing, { force: true });
+});
+after(() => rmSync(stateHome, { recursive: true, force: true }));
 const { default: contextGuru, LOADED } = await import("../extensions/context-guru.ts");
 
 const NOT_INSTALLED = "context-guru is not installed for Pi. Run /context-guru install.";
@@ -143,4 +150,14 @@ test("an unknown subcommand without an install names only install", async () => 
   const p = load();
   await p.command("bogus");
   assert.deepEqual(p.said, ["Unknown subcommand bogus. Use one of: install"]);
+});
+
+test("an uninstall that could not restore models.json can run again", async () => {
+  // pi_plugin.py keeps routing.json when models.json is unreadable, and removes install.json anyway.
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(routing, "{}");
+  const p = load();
+  assert.deepEqual(p.offered(), ["install", "uninstall"]);
+  await p.command("uninstall");
+  assert.deepEqual(p.runs, ["uninstall"]);
 });
