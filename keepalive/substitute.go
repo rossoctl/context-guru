@@ -475,6 +475,12 @@ func (k *Keeper) fireOneHourSweep(j *pingJob) bool {
 	if j.e.endsAtTextLocked(k) {
 		return false
 	}
+	k.mu.Lock()
+	followUp := j.e.oneHourSubstituted // a substitute already took the first ping: this one is the 1-hour ping
+	k.mu.Unlock()
+	if followUp {
+		return false
+	}
 	claim := offload.ClaimPing(thread.Key(j.session, j.thread))
 	defer claim.Release()
 	if claim.Choice != offload.PingSweep && claim.Choice != offload.PingNone {
@@ -490,6 +496,7 @@ func (k *Keeper) fireOneHourSweep(j *pingJob) bool {
 func (k *Keeper) askSweep(j *pingJob, oneHour bool) (substituted bool) {
 	// Last line of defence: a panic anywhere in the question's bookkeeping leaves the ordinary ping.
 	rk, probe := "", false
+	var followUp *bool // set when the 1-hour follow-up count is raised; true keeps it (the question went out at 5 minutes)
 	if oneHour {
 		// Whatever this attempt decides, the old shape does not ask a second time at 5 minutes. Only a route
 		// that cannot be claimed (below) hands the whole ping back to it.
@@ -568,6 +575,22 @@ func (k *Keeper) askSweep(j *pingJob, oneHour bool) (substituted bool) {
 				"route", rk, "model", model, "session", j.session, "thread", j.thread)
 		}
 		wait.OneHour = true
+		// RAISE THE COUNT BEFORE THE QUESTION RUNS, as the old shape did (fire): a question can run for
+		// minutes, and a sweep that sees pings(1) >= MaxPings(1) past Idle meanwhile would retire the entry
+		// and lose the 1-hour ping, if the host did not relabel. It is put back below when the question WAS
+		// the 1-hour switch, or never went out.
+		k.mu.Lock()
+		j.e.oneHourSubstituted = true
+		j.e.pol.MaxPings = max(j.e.pol.MaxPings, 2)
+		j.e.rearmLocked()
+		k.mu.Unlock()
+		keepFollowUp := false
+		defer func() {
+			if !keepFollowUp {
+				k.giveBackOneHourFollowUp(j.e)
+			}
+		}()
+		followUp = &keepFollowUp
 	}
 	start := k.now()
 	res := dispatch(offload.CacheAwareSummarizerCallTimeout(), wait)
@@ -588,6 +611,9 @@ func (k *Keeper) askSweep(j *pingJob, oneHour bool) (substituted bool) {
 		CacheWrite: int64(res.CacheWrite), Output: int64(res.Output), CacheWrite1h: int64(res.CacheWrite1h)}
 	if oneHour {
 		k.settleOneHourQuestion(j, res, u, start, rk, probe)
+		if !res.OneHourSent && followUp != nil {
+			*followUp = true // a 5-minute question: the 1-hour ping follows it
+		}
 	}
 	spent := k.recordSubstitutePing(*j, res.Model, u, ms, start, k.sweepAnswerUSD(*j, res.Model, u), res.Header)
 	k.sweepSubstituted.Add(1)
@@ -623,6 +649,7 @@ func (k *Keeper) askSweep(j *pingJob, oneHour bool) (substituted bool) {
 func (k *Keeper) settleOneHourQuestion(j *pingJob, res offload.SweepPingResult, u Usage, start time.Time, rk string, probe bool) {
 	if res.OneHourSent {
 		j.oneHourSent, j.sentOneHour = true, true
+		// StatusOK: a result is Substituted only when the call read or wrote the cache, which only a 2xx does.
 		k.judgeOneHourCall(*j, http.StatusOK, u, start, true)
 		return
 	}
@@ -631,9 +658,17 @@ func (k *Keeper) settleOneHourQuestion(j *pingJob, res offload.SweepPingResult, 
 	}
 	slog.Warn("context-guru: the sweep question was asked to carry 1-hour markers and did not; the 1-hour ping follows it",
 		"session", j.session, "thread", j.thread)
+	// The count was raised before the question ran (askSweep) and stays.
+}
+
+// giveBackOneHourFollowUp puts the count back after a 1-hour question that raised it before it ran, as fire()
+// does when its substitute declines: unless the follow-up already went out meanwhile, one planned ping again.
+func (k *Keeper) giveBackOneHourFollowUp(e *kaEntry) {
 	k.mu.Lock()
-	j.e.oneHourSubstituted = true
-	j.e.pol.MaxPings = max(j.e.pol.MaxPings, 2)
-	j.e.rearmLocked()
-	k.mu.Unlock()
+	defer k.mu.Unlock()
+	e.oneHourSubstituted = false
+	if e.pings < 2 {
+		e.pol.MaxPings = 1
+		e.rearmLocked()
+	}
 }

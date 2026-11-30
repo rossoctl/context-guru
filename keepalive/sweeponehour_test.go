@@ -24,12 +24,16 @@ type oneHourAsker struct {
 	honor     bool
 	asked     atomic.Int64 // calls that asked for 1-hour markers
 	usageOfNo func(n int) components.PrefixUsage
+	during    func() // runs inside the call: a slow question
 }
 
 func (a *oneHourAsker) Ask(ctx context.Context, session, ask string) (string, components.PrefixUsage, error) {
 	if components.OneHourRequested(ctx) {
 		a.asked.Add(1)
 		components.NoteOneHour(ctx, a.honor)
+	}
+	if a.during != nil {
+		a.during()
 	}
 	reply, u, err := a.sweepAsker.Ask(ctx, session, ask)
 	if a.usageOfNo != nil {
@@ -412,5 +416,55 @@ func TestOneHourQuestionSplitsItsCostBetweenKeeperAndSweep(t *testing.T) {
 		if n == 3 && r.SweepAnswerUSD > floor+1e-9 {
 			t.Errorf("n=%d: one batch: the answer %.8f holds more than its output and input %.8f (the read is the keeper's)", n, r.SweepAnswerUSD, floor)
 		}
+	}
+}
+
+// A question that runs past Idle must not lose the 1-hour ping: the sweep must not retire the entry while it
+// runs. If the host relabelled, the question was the 1-hour ping and nothing follows. If not, the 1-hour ping
+// follows. The clock is fake: the question "runs" by moving it.
+func TestSlowOneHourQuestionKeepsTheEntryForTheFollowUp(t *testing.T) {
+	for _, honor := range []bool{true, false} {
+		name := "host did not relabel"
+		if honor {
+			name = "host relabelled"
+		}
+		t.Run(name, func(t *testing.T) {
+			k, fd, clock := testKeeper(t)
+			fd.setResp(func(DispatchRequest) (Usage, int, error) {
+				return Usage{CacheRead: 49000, CacheWrite: 100, Output: 1}, http.StatusOK, nil
+			})
+			proveRoute(k)
+			t0 := clock.now()
+			var retiredDuring bool
+			asker := &oneHourAsker{honor: honor, usageOfNo: freeQuestion}
+			asker.during = func() {
+				clock.advance(250 * time.Second) // past Idle (240 s)
+				k.Sweep(clock.now())
+				k.mu.Lock()
+				retiredDuring = k.live[sess1.id()] == nil
+				k.mu.Unlock()
+			}
+			start := oneHourSweep(t, k, &reportSink{}, asker, kaToolBody, 3, t0)
+			k.Sweep(start.Add(240 * time.Second))
+			waitSweepOutcome(t, k, fd)
+			if retiredDuring {
+				t.Fatal("the entry was retired while the question ran")
+			}
+			now := clock.now()
+			n := k.Sweep(now.Add(240 * time.Second))
+			if honor {
+				if n != 0 || fd.n() != 0 {
+					t.Errorf("a ping followed a question that was the 1-hour ping (%d, %d)", n, fd.n())
+				}
+				if e, ok := k.Entry(sess1); ok && e.Policy.MaxPings > 1 {
+					t.Errorf("the count was not put back: %+v", e.Policy)
+				}
+				return
+			}
+			waitPings(t, k, 2)
+			if fd.n() != 1 || !apply.AllBreakpointsAskExtendedTTL(fd.sent[0].Body) {
+				t.Fatalf("the 1-hour ping did not follow the 5-minute question (%d sent)", fd.n())
+			}
+		})
 	}
 }

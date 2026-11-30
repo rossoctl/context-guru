@@ -2782,7 +2782,7 @@ func (k *Keeper) fireSubstitute(j pingJob) bool {
 		}
 		return k.fireSummarySubstitute(j)
 	case offload.PingSweep:
-		if j.e.endsAtTextLocked(k) || j.sweepOneHourTried {
+		if j.e.endsAtTextLocked(k) {
 			return false // a plain ping, as the strategy plans; the question waits for the extra slot
 		}
 		return k.fireSweepSubstitute(j)
@@ -2791,7 +2791,7 @@ func (k *Keeper) fireSubstitute(j pingJob) bool {
 		if j.e.endsAtTextLocked(k) {
 			return false
 		}
-		return k.fireSummarySubstitute(j) || (!j.sweepOneHourTried && k.fireSweepSubstitute(j))
+		return k.fireSummarySubstitute(j) || k.fireSweepSubstitute(j)
 	}
 	return false
 }
