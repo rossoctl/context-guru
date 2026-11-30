@@ -486,7 +486,7 @@ class Installer:
         self.terminal.say(text or "")
         if not self.yes("Turn context-guru on?", default=False):
             self.terminal.say("context-guru stays off. Pi works without it. To turn it on later, type "
-                              "/context-guru setup in Pi.")
+                              "/context-guru install in Pi.")
             return False
         consent = ["setup", "--i-consent-to-traffic-interception"]
         result = self.plugin_run(*consent, *(["--on-conflict", "chain"] if chain else []))

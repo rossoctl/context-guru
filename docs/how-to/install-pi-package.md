@@ -63,7 +63,7 @@ so; a window with an older Pi package (v0.7.7 and before) fails until you restar
    ```
 3. Start Pi and run:
    ```text
-   /context-guru setup
+   /context-guru install
    ```
    Setup asks one question and changes nothing until you answer yes. On yes, it installs the proxy
    as a user service that starts at login. Then it points Pi's `anthropic` and `openai` providers at
@@ -79,7 +79,7 @@ so; a window with an older Pi package (v0.7.7 and before) fails until you restar
 ## Keep-alive uses your quota
 
 The default cache strategy, `auto`, sends small keep-alive requests while you are idle. They use your
-own quota. To turn them off, run `/context-guru cache-strategy none`.
+own quota. To turn them off, run `/context-guru strategy none`.
 
 ## More
 

@@ -41,10 +41,13 @@ function world(startUrl: string, over: { setModel?: (m: unknown) => Promise<bool
     registerCommand: (name: string, spec: { handler: (args: string, c: unknown) => Promise<unknown> }) => {
       commands[name] = spec;
     },
-    exec: async (_cmd: string, args: string[]) => ({
-      stdout: args[1] === "uninstall" ? "models_restore=restored\nservice=stopped\nresult=removed\n" : "",
-      stderr: "", code: 0, killed: false, truncated: false,
-    }),
+    exec: async (_cmd: string, args: string[]) => {
+      if (args[1] === "uninstall") rmSync(record, { force: true }); // what pi_plugin.py uninstall does
+      return {
+        stdout: args[1] === "uninstall" ? "models_restore=restored\nservice=stopped\nresult=removed\n" : "",
+        stderr: "", code: 0, killed: false, truncated: false,
+      };
+    },
     setModel: over.setModel ?? (async (m: { provider: string; id: string; baseUrl: string }) => {
       seen.set.push(m.baseUrl);
       seen.models.push({ provider: m.provider, id: m.id });
@@ -89,8 +92,7 @@ test("a second prompt after the switch changes nothing and says nothing more", a
 test("an uninstall from this same window recovers on the next prompt", async () => {
   writeRecord();
   const w = world(PROXY);
-  rmSync(record);         // what pi_plugin.py uninstall does
-  await w.command("uninstall"); // the command reloads the record (now gone) in the extension
+  await w.command("uninstall"); // removes the record, and the command reloads it (now gone) in the extension
   await w.emit("input", { text: "hi" });
   assert.deepEqual(w.seen.set, [GATEWAY]);
 });

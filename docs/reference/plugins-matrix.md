@@ -83,7 +83,7 @@ Bob writes its own pipeline body.
 | Claude Code | skill `preset-picker` | skill `cache-strategy-picker` |
 | Codex | skill `preset-picker` | skill `cache-strategy-picker` |
 | OpenCode | `/context-guru-preset` (chat) or the `ctrl+p` palette | `/context-guru-strategy` (chat) or the `ctrl+p` palette |
-| Pi | `/context-guru preset [name]` | `/context-guru cache-strategy [name]` |
+| Pi | `/context-guru preset [name]` | `/context-guru strategy [name]` |
 | IBM Bob | `bob_plugin.py configure --preset <name>` or skill `preset-picker` | skill `cache-strategy-picker` (lists `none` only) |
 
 OpenCode also reads the `preset` and `cacheStrategy` plugin options. A saved choice wins over the
