@@ -139,6 +139,14 @@ time. The band shows `1h?` (1 hour, not yet proven) until the test ends. There a
 | The ping reads the prompt and writes almost nothing. You return 5 to 60 minutes later and the prompt is **gone** (a rebuild). | The provider **did not keep the 1-hour lifetime**. It quietly gave 5 minutes. | The route is switched off for the life of the proxy. The proxy uses plain `auto` there. It does **not** write at 1 hour: that write would pay more and still lose the prompt after 5 minutes. |
 | The ping itself reads almost nothing and **writes the whole prompt** at 1 hour. | The provider **charged for the switch**: it rewrites the prompt. We expect this on the Anthropic first-party API. We have not tested it. | The route is marked costly. The proxy sends no more 1-hour pings there. The main agent follows the next section. |
 
+**The proof is kept.** A proven route stays proven after a restart, for up to 7 days. The proxy
+saves the route name and the time of the proof (no request text). After 7 days the route is unknown
+again and the next long wait tests it. Without the dashboard database, the proof lives in memory only.
+
+**A proven route is checked again.** You return 5 to 60 minutes after a 1-hour ping, and the prompt
+is **gone** (a rebuild). The proxy then switches the route off, as in the table, and deletes the saved
+proof. A return that proves nothing (see below) does not switch it off.
+
 A ping that failed, landed on an entry that had already expired, or whose usage was neither a free nor a costly switch decides
 nothing. The proxy releases the test, and a later wait tests again.
 

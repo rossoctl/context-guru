@@ -417,6 +417,12 @@ type Options struct {
 	// ends with one is done: it is never pinged. nil: the shipped list. A non-nil
 	// empty list turns the rule off, which is the behavior before #857.
 	TerminalTools []string
+	// RouteStore keeps the 1-hour proof of a route across restarts (#1514). The proof is a fact about
+	// the route (provider, endpoint, route, model), not about a tenant, so the host gives ONE store
+	// here, not the per-request store. The proof is metadata only: a route key and a time, valid for
+	// a fixed time (oneHourProofLife). nil, or a store that keeps nothing: the proof lives in memory
+	// only, as before.
+	RouteStore store.Store
 }
 
 // Record is one finished upstream request, handed to Keeper.Record by the host.

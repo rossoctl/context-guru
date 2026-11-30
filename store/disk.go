@@ -94,7 +94,7 @@ type DiskOptions struct {
 // metadataPrefixes hold counts, hashes, ids, flags and verdicts: no transcript text and no model
 // output text.
 var metadataPrefixes = []string{
-	BilledPrefix, BilledThreadPrefix, RatioThreadPrefix, LenPrefix, TTLPrefix, SeenPrefix,
+	BilledPrefix, BilledThreadPrefix, RatioThreadPrefix, LenPrefix, TTLPrefix, SeenPrefix, RouteProofPrefix,
 	SweepDropPrefix, SweepKeepPrefix, SweepExpandPrefix, RestorePrefix, UsagePrefix, ToolDeferPrefix,
 	ToolSearchOffPrefix, KeptPrefix,
 }
@@ -107,7 +107,7 @@ var contentPrefixes = []string{
 
 // globalPrefixes carry no session id in the key, so LoadSession cannot find them.
 // Memory.Get reads them from disk one key at a time.
-var globalPrefixes = []string{XResultPrefix, SweepExpandPrefix}
+var globalPrefixes = []string{XResultPrefix, SweepExpandPrefix, RouteProofPrefix}
 
 // StatePrefixes is every namespace the disk copy can hold. It is also the set that takes the
 // state lifetime in memory (Options.StateTTLSeconds).
