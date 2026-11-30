@@ -68,6 +68,10 @@ func (k *Keeper) loadRouteProof(rk string) {
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	// Two cases return here. Another goroutine made the state: nothing to add. Or the map is full: the valid
+	// proof is NOT inserted, and the route stays in routeLooked, so it is not read again in this process. The
+	// first claim then makes an unknown state, and the route probes once. This is fail-safe (an extra probe, never
+	// a wrong proof) and bounded (a full map holds oneHourRoutesMax routes, and a reset clears routeLooked too).
 	if k.oneHourRoutes[rk] != nil || len(k.oneHourRoutes) >= oneHourRoutesMax {
 		return // another goroutine made the state, or the map is full: the first claim handles it
 	}
