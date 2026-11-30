@@ -12,6 +12,7 @@ import (
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/agent/bob"
 	"github.com/rossoctl/context-guru/compactionpoint"
+	"github.com/rossoctl/context-guru/lifecycle"
 )
 
 // The user's own Claude Code auto-compact settings (#948).
@@ -61,7 +62,7 @@ var hostOpen compactionpoint.Open = func(path string) (fs.File, error) {
 // never has a user setting. Fail open: any odd value gives the table.
 //
 // WHICH REQUESTS. Each client's setting applies only to a request whose User-Agent is that client's
-// own (agent.Identify, Client.Name, mapped by compactionClient; the client sets it itself). A request of another client on the same local
+// own (agent.Identify, Client.Name, mapped by compactionpoint.ClientOf; the client sets it itself). A request of another client on the same local
 // proxy gets the table. Bob also gets its own verified default when the user set nothing (#963).
 // Codex has no default (see compactionpoint.Codex). The limit: the header is the client's own
 // claim, and the Claude Agent SDK sends the same User-Agent, so an SDK program run with the same
@@ -73,18 +74,17 @@ var hostOpen compactionpoint.Open = func(path string) (fs.File, error) {
 // to a newer id that contains it (claude-opus-5-1). That is the client's own rule too: its canonical
 // model name matches dated and variant spellings.
 func (h *Handler) compactionPointFor(r *http.Request, cl agent.Client, body []byte, window int) compactionpoint.Point {
-	model := gjson.GetBytes(body, "model").String()
-	if h.opts.Tenants == nil && r != nil {
-		set := compactionpoint.Settings{Claude: h.opts.ClaudeCompact, Bob: h.opts.BobCompact, Codex: h.opts.CodexCompact}
-		if p, ok := set.Pick(compactionClient(cl), model, window, h.bobWindow); ok {
-			return p
-		}
-	}
 	ctx := context.Background()
 	if r != nil {
 		ctx = r.Context()
 	}
-	return h.resolveCompactionPoint(ctx, body, window)
+	return lifecycle.CompactionSource{
+		// A hosted proxy never has a user setting, and a nil request is not a client's request.
+		UserSettings: h.opts.Tenants == nil && r != nil,
+		Settings:     compactionpoint.Settings{Claude: h.opts.ClaudeCompact, Bob: h.opts.BobCompact, Codex: h.opts.CodexCompact},
+		BobWindow:    h.bobWindow,
+		Operator:     h.opts.Windows,
+	}.For(ctx, cl, gjson.GetBytes(body, "model").String(), window)
 }
 
 // bobWindow is Bob's own max_input_tokens for the model, as seen in the model/info response that
@@ -129,18 +129,4 @@ func ReadBobCompact(getenv func(string) string, home string) compactionpoint.Bob
 // understand (fail open). Same switch as the others.
 func ReadCodexCompact(getenv func(string) string, home string) compactionpoint.Codex {
 	return compactionpoint.ReadCodex(getenv, home, hostOpen)
-}
-
-// compactionClient maps the request's Client to the client the compaction point keys on. A client with no
-// setting (Pi, OpenCode, any other) gives ClientNone: the table applies.
-func compactionClient(cl agent.Client) compactionpoint.Client {
-	switch cl.Name {
-	case agent.ClientClaude:
-		return compactionpoint.ClientClaude
-	case agent.ClientBob:
-		return compactionpoint.ClientBob
-	case agent.ClientCodex:
-		return compactionpoint.ClientCodex
-	}
-	return compactionpoint.ClientNone
 }
