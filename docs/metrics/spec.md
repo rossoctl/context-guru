@@ -494,6 +494,7 @@ Question: does the cache pay, and do pings pay?
 | Ping cost vs rescue | time series | cost, rescue and net |
 | Estimated ping cost | stat | `llm_keepalive_estimated_cost_usd_total / llm_keepalive_cost_usd_total` (rule 6) |
 | Pings that paid | stat | `rescue_usd / cost_usd` |
+| Cache marks the proxy adds | time series | premium (`effect="mark_premium"`), payback (`effect="mark_payback"`) and their net, saved minus added, per hour |
 
 ### 6.4 Inference
 
