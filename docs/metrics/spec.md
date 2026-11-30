@@ -476,7 +476,7 @@ The left column ranks components. The table at the bottom right is the one to re
 | Net by component | bar gauge, sorted | top 15 components |
 | Components with negative net | table | `component` where saved - added < 0 |
 | Saving by tier | pie or stacked | which tier the saved tokens belong to |
-| Cache effects | stacked bars | `break`, `rescue`, `split`, `ttl_premium`, `ttl_rescue` |
+| Cache effects | stacked bars | `break`, `rescue`, `split`, `ttl_premium`, `ttl_rescue`, `mark_premium`, `mark_payback` |
 | Break cost by cause | bar | `effect="break"` by `cause` |
 | Estimated share | stat | `estimated_total / priced_total` |
 | Unpriced requests | time series | by `reason` |
