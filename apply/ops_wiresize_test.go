@@ -137,6 +137,12 @@ func TestTraceOpsSpliceWireBytesPassTheSumCheck(t *testing.T) {
 // libraryResult runs the library on the inbound and forwarded bodies, positions measured as raw
 // JSON elements (the proxy's cfBodies does the same).
 func libraryResult(client, fwd []byte, ops []accountant.Operation) accountant.Result {
+	return libraryResultOn(accountant.NewTrackers(), "r1", client, fwd, ops)
+}
+
+// libraryResultOn is libraryResult on a tracker the caller keeps across requests, as a host does: the
+// changes a request leaves active are still there when the next one is computed.
+func libraryResultOn(ts *accountant.Trackers, id string, client, fwd []byte, ops []accountant.Operation) accountant.Result {
 	b := func(raw []byte) accountant.Body {
 		var m [][]byte
 		for _, v := range gjson.GetBytes(raw, "messages").Array() {
@@ -144,8 +150,7 @@ func libraryResult(client, fwd []byte, ops []accountant.Operation) accountant.Re
 		}
 		return accountant.NewBody(nil, nil, m)
 	}
-	ts := accountant.NewTrackers()
-	r := ts.BeginRequest(accountant.RequestMeta{RequestID: "r1", Session: "s", Billing: accountant.Billing{Mode: accountant.BillingAPI}}, b(client), nil)
+	r := ts.BeginRequest(accountant.RequestMeta{RequestID: id, Session: "s", Billing: accountant.Billing{Mode: accountant.BillingAPI}}, b(client), nil)
 	for _, o := range ops {
 		r.Add(o)
 	}

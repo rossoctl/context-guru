@@ -228,8 +228,9 @@ func (p *Pipeline) runOne(comp Component, req *schemas.BifrostChatRequest, c *Ct
 				rep.Changes = []Change{c}
 			}
 			// Indices before and after a count change do not line up, so the client hashes no
-			// longer name the right messages. Every later change is dropped by the savings code
-			// anyway (apply.OpsFromRun); clearing keeps a stale hash from being reused.
+			// longer name the right messages. A later change on a message the splice kept is placed
+			// by apply.OpsFromRun, which maps its index back; the hash is then of the text that
+			// component read. Clearing keeps a stale hash from being reused.
 			clear(clientHash)
 		}
 		rep.TokensBefore, rep.TokensAfter = baseline, after
