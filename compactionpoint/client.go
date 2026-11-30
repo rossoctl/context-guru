@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/rossoctl/context-guru/agent"
 )
 
 // This file holds the choice of the compaction point for one request, and the readers of each
@@ -38,6 +40,20 @@ const (
 	ClientBob    Client = "bob"
 	ClientCodex  Client = "codex"
 )
+
+// ClientOf maps the request's agent.Client (agent.Identify, from the headers) to the client the compaction
+// point keys on. A client with no setting (Pi, OpenCode, any other) gives ClientNone: the table applies.
+func ClientOf(cl agent.Client) Client {
+	switch cl.Name {
+	case agent.ClientClaude:
+		return ClientClaude
+	case agent.ClientBob:
+		return ClientBob
+	case agent.ClientCodex:
+		return ClientCodex
+	}
+	return ClientNone
+}
 
 // Settings holds each client's own settings, read once at start-up in local mode. The zero value
 // changes nothing.

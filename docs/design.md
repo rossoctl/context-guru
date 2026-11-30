@@ -34,11 +34,11 @@ infrastructure the components sit on.
 | `cheapmodel/` | Anthropic/OpenAI wire-format clients for the cheap-model call (extraction, summarization); hold a `dispatch.Dispatcher` + `dispatch.Ref`, never a credential — a host builds one over its own Dispatcher |
 | `models/` | model context windows and token prices: `Resolver`, `Chain`, `ExactWindow`. A facade over `internal/modelinfo`; the LiteLLM gateway client is in `models/litellm`. A host that needs only these imports them, not `proxyapp`, so it does not link the proxy (#1251) |
 | `modes/` | per-session cached-prefix boundary (`Tracker`) + the bounded off-path worker pool (`Pool`) |
-| `lifecycle/` | the order of the steps around one request, for every host: `Prepare` (expand repair, stray adjudication answers, anchor, pipeline, thread, keep-alive arrival, tool injection, tool deferral), `Finish` (keep-alive touch, deferral ledger, deferred summary, warm question, billed input), `CompactionGate`, `Request.Opts` (the option build shared by the request path, observe and `/compact`), `SelfRates`, `RatesFor`, `ResolveWindow`, `ResolveCompactionPoint`. The host gives function values for what needs its own state |
+| `lifecycle/` | the order of the steps around one request, for every host: `Prepare` (expand repair, stray adjudication answers, anchor, pipeline, thread, keep-alive arrival, tool injection, tool deferral), `Finish` (keep-alive touch, deferral ledger, deferred summary, warm question, billed input), `CompactionGate`, `Request.Opts` (the option build shared by the request path, observe and `/compact`), `SelfRates`, `RatesFor`, `RequestRates`, `ResolveWindow`, `ResolveCompactionPoint`, `CompactionSource.For`. The host gives function values for what needs its own state |
 | `thread/` | tells apart the threads of one session (main agent, subagents, forks): `Tracker.Resolve` (agent header, then prefix continuity, then the session), `Key`, `AgentThread`, `ValidHeaderID`, `IsAgentCompaction`. A host sets `apply.Opts.ThreadOf` from it; see that field for the host contract |
 | `reqfacts/` | the facts a request states: `Meta` (`MetaFromBody`) and `Lifecycle` (`ScanLifecycle`). `dash.Meta` and `dash.LifecycleReq` are aliases of them |
 | `respfacts/` | the facts a response states, from a body or a stream: usage (`ParseUsage`, `ParseSSEUsage`) and the reason a usage reading is missing (`Miss`) |
-| `compactionpoint/` | where a client compacts its own context, by client and model: `Point`, `For`, `Resolve`. Read by `components/offload`; `lifecycle.ResolveCompactionPoint` returns it |
+| `compactionpoint/` | where a client compacts its own context, by client and model: `Point`, `For`, `Resolve`. Read by `components/offload`; `lifecycle.ResolveCompactionPoint` returns it. `ClientOf` maps an `agent.Client` to the client the point keys on. See [Compaction point and rates for a host](#compaction-point-and-rates-for-a-host) |
 | `providerusage/` | the billed token tiers of one response (fresh, cache read, cache write by lifetime): `Parse`, `Tiers`. Returned by `respfacts`; read by `keepalive` and `cheapmodel` |
 | `waitcause/` | what a thread waits for after a reply (a person, a tool, a subagent): `Tracker`, `Scan`, `ClassifyWaitingFor`. `keepalive` and `campaign` read it, and a host feeds it |
 | `adjudicate/` | the in-band tool the cheap model answers through: `ToolName`, the tool definition, and the stray-call answer (`StrayAnswer`, `ResponseCallIDs`). Used by `accwire`, `cheapmodel` and `inband` |
@@ -356,7 +356,7 @@ The one exception is a store that keeps nothing (`store.Keeps` is false: storage
 | Trace spans (`proxy/recexport.go`, `internal/record`) | `Label`; no client gives `unknown` | a recorded session names its real client. Every span said `claude-code` before. |
 | Prediction model, live (`LiveFacts.Agent`, `predictiveDecide`) | `Client.ModelAgent(provider)` | the same value training reads (#1349). A raw User-Agent never matched the one-hots. |
 | Prediction model, stored rows (`campaign/replay.go`) | `agent.ModelAgentOf(label, provider)` | a stored Pi row says `pi`; the provider column gives a token back (`openai`, `anthropic`, or the provider string) |
-| Compaction point (`proxy/compactioncfg.go`) | `Name` | Pi and OpenCode have no setting |
+| Compaction point (`compactionpoint.ClientOf`, called by `lifecycle.CompactionSource.For`) | `Name` | Pi and OpenCode have no setting |
 | Entry point on the row | `Entrypoint` | Pi gets `other` |
 | `dash/kvcache.go` (offline rows) | `Label` | the provider is its own column in the same row |
 
@@ -567,3 +567,20 @@ flowchart LR
   it's bounded (short timeout, retry) and **fail-open**: any error reverts the component (pipeline
   guarantee), and a missing model degrades gracefully.
 - Reversibility is unchanged — the LLM output is still stashed under a `<<cg:HASH>>` marker for `expand`.
+
+## Compaction point and rates for a host
+
+A host (the proxy, Cortex) does not port the choice of `CompactionPoint` and the rates. It passes its
+own settings and the request to two library entry points, then sets the result on `apply.Opts`.
+
+1. **Compaction point.** Fill `lifecycle.CompactionSource` once at start-up. Call `For` for each request.
+   - `UserSettings`: `true` for a local host and a real request. `false` for a hosted host.
+   - `Settings`: the user's own client settings, read once. The host opens the files, because only the host can.
+     Use `compactionpoint.ReadClaude`, `ReadBob` and `ReadCodex`, and pass your own `Open`.
+   - `BobWindow`: Bob's own window for a model, or `nil`.
+   - `Operator`: the `modelinfo.Resolver` with the operator's `compaction_point`, or `nil`.
+   - `For(ctx, cl, model, window) compactionpoint.Point`: `cl` is `agent.Identify(headers)`. The order is the
+     user's setting for that client, then the operator's value, then the built-in table.
+   - Set `Opts.CompactionPoint = p.Tokens(window)` and `Opts.CompactionPointSource = string(p.Source)`.
+2. **Rates.** Call `lifecycle.RequestRates(ctx, pricer, model, &opts)`. It sets `Opts.SelfRates` and
+   `Opts.RatesFor` from the pricer the bill uses. A `nil` pricer leaves them as "unknown".

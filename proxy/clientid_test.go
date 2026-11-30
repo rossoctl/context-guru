@@ -53,8 +53,8 @@ func TestCompactionClientKeepsTheOldPicks(t *testing.T) {
 		"":                                   compactionpoint.ClientNone,
 	} {
 		cl := agent.IdentifyUserAgent(ua)
-		if got := compactionClient(cl); got != want {
-			t.Errorf("compactionClient(%q) = %q, want %q", ua, got, want)
+		if got := compactionpoint.ClientOf(cl); got != want {
+			t.Errorf("compactionpoint.ClientOf(%q) = %q, want %q", ua, got, want)
 		}
 	}
 }

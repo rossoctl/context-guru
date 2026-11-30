@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
@@ -30,4 +31,33 @@ func ResolveCompactionPoint(ctx context.Context, r modelinfo.Resolver, model str
 		stated = n
 	}
 	return compactionpoint.Resolve(model, stated, window)
+}
+
+// CompactionSource is everything a host knows for the choice of C. A host fills it from its own
+// flags, env and files and calls For for each request. The host reads the user's settings files
+// itself (compactionpoint.ReadClaude, ReadBob, ReadCodex take an injected opener), because only
+// the host can open them.
+type CompactionSource struct {
+	// UserSettings is true when the user's own client settings apply: a local host, for a request
+	// of a client. A hosted host never has them (false).
+	UserSettings bool
+	// Settings are the user's own settings, read once at start-up.
+	Settings compactionpoint.Settings
+	// BobWindow gives Bob's own window for a model (0 = not seen). May be nil.
+	BobWindow func(model string) int
+	// Operator is the operator's table (compaction_point). May be nil.
+	Operator modelinfo.Resolver
+}
+
+// For is C for one request of client cl (agent.Identify, from the headers, computed once) to model,
+// with window from ResolveWindow. Order: the user's own setting for that client, when it changes C;
+// else the operator's compaction_point; else the built-in table. A client with no setting, or no
+// User-Agent, gets the operator's value or the table. Fail open: an odd value gives the table.
+func (s CompactionSource) For(ctx context.Context, cl agent.Client, model string, window int) compactionpoint.Point {
+	if s.UserSettings {
+		if p, ok := s.Settings.Pick(compactionpoint.ClientOf(cl), model, window, s.BobWindow); ok {
+			return p
+		}
+	}
+	return ResolveCompactionPoint(ctx, s.Operator, model, window)
 }

@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
@@ -46,4 +47,12 @@ func RatesOf(pr modelinfo.Price) components.TokenRates {
 		n++
 	}
 	return out
+}
+
+// RequestRates fills the two rate fields of apply.Opts for a request to model: SelfRates is the
+// request model's own rate card, RatesFor the lookup by any model name. Both read the same pricer
+// the bill uses. A nil pricer gives the zero SelfRates and a nil RatesFor, which a component reads
+// as "unknown", never as free. A host calls it once for each request, with its own pricer.
+func RequestRates(ctx context.Context, p modelinfo.Pricer, model string, o *apply.Opts) {
+	o.SelfRates, o.RatesFor = SelfRates(ctx, p, model), RatesFor(ctx, p)
 }
