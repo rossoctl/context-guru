@@ -284,7 +284,7 @@ func TestASubstituteTouchTakesItsTierFromTheBodysMarkers(t *testing.T) {
 			st := store.NewMemory(store.Options{})
 			j := pingJob{e: e, tenant: e.tenant, session: e.session, key: e.key, st: st, touchAlias: "al",
 				provider: bschemas.Anthropic, raw: tc.raw}
-			r.k.recordSubstitutePing(j, "", Usage{CacheRead: 40_000, Output: 1}, 5, r.clock.now(), 0, nil)
+			r.k.recordSubstitutePing(j, "", Usage{CacheRead: 40_000, Output: 1}, 5, r.clock.now(), 0, components.SweepAnswerTokens{}, nil)
 			b, _ := st.Get(store.SeenPrefix + "al")
 			want := strconv.FormatInt(r.clock.now().UnixMilli(), 10) + tc.want
 			if tc.want != "" { // a 1-hour touch is stamped with its route

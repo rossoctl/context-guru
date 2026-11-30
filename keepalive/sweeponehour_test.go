@@ -408,6 +408,18 @@ func TestOneHourQuestionSplitsItsCostBetweenKeeperAndSweep(t *testing.T) {
 		if d := r.SweepAnswerUSD + ping - r.CostUSD; d > 1e-9 || d < -1e-9 {
 			t.Errorf("n=%d: answer %.8f + ping %.8f != cost %.8f", n, r.SweepAnswerUSD, ping, r.CostUSD)
 		}
+		// The token parts add up to the call in every tier, and they price to the same dollars (#1566).
+		a := r.SweepAnswer
+		restTok := Usage{FreshInput: r.FreshInput - a.FreshInput, CacheRead: r.CacheRead - a.CacheRead,
+			CacheWrite: r.CacheWrite - a.CacheWrite, CacheWrite1h: r.CacheWrite1h - a.CacheWrite1h, Output: r.Output - a.Output}
+		if restTok.CacheRead != min(r.CacheRead, prefix) || restTok.CacheWrite != r.CacheWrite || a.CacheWrite != 0 || a.Output != r.Output {
+			t.Errorf("n=%d: token split ping %+v answer %+v of read %d write %d prefix %d", n, restTok, a, r.CacheRead, r.CacheWrite, prefix)
+		}
+		prompt := int64(r.FreshInput + r.CacheRead + r.CacheWrite)
+		ansUSD := billedUSD(Price(price), r.Model, prompt, Usage{FreshInput: a.FreshInput, CacheRead: a.CacheRead, Output: a.Output})
+		if d := ansUSD - r.SweepAnswerUSD; d > 1e-9 || d < -1e-9 {
+			t.Errorf("n=%d: answer tokens price to %.8f, report says %.8f", n, ansUSD, r.SweepAnswerUSD)
+		}
 		// The answer holds the output and the fresh input, and not the first read.
 		floor := float64(r.Output)*price.Output + float64(r.FreshInput)*price.Input
 		if r.SweepAnswerUSD < floor-1e-9 {

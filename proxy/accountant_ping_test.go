@@ -549,3 +549,88 @@ func TestBookPingBooksTheSavingsCounters(t *testing.T) {
 type observerFunc func(acmetrics.Observation)
 
 func (f observerFunc) Observe(o acmetrics.Observation) { f(o) }
+
+// #1566: the proxy books a sweep question as two entries, the keeper's ping and the sweep's own spend, and the
+// two add up to the call's usage.
+func TestBookPingBooksTheSweepQuestionAsTwoEntries(t *testing.T) {
+	r := okReport()
+	r.CacheRead, r.CacheWrite, r.CacheWrite1h, r.FreshInput, r.Output = 5000, 0, 0, 600, 300
+	r.SweepAnswerUSD = 0.01
+	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300}
+	res, ok := BookPing(r, NewPingStore(), nil)
+	if !ok || len(res.Ops) != 2 {
+		t.Fatalf("ok=%v ops=%d", ok, len(res.Ops))
+	}
+	keeper, sweep := res.Ops[0].Call, res.Ops[1].Call
+	if res.Ops[1].Operator != "context-guru.extract_llm_sweep" || keeper == nil || sweep == nil {
+		t.Fatalf("ops %+v", res.Ops)
+	}
+	if keeper.Usage.CacheRead != 5000 || keeper.Usage.Input != 0 || keeper.Usage.Output != 0 ||
+		sweep.Usage.Input != 600 || sweep.Usage.Output != 300 || sweep.Usage.CacheRead != 0 {
+		t.Errorf("keeper %+v sweep %+v", keeper.Usage, sweep.Usage)
+	}
+}
+
+// #1566: the split changes the ledger entries and never the facts. A sweep question that found the entry gone and
+// rewrote it still renews it, so the next request books the same rescue as when the whole call was one ping.
+func TestSweepSplitKeepsTheNextRequestsRescue(t *testing.T) {
+	run := func(mut func(r *components.KeepAliveReport, prefix int64)) (saved int, found bool, ops int) {
+		st, pings := newSavingsTracker(), NewPingStore()
+		t0 := time.Unix(1_700_000_000, 0)
+		body := func(n int) []byte {
+			msgs := `[{"role":"user","content":"` + strings.Repeat("x", 4000) + `","cache_control":{"type":"ephemeral"}}`
+			for i := 1; i < n; i++ {
+				msgs += `,{"role":"assistant","content":"ok"},{"role":"user","content":"more","cache_control":{"type":"ephemeral"}}`
+			}
+			return []byte(`{"model":"m","system":[{"type":"text","text":"sys"}],"messages":` + msgs + `]}`)
+		}
+		turn := func(at time.Time, b []byte, u Usage) accountant.Result {
+			req := st.begin(accountant.RequestMeta{RequestID: at.String(), Session: "s", Model: "m", At: at}, b)
+			th := accountant.Thread{ID: "main"}
+			st.end(req, th, b, nil, entryFacts(bschemas.Anthropic, "m", b, pings, "s", th))
+			return st.compute(req, u)
+		}
+		b1 := body(1)
+		turn(t0, b1, Usage{CacheWrite: int64(len(b1))})
+		r := okReport()
+		r.TS, r.Window = t0.Add(4*time.Minute).UnixMilli(), t0
+		// The question found the entry gone: no read, a write of the prefix.
+		r.FreshInput, r.CacheRead, r.CacheWrite, r.CacheWrite1h, r.Output = 600, 0, int64(len(b1)), 0, 300
+		mut(&r, int64(len(b1)))
+		res, ok := PingSavings(r, pings)
+		if !ok {
+			t.Fatal("the ping was not converted")
+		}
+		b2 := body(2)
+		next := turn(t0.Add(8*time.Minute), b2, Usage{CacheRead: int64(len(b1)), CacheWrite: int64(len(b2) - len(b1))})
+		for _, e := range next.CacheEffects {
+			if e.Kind == accountant.EffectRescue {
+				saved += e.Saved.CacheWrite5m
+				found = true
+			}
+		}
+		return saved, found, len(res.Ops)
+	}
+	// Before the split existed: the whole call is the ping.
+	wantSaved, wantFound, _ := run(func(*components.KeepAliveReport, int64) {})
+	if !wantFound || wantSaved == 0 {
+		t.Fatal("the plain ping booked no rescue: the test proves nothing")
+	}
+	// The keeper's rule: the write that renewed the entry is the ping's; the sweep owns the text and the output.
+	saved, found, ops := run(func(r *components.KeepAliveReport, _ int64) {
+		r.SweepAnswerUSD = 0.01
+		r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300}
+	})
+	if !found || saved != wantSaved || ops != 2 {
+		t.Errorf("rescue after a split question: saved %d found %v ops %d; want %d, true, 2", saved, found, ops, wantSaved)
+	}
+	// A report that gives the sweep most of the write (the ping keeps 1 input token and no cache tokens): the ledger entries differ, the
+	// facts do not. A split that gave the whole write to the sweep would be refused (empty ping part).
+	saved, found, _ = run(func(r *components.KeepAliveReport, prefix int64) {
+		r.SweepAnswerUSD = 0.01
+		r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 599, Output: 300, CacheWrite: prefix}
+	})
+	if !found || saved != wantSaved {
+		t.Errorf("rescue with the write in the sweep's part: saved %d found %v; want %d", saved, found, wantSaved)
+	}
+}
