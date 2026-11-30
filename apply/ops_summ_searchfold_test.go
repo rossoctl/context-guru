@@ -26,7 +26,11 @@ func rgOutput(n int) string {
 
 // summSearchfoldBody has search output both inside the span the summarizer folds away and in the
 // tail it keeps verbatim, so searchfold has work on a kept message.
-func summSearchfoldBody(t *testing.T) []byte {
+func summSearchfoldBody(t *testing.T) []byte { return summSearchfoldBodyN(t, 0) }
+
+// summSearchfoldBodyN is the same transcript after n more turns. Each adds a tool exchange whose
+// output searchfold folds, before the last text turns.
+func summSearchfoldBodyN(t *testing.T, n int) []byte {
 	t.Helper()
 	cc := map[string]any{"type": "ephemeral"}
 	tu := func(id string) map[string]any {
@@ -45,10 +49,18 @@ func summSearchfoldBody(t *testing.T) []byte {
 		tu("toolu_2"), tr("toolu_2", rgOutput(80)),
 		map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "read b"}}},
 		map[string]any{"role": "user", "content": "reply"},
+	}
+	for i := 0; i < n; i++ {
+		id := "toolu_x" + string(rune('a'+i))
+		msgs = append(msgs, tu(id), tr(id, rgOutput(30+i)),
+			map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "done " + id}}},
+			map[string]any{"role": "user", "content": "more " + id})
+	}
+	msgs = append(msgs,
 		map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "ten"}}},
 		map[string]any{"role": "user", "content": "and again"},
 		map[string]any{"role": "system", "content": []any{map[string]any{"type": "text", "text": "<system-reminder>r</system-reminder>", "cache_control": cc}}},
-	}
+	)
 	b, err := json.Marshal(map[string]any{"model": "aws/claude-sonnet-5", "max_tokens": 64, "system": sys, "messages": msgs})
 	if err != nil {
 		t.Fatal(err)
@@ -89,5 +101,42 @@ func TestSummarizerWithSearchfoldPassesTheSumCheck(t *testing.T) {
 	r := libraryResult(body, res.Body, res.Trace.Ops)
 	for _, c := range r.Checks {
 		t.Errorf("check %s failed: %s", c.Check, c.Detail)
+	}
+}
+
+// The live shape: a checkpoint stored on turn 1 is replayed on every later, longer turn, and searchfold
+// folds the output of the newest tool exchange in the kept tail.
+func TestReplayedSummaryWithSearchfoldPassesTheSumCheck(t *testing.T) {
+	cfg := pipe(t, "pipeline: [cache_aware_summarizer, searchfold]\ncomponents:\n  cache_aware_summarizer:\n"+
+		"    keep_last_turns: 2\n    min_tokens: 1\n"+
+		"    trigger:\n      min_messages: 1\n      min_request_tokens: 1\n      min_request_frac: 0\n")
+	p, err := cfg.Build(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := store.NewMemory(store.Options{})
+	model := &recordingModel{reply: "<summary>SUMMARY-MARKER of the early turns</summary>"}
+	run := func(body []byte) apply.Result {
+		return apply.BodyOpts(context.Background(), p, st, apply.Opts{
+			Provider: bschemas.Anthropic, Body: body, Models: components.ModelSpec{Incoming: model},
+		})
+	}
+	run(summSearchfoldBodyN(t, 0))
+	offload.WaitForAllSummariesForTest(5 * time.Second)
+	run(summSearchfoldBodyN(t, 0))
+	for turn := 1; turn <= 3; turn++ {
+		body := summSearchfoldBodyN(t, turn)
+		res := run(body)
+		if !strings.Contains(string(res.Body), "SUMMARY-MARKER") {
+			t.Fatalf("turn %d: the checkpoint was not replayed:\n%.300s", turn, res.Body)
+		}
+		t.Logf("turn %d: ops=%d dropped=%d", turn, len(res.Trace.Ops), res.Trace.OpsDropped)
+		for _, o := range res.Trace.Ops {
+			t.Logf("  op %s at %d splice=%v %d->%d", o.Operator, o.At.Index, o.MessageSplice != nil, o.SizeBefore.Bytes, o.SizeAfter.Bytes)
+		}
+		r := libraryResult(body, res.Body, res.Trace.Ops)
+		for _, c := range r.Checks {
+			t.Errorf("turn %d: check %s failed: %s", turn, c.Check, c.Detail)
+		}
 	}
 }
