@@ -71,7 +71,9 @@ func TestOpsFromRun_CountChangedRule(t *testing.T) {
 		{Component: "a", Changes: ch("1")}, sum(), {Component: "b", Changes: ch("2")},
 	}}
 	ops, dropped := OpsFromRun(mid, []int{0, 1, 2, 3}, true)
-	if len(ops) != 2 || ops[0].ChangeID != "cg:a:0:1" || ops[1].MessageSplice == nil || dropped != 1 {
+	// "b" runs after the splice: its change is placed on the survivor it names (slot 0, wire 0), in the
+	// forwarded space, so nothing is dropped.
+	if len(ops) != 3 || ops[0].ChangeID != "cg:a:0:1" || ops[1].MessageSplice == nil || ops[2].ChangeID != "cg:b:0:2" || ops[2].At.Index != 0 || dropped != 0 {
 		t.Fatalf("CountChanged in the middle: ops = %+v dropped = %d", ops, dropped)
 	}
 	last := components.RunReport{Components: []components.Report{{Component: "a", Changes: ch("1")}, sum()}}
@@ -129,11 +131,28 @@ func TestOpsFromRun_SplicePartOfASharedWireMessageIsDropped(t *testing.T) {
 	}
 }
 
-func TestOpsFromRun_ChangeAfterASpliceStaysDropped(t *testing.T) {
-	rr := spliceReport(1, 1, 1)
+// A change after a splice indexes the req.Input the splice left. A survivor goes back to the wire message
+// it came from, in the forwarded space (the library undoes the splices before an operation).
+func TestOpsFromRun_ChangeAfterASpliceIsPlacedOnTheSurvivor(t *testing.T) {
+	// wire 0..4, one slot each. The splice replaces slots 1..2 with one: slot 3 is now slot 2, slot 4 slot 3.
+	wire := []int{0, 1, 2, 3, 4}
+	for _, c := range []struct{ idx, want int }{{0, 0}, {2, 2}, {3, 3}} {
+		rr := spliceReport(1, 2, 1)
+		rr.Components = append(rr.Components, components.Report{Component: "mask",
+			Changes: []components.Change{{Idx: c.idx, BytesBefore: 5, BytesAfter: 1, Hash: "m"}}})
+		ops, dropped := OpsFromRun(rr, wire, true)
+		if len(ops) != 2 || dropped != 0 || ops[1].At.Index != c.want {
+			t.Fatalf("idx %d: ops = %+v dropped = %d, want At %d", c.idx, ops, dropped, c.want)
+		}
+	}
+}
+
+// A change on the inserted message itself stays dropped: the splice's own sizes already hold it.
+func TestOpsFromRun_ChangeOnTheInsertedMessageStaysDropped(t *testing.T) {
+	rr := spliceReport(1, 2, 1)
 	rr.Components = append(rr.Components, components.Report{Component: "mask",
-		Changes: []components.Change{{Idx: 0, BytesBefore: 5, BytesAfter: 1, Hash: "m"}}})
-	ops, dropped := OpsFromRun(rr, []int{0, 1, 2}, true)
+		Changes: []components.Change{{Idx: 1, BytesBefore: 5, BytesAfter: 1, Hash: "m"}}})
+	ops, dropped := OpsFromRun(rr, []int{0, 1, 2, 3, 4}, true)
 	if len(ops) != 1 || ops[0].MessageSplice == nil || dropped != 1 {
 		t.Fatalf("ops = %+v dropped = %d", ops, dropped)
 	}
