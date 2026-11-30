@@ -375,3 +375,42 @@ func TestFiveMinuteWaitQuestionIsUnchanged(t *testing.T) {
 			asker.calls.Load(), asker.asked.Load(), k.sweepOneHour.Load(), fd.n())
 	}
 }
+
+// The sweep's share of a 1-hour question is only what the plain 1-hour ping would not have paid: the keeper
+// keeps ONE read of the prefix and the switch's write. SweepAnswerUSD + that ping cost = the call's cost (#1561).
+func TestOneHourQuestionSplitsItsCostBetweenKeeperAndSweep(t *testing.T) {
+	price := modelinfo.Price{Input: 3e-6, CacheRead: 3e-7, CacheWrite: 3.75e-6, Output: 15e-6}
+	for _, n := range []int{3, 13} { // one batch, two batches
+		k, fd, sink, t0 := newOneHourSweepKeeper(t)
+		fd.setPrices(proxyPricer{fixedPrice{price}})
+		proveRoute(k)
+		asker := &oneHourAsker{honor: true, usageOfNo: freeQuestion}
+		start := oneHourSweep(t, k, sink, asker, kaToolBody, n, t0)
+		k.Sweep(start.Add(240 * time.Second))
+		waitSweepOutcome(t, k, fd)
+		reps := sink.all()
+		if len(reps) != 1 || !reps[0].OneHour {
+			t.Fatalf("n=%d: reports %+v", n, reps)
+		}
+		r := reps[0]
+		k.mu.Lock()
+		prefix := k.live[sess1.id()].prefix
+		k.mu.Unlock()
+		ping := billedUSD(Price(price), r.Model, int64(r.FreshInput+r.CacheRead+r.CacheWrite),
+			Usage{CacheRead: min(r.CacheRead, prefix), CacheWrite: r.CacheWrite, CacheWrite1h: r.CacheWrite1h})
+		if r.SweepAnswerUSD <= 0 {
+			t.Fatalf("n=%d: no answer cost on the report", n)
+		}
+		if d := r.SweepAnswerUSD + ping - r.CostUSD; d > 1e-9 || d < -1e-9 {
+			t.Errorf("n=%d: answer %.8f + ping %.8f != cost %.8f", n, r.SweepAnswerUSD, ping, r.CostUSD)
+		}
+		// The answer holds the output and the fresh input, and not the first read.
+		floor := float64(r.Output)*price.Output + float64(r.FreshInput)*price.Input
+		if r.SweepAnswerUSD < floor-1e-9 {
+			t.Errorf("n=%d: answer %.8f is below its own output and input %.8f", n, r.SweepAnswerUSD, floor)
+		}
+		if n == 3 && r.SweepAnswerUSD > floor+1e-9 {
+			t.Errorf("n=%d: one batch: the answer %.8f holds more than its output and input %.8f (the read is the keeper's)", n, r.SweepAnswerUSD, floor)
+		}
+	}
+}

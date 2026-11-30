@@ -348,7 +348,16 @@ func (k *Keeper) sweepAnswerUSD(j pingJob, model string, u Usage) float64 {
 		return 0
 	}
 	prompt := billedPrompt(u, prefix) // the tier of the whole call, as the price lookup above
-	u.CacheRead = 0                   // the answer's own bill: a read of the cached prefix is not part of it
+	if j.sentOneHour {
+		// THE 1-HOUR QUESTION IS THE 1-HOUR PING (#1561). What the keeper owns is what the plain 1-hour ping
+		// would have cost: ONE read of the prefix and the write of the new tokens at the 1-hour switch (the
+		// bridge copy, about 10 tokens, is counted there too). The sweep owns the rest: the question's own
+		// text, the output, and the reads of any later batch. So SweepAnswerUSD + the ping's share = the
+		// call's cost, and the accountant needs no rule of its own.
+		ping := Usage{CacheRead: min(u.CacheRead, prefix), CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h}
+		return max(0, billedUSD(price, model, prompt, u)-billedUSD(price, model, prompt, ping))
+	}
+	u.CacheRead = 0 // the answer's own bill: a read of the cached prefix is not part of it
 	return billedUSD(price, model, prompt, u)
 }
 
