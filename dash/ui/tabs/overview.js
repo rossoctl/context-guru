@@ -61,8 +61,8 @@ const TILE_INFO = {
     how: 'Your own net: what the pings this service sent on your behalf cost, subtracted from '
       + 'the prefix re-creations they avoided. "No pings yet" means it has not run for you, '
       + 'which is different from having broken even.',
-    catch: 'Most sessions this mechanism touches LOSE a little. Across this service 34 of 119 '
-      + 'came out ahead and 85 paid about a third of a cent for nothing \u2014 the tax on the '
+    catch: 'Most sessions this mechanism touches LOSE a little. On most traffic '
+      + 'keep-alive costs a little on many sessions and saves a lot on a few \u2014 the tax on the '
       + 'many is how the rebate on the few is funded. A green verdict here is an average over '
       + 'that spread, not a promise about your next session.',
   },

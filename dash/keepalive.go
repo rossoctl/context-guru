@@ -290,9 +290,9 @@ type KeepAliveLedger struct {
 	// for nothing. That confound cannot be measured from our side; it can only be declared.
 	SavedUSD float64 `json:"saved_usd"`
 	NetUSD   float64 `json:"net_usd"`
-	// The winner/loser split over the sessions the mechanism TOUCHED. 85 of 119 lose about a
-	// third of a cent service-wide, funding a large rebate on 34 — the panel states that in
-	// words, unconditionally, above the fold.
+	// The winner/loser split over the sessions the mechanism TOUCHED. Most lose a little,
+	// funding a large rebate on a few — the panel states that in words, unconditionally, above
+	// the fold, and shows these counts for the reader's own window.
 	Sessions     int64  `json:"sessions_touched"`
 	Winners      int64  `json:"winners"`
 	Losers       int64  `json:"losers"`
@@ -2048,9 +2048,6 @@ type KeepAliveRecommendation struct {
 	// its bootstrap's own noise between K=2 and K=3. On the production corpus that is nobody,
 	// and the panel says K=2 and K=3 are a measured tie.
 	AltMaxPings int `json:"alt_max_pings,omitempty"`
-	// ServiceLoUSD/ServiceHiUSD is the service-wide interval, for scale in a refusal.
-	ServiceLoUSD float64 `json:"service_lo_usd,omitempty"`
-	ServiceHiUSD float64 `json:"service_hi_usd,omitempty"`
 	// Learned is the same forecast at the learned 5-hour weights (#1047), on a Claude subscription
 	// whose fit passed the gate. nil otherwise, and on a refusal for too little data, which no weight
 	// changes. The dashboard shows it in place of the API-price forecast on a subscription.
@@ -2103,14 +2100,6 @@ const (
 	recMaxPings    = config.DefaultKeepAliveMaxPings
 )
 
-// The service-wide interval, for scale inside a refusal. Measured by the adjudicated bootstrap
-// over 357 addressable misses across the 4.47-day production window; quoted, not recomputed,
-// because it is a property of that measurement and not of the caller's filter.
-const (
-	serviceLoUSD = 95.0
-	serviceHiUSD = 237.0
-)
-
 // KeepAliveRecommend answers "what should I set?" — or refuses.
 //
 // wait is the account's policy (#868). With WaitPlan on the interval is the live plan's (base
@@ -2131,7 +2120,7 @@ func (d *DB) KeepAliveRecommendLearned(f Filter, wait keepalive.Policy, fit Five
 
 func (d *DB) keepAliveRecommend(f Filter, wait keepalive.Policy, fit *FiveHourFit) (*KeepAliveRecommendation, error) {
 	wait.MaxPings, wait.Idle = recMaxPings, recIdleSeconds*time.Second
-	out := &KeepAliveRecommendation{ServiceLoUSD: serviceLoUSD, ServiceHiUSD: serviceHiUSD, Plan: PlanFixed}
+	out := &KeepAliveRecommendation{Plan: PlanFixed}
 	if wait.WaitPlan {
 		out.Plan = PlanWait
 	}

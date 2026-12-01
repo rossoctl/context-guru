@@ -62,10 +62,10 @@ func TestTheLosingMajorityIsOnThePage(t *testing.T) {
 		end = len(html) - i
 	}
 	panel := html[i : i+end]
-	// The service-wide figures, in the static markup: not fetched, not conditional, not
-	// computed from the reader's own window — a reader whose own account looks fine still has
-	// to meet the shape of the mechanism.
-	for _, want := range []string{"34 of 119", "$2.42", "tax on most"} {
+	// The shape of the mechanism, in the static markup: not fetched, not conditional — a reader
+	// whose own account looks fine still has to meet it. It carries no figure: the counts and the
+	// worst session come from the reader's own window (#828).
+	for _, want := range []string{"tax on most"} {
 		if !strings.Contains(panel, want) {
 			t.Errorf("the downside panel's markup does not carry %q:\n%s", want, panel)
 		}
@@ -78,7 +78,7 @@ func TestTheLosingMajorityIsOnThePage(t *testing.T) {
 	}
 	if calc < i {
 		t.Error("the calculator is above the downside panel. The verdict comes first and the " +
-			"downside second, deliberately: 85 of the 119 sessions this touched lost money, " +
+			"downside second, deliberately: most sessions this touches lose money, " +
 			"and a page that leads with what it could buy you is selling.")
 	}
 	src := readApp(t)
@@ -431,6 +431,26 @@ func TestEveryScopeColumnUsesTheAttributeShowScopeColReads(t *testing.T) {
 		if bad != attr {
 			t.Errorf("index.html marks a scope column %q, but showScopeCol only reads %q, so that "+
 				"header stays hidden forever. Use %q.", bad, attr, attr)
+		}
+	}
+}
+
+// No page text states a figure measured on one past deployment as the reader's own (#828).
+// A fresh database with 1 session must show the same words as any other, so none of these
+// strings may come back. The real counts come from the API (winners, losers, worst_net_usd).
+func TestNoFixedDeploymentFiguresInTheUI(t *testing.T) {
+	banned := []string{"34 of 119", "34 of\n", "$2.42", "357 cache expiries", "service_lo_usd",
+		"service_hi_usd", "across this whole service", "Across this service", "23.6%"}
+	files := append(appFiles(t), "ui/index.html")
+	for _, name := range files {
+		src, err := uiFS.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range banned {
+			if strings.Contains(string(src), b) {
+				t.Errorf("%s carries the fixed figure %q", name, b)
+			}
 		}
 	}
 }

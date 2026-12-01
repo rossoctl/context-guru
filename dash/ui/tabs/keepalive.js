@@ -997,9 +997,7 @@ async function loadKARecommend(subP) {
         wouldCost ? 'This would not pay for itself on your traffic: ' : 'Not enough history to recommend: '),
       rec.refused, '.'),
       el('div', { class: 'small' },
-        `For scale: measured over 357 cache expiries across this whole service, the 90% `
-        + `interval on this policy is ${usd(rec.service_lo_usd)} to ${usd(rec.service_hi_usd)}. `
-        + 'Use the default (240 s idle, 2 pings) or arm a single session above and read your '
+        'Use the default (240 s idle, 2 pings) or arm a single session above and read your '
         + 'own ledger.')));
     return;
   }

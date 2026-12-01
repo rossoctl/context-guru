@@ -434,7 +434,7 @@ func TestARefusalIsForwardedRatherThanTurnedIntoANumber(t *testing.T) {
 		"/api/stats":     window(3),
 		"/api/keepalive": `{"pings":0,"net_usd":0,"addressable_misses":4,"addressable_usd":9.5}`,
 		"/api/keepalive/recommend": `{"refused":"you have 4 cache expiries large enough to act on",
-			"n":4,"sessions":2,"service_lo_usd":95,"service_hi_usd":237}`,
+			"n":4,"sessions":2}`,
 	})
 	dir := insightsProject(t, map[string]any{"port": stub.port, "cache_strategy": "none"})
 	out, _ := runInsights(t, dir, nil, "idle")
@@ -457,11 +457,9 @@ func TestARefusalIsForwardedRatherThanTurnedIntoANumber(t *testing.T) {
 	if contains(ids, "keepalive-off") {
 		t.Errorf("a refusal produced a keepalive-off finding, which carries a dollar range: %v", ids)
 	}
-	// The service-wide figures may be quoted for scale, but only ever as scale. The finding's own
-	// text has to say so, because a $95-$237 range beside a user's own account reads as theirs.
-	if !strings.Contains(out, "scale, not your figure") {
-		t.Error("the refusal finding quotes the service-wide interval without saying it is scale " +
-			"rather than this account's figure")
+	// No figure from another deployment is quoted beside the user's own account (#828).
+	if strings.Contains(out, "scale, not your figure") || strings.Contains(out, "$237") {
+		t.Error("the refusal finding quotes a service-wide interval as scale")
 	}
 }
 
