@@ -148,8 +148,8 @@ Object.assign(TILE_INFO, {
   'kv-mean-idle': {
     what: 'The average idle time until the next request in the same conversation.',
     how: 'The arithmetic mean over the same population as the median.',
-    catch: 'Idle gaps are heavily skewed — on this service the median is about 15 seconds '
-      + 'and the 99th percentile is about 40 minutes — so the mean is well above the '
+    catch: 'Idle gaps are heavily skewed — the median is far below '
+      + 'the 99th percentile — so the mean is well above the '
       + 'typical gap. Read the median for "usually" and this for "what the tail costs".',
   },
   'kv-reuse-5m': {

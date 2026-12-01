@@ -9,6 +9,7 @@ package dash
 // TestEveryInventoryTileHasAnExplanation does.
 
 import (
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -46,8 +47,8 @@ func TestEveryKeepAliveTileHasAnExplanation(t *testing.T) {
 		"cache is keyed on content; that confound is the one thing this figure cannot measure")
 }
 
-// The downside panel renders UNCONDITIONALLY, with the worst-session figure and the
-// service-wide split, and its copy is in the MARKUP rather than behind a branch.
+// The downside panel renders UNCONDITIONALLY, with the reader's own split and worst-session
+// figure, and its copy (which carries no number) is in the MARKUP rather than behind a branch.
 //
 // Because the tempting implementation is `if (net < 0) showTheDownside()`, and that is a page
 // that tells the truth only to the people who already found out.
@@ -142,7 +143,7 @@ func TestTheRecommendationRendersARangeAndRefusesThinHistory(t *testing.T) {
 			"saving cannot be told from noise, and rounding that off is the sixth time this " +
 			"project would have concluded a difference from too small an n")
 	}
-	if !strings.Contains(body, "factor of two") {
+	if !strings.Contains(body, "the size is not") {
 		t.Error("the honest sentence — the direction is resolvable, the size is not — is not on " +
 			"the page")
 	}
@@ -440,7 +441,9 @@ func TestEveryScopeColumnUsesTheAttributeShowScopeColReads(t *testing.T) {
 // strings may come back. The real counts come from the API (winners, losers, worst_net_usd).
 func TestNoFixedDeploymentFiguresInTheUI(t *testing.T) {
 	banned := []string{"34 of 119", "34 of\n", "$2.42", "357 cache expiries", "service_lo_usd",
-		"service_hi_usd", "across this whole service", "Across this service", "23.6%"}
+		"service_hi_usd", "across this whole service", "Across this service", "23.6%",
+		"service-wide split", "385 of 742", "eight times the expiries", "5 of 12 accounts",
+		"about 15 seconds", "$0.2275", "factor of two"}
 	files := append(appFiles(t), "ui/index.html")
 	for _, name := range files {
 		src, err := uiFS.ReadFile(name)
@@ -452,5 +455,25 @@ func TestNoFixedDeploymentFiguresInTheUI(t *testing.T) {
 				t.Errorf("%s carries the fixed figure %q", name, b)
 			}
 		}
+	}
+}
+
+// The node test over the same strings runs under `go test`, so CI sees it (#828).
+func TestFixedFiguresNodeTest(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH, so fixedfigures.test.mjs did not run; " +
+			"TestNoFixedDeploymentFiguresInTheUI still checks the same strings in Go.")
+	}
+	out, err := exec.Command(node, "--test", "fixedfigures.test.mjs").CombinedOutput()
+	if err != nil {
+		t.Fatalf("node --test fixedfigures.test.mjs failed: %v\n%s", err, out)
+	}
+	summary := string(out)
+	for _, prefix := range []string{"# ", "ℹ "} {
+		summary = strings.ReplaceAll(summary, prefix, "")
+	}
+	if !strings.Contains(summary, "fail 0") || strings.Contains(summary, "pass 0") {
+		t.Fatalf("unexpected node --test summary:\n%s", out)
 	}
 }

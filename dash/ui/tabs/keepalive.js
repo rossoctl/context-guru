@@ -14,8 +14,8 @@
 //      place. The browser has twice duplicated a table the server owns and drifted from it,
 //      and money is the worst case of that class. This file posts inputs and renders answers.
 //   2. EVERY HEADLINE IS A RANGE WITH ITS n, and the recommendation is REFUSED where the
-//      history is too thin. No account in our own corpus can pin its own figure closer than
-//      about a factor of two.
+//      history is too thin. No account's figure can be pinned to
+//      a single number.
 //   3. THE SAVING IS A CEILING. The provider's cache is keyed on content, so another session
 //      sending a byte-identical prefix would have refreshed the same entry for nothing. Every
 //      tile carrying it says so.
@@ -275,7 +275,7 @@ function renderKADownside(o) {
   subLabels(panel, kaState.sub);
   if (!o.sessions_touched) {
     emptyState(host, 'This mechanism has not touched any of your sessions yet',
-      'The service-wide split above is what to expect if you switch it on.');
+      'Switch it on and your own split appears here.');
     return;
   }
   const parts = [
@@ -769,7 +769,7 @@ async function loadKABehaviour() {
     ':' + String(Math.abs(offMin) % 60).padStart(2, '0');
   $('#ka-hour-note').textContent =
     `Each bar is one hour of the day when the cache ran out, in your timezone (${offLabel}). ` +
-    'On this service the busiest hour has about eight times the expiries of the quietest.';
+    'Compare the busiest hour with the quietest to see when your cache runs out most.';
   const bins = (b.hour_bins || []).map((h) => {
     const start = (Number(h.label) * 60 + offMin + 1440) % 1440;
     const hh = String(Math.floor(start / 60)).padStart(2, '0');
@@ -867,8 +867,7 @@ async function loadKACalc() {
   if (!c.prefix_tokens) {
     emptyState(host, 'No cached prompt to compute against',
       'This window holds no cache expiry of yours, so there is no real prefix to price a ping ' +
-      'on. A service-wide average would be misleading: per-ping cost runs from $0.0004 at the ' +
-      'median to $0.2275 at the 99th percentile.');
+      'on. Per-ping cost depends on the size of the prefix, so no average would fit.');
     return;
   }
   // The ladder is a replay priced at one prefix: a price what-if, with no token form yet. On a
@@ -1018,7 +1017,7 @@ async function loadKARecommend(subP) {
   }
   host.appendChild(el('p', { class: 'note' },
     'The direction is resolvable; the size is not — a window like this one cannot pin it ',
-    el('strong', {}, 'closer than about a factor of two'),
+    el('strong', {}, 'to a single number'),
     '. Watch your own ledger for a week before changing it.',
     rec.alt_max_pings
       ? ` ${rec.alt_max_pings} pings clears this account's own noise and is worth trying.`

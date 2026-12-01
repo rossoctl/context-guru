@@ -629,9 +629,8 @@
 
 <!-- ── Keep-alive ──────────────────────────────────────────────────────────── -->
 <!-- The order of these panels is deliberate and it is not the order that sells the
-     feature: the VERDICT is first and the DOWNSIDE is second, above the calculator. 85 of
-     the 119 sessions this mechanism touched on our own traffic lost money, funding a large
-     rebate on 34, and the requirement is to save money rather than to raise the bill. A page
+     feature: the VERDICT is first and the DOWNSIDE is second, above the calculator. Most
+     sessions this mechanism touches lose a little, funding a large rebate on a few, and the requirement is to save money rather than to raise the bill. A page
      that led with the calculator would be selling. -->
 <section class="view" id="view-keepalive" role="tabpanel" aria-labelledby="tab-keepalive" hidden>
   <div class="panel">
@@ -705,8 +704,7 @@
       whole prompt. Each such event is an <span class="term" tabindex="0">expiry<span class="tip" role="tooltip">The moment a session came back after its cached prompt had already been forgotten.</span></span> (the provider calls the cache lifetime its <span class="term" tabindex="0">TTL<span class="tip" role="tooltip">Time to live: how long the provider keeps a cache before forgetting it.</span></span>). Below: how often, when and how costly.</p>
     <details class="why"><summary>Why some cache expiries are not counted here</summary>
       <p>A <code>ttl_expiry</code> row that wrote nothing had no cached prompt to protect and no
-        charge a warm-up request could have avoided. On this service 385 of 742 were exactly that, and
-        every one was an HTTP 400. They are counted apart, below the chart, so this panel's
+        charge a warm-up request could have avoided. They are counted apart, below the chart, so this panel's
         total and the Usage tab's <code>ttl_expiry</code> count can be reconciled.</p></details>
     <!-- Two charts, never two y-axes. A count and a dollar figure share no scale, and a
          second y-axis is the single most common way a chart lies about correlation. -->

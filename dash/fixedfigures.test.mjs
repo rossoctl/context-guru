@@ -9,7 +9,9 @@ const dir = new URL('./ui/', import.meta.url);
 const files = ['index.html', 'app.js',
   ...readdirSync(new URL('./tabs/', dir)).filter((f) => f.endsWith('.js')).map((f) => 'tabs/' + f)];
 const banned = [/34 of\s+119/, /\$2\.42/, /357 cache expiries/, /service_lo_usd/, /service_hi_usd/,
-  /across this whole service/i, /Across this service/, /23\.6%/];
+  /across this whole service/i, /Across this service/, /23\.6%/,
+  /service-wide split/, /385 of 742/, /eight times the expiries/, /5 of 12 accounts/,
+  /about 15 seconds/, /\$0\.2275/];
 
 for (const f of files) {
   test(f + ' carries no fixed deployment figure', () => {

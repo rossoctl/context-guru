@@ -150,10 +150,9 @@ const TILE_INFO = {
       + 'expiry, replaying this policy over each one\u2019s real gaps, reported as the 90% '
       + 'interval. Sessions rather than requests, because expiries inside one session are not '
       + 'independent draws.',
-    catch: 'There is deliberately NO single number here, and none on the wire either. On this '
-      + 'service no account can pin its own figure closer than about a factor of two, and for '
-      + '5 of 12 accounts the interval includes zero \u2014 which is why a recommendation is '
-      + 'refused for those rather than rounded off. The direction is resolvable; the size is not.',
+    catch: 'There is deliberately NO single number here, and none on the wire either. A wide '
+      + 'interval, or one that includes zero, means your history cannot tell the effect apart \u2014 '
+      + 'which is why a recommendation is refused then rather than rounded off. The direction is resolvable; the size is not.',
   },
   'ka-rec-policy': {
     what: 'The idle interval and ping count suggested for this account.',
