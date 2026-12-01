@@ -56,12 +56,14 @@ def net(by="", fn="inc", interaction=True):
     ADDS cost (a compaction call, say) is exactly the one this must show. So each side is padded
     with the other side's label values times zero.
     The interaction counter carries only a direction label: pass interaction=False for a `by` it
-    does not have (component, kind), or the padding would read every such group as zero-added."""
+    does not have (component, kind). It would still group under the empty label value for that
+    `by`, which the outer `+` would then silently drop from the per-label-value total."""
     side = (lambda m, extra="": inc(m, by, extra=extra)) if fn == "inc" else (lambda m, extra="": rate(m, by, extra=extra))
 
     def pair(s, a):
-        if not by:
-            return f"({s} - {a})"
+        # Padded even with no `by`: a window with samples in only one direction (a saved-only
+        # interaction, say) makes the other side's sum() an empty vector, not a zero one, and an
+        # unpadded subtraction would drop out entirely instead of reading as the one-sided value.
         return f"((({s}) or ({a}) * 0) - (({a}) or ({s}) * 0))"
 
     total = pair(side("llm_savings_saved_usd_total"), side("llm_savings_added_usd_total"))

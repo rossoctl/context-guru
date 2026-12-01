@@ -454,14 +454,14 @@ Order, top to bottom: the money tiles (net saved and saving rate first), the dai
 | Gross saved | stat | `increase(llm_savings_saved_usd_total[$__range])` |
 | Added cost | stat | `increase(llm_savings_added_usd_total[$__range])` |
 | Spend | stat | `increase(llm_inference_cost_usd_total[$__range])` |
-| Net saved per day | bar | One bar per day for 30 days, whatever the dashboard range. |
+| Net saved per day | bar | One bar per day for 30 days, whatever the dashboard range. Net saved, so it includes the interaction net (issue #1467). |
 | Saved vs added | time series | both rates, per hour |
-| Net saved by machine | bar gauge | the best 8 machines |
+| Net saved by machine | bar gauge | the best 8 machines. Net saved, so it includes the interaction net (issue #1467). |
 | Silent machines | stat | `max by (proxy, machine) (max_over_time(llm_proxy_info[1d])) unless on (proxy, machine) llm_proxy_info`, the same logic as the `MachineSilent` alert. Match on the machine only: a change of `version` or `preset` starts a new `llm_proxy_info` series, and a match on all labels would call an upgraded machine silent for a day. A `promtool` test covers a preset change. |
 | 5xx error rate | stat | 5xx requests / requests |
 | Requests per minute | stat | `sum(rate(llm_inference_requests_total[...])) * 60` |
 | Alerts firing | stat | `count(ALERTS{alertstate="firing"})` |
-| **Saving rate** | stat | net saved / (spend + net saved): the share of what the traffic would have cost without the proxy. Next to the Net saved tile. The exact baseline counter (`llm_savings_baseline_usd_total`) is not built, so spend plus net stands in for it. |
+| **Saving rate** | stat | net saved / (spend + net saved): the share of what the traffic would have cost without the proxy. Next to the Net saved tile. The exact baseline counter (`llm_savings_baseline_usd_total`) is not built, so spend plus net stands in for it. "net saved" here is the same figure as the Net saved tile, including the interaction net. |
 
 ### 6.2 Savings
 
@@ -529,7 +529,7 @@ Question: is context-guru itself working?
 
 Question: which machines or configs save the most?
 
-The **saving rate** column is net saved / (spend + net saved). The exact baseline counter (`llm_savings_baseline_usd_total`) is not built, so spend plus net stands in for it. "Net saved per 1,000 requests" gives a fair comparison between a busy machine and a quiet one.
+The **saving rate** column is net saved / (spend + net saved). The exact baseline counter (`llm_savings_baseline_usd_total`) is not built, so spend plus net stands in for it. "Net saved per 1,000 requests" gives a fair comparison between a busy machine and a quiet one. Every "net saved" on this dashboard (by machine, by preset, by proxy) includes the interaction net (issue #1467); the interaction counter has no `component` or `kind` label, but it does carry `machine`, `preset` and `proxy`.
 
 | Panel | Type | Query idea |
 |---|---|---|
