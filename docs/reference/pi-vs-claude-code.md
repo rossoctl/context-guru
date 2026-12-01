@@ -36,7 +36,7 @@ State on 2026-11-10: Claude Code plugin 0.6.7, Pi package as merged in #977, #98
 | **Lifecycle signals** | Session start, session end, notification | Session end and compaction |
 | **Client's own cache warming** | Not applicable | Stopped for routed models, so only the proxy pings |
 | **Cache strategies** | `none`, `auto`, `1-ping`, `2-ping`, `1-hour-head`, `1-hour-on-wait`, `1-hour-always` | `none`, `auto`, `1-ping`, `2-ping` |
-| **Commands** | 19 skills: install, status, preset and strategy pickers, insights, save-more, remove-mcp-and-skills, cache-campaign, doctor, session, update, uninstall, terminal views | One command, `/context-guru`, with `setup`, `status`, `preset`, `cache-strategy`, `update`, `uninstall` |
+| **Commands** | 19 skills: install, status, preset and strategy pickers, insights, save-more, remove-mcp-and-skills, cache-campaign, doctor, session, update, uninstall, terminal views | One command, `/context-guru`, with the OpenCode plugin's names: `install`, `status`, `preset`, `strategy`, `update`, `uninstall`. Without an install, only `install` |
 | **What you see in a session** | The band above the prompt and a pane: next-message price, Ping, savings, sub-agent caches, tips. An optional status line | Nothing in the session. `status` prints a text summary and the dashboard link |
 | **Manual ping, beep, update check at session start** | Yes | No |
 | **Dashboard** | `http://127.0.0.1:<port>/dashboard/` | The same, on the Pi proxy's port |

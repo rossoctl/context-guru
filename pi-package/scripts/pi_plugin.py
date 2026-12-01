@@ -364,7 +364,7 @@ def load_strategy_table(executable):
     land in the user's folder. The result is kept for this process, by binary path and mtime."""
     if not executable:
         raise StrategyError("no context-guru-proxy binary was found, so the cache strategies cannot be "
-                            "read; run /context-guru setup", "no_proxy_binary")
+                            "read; run /context-guru install", "no_proxy_binary")
     try:
         key = (executable, os.stat(executable).st_mtime_ns)
     except OSError as error:
@@ -485,7 +485,7 @@ def install_release_binary(version=None):
 def render_config(preset, strategy, upstreams=None):
     """The proxy config. A strategy other than `none` is written by name: the proxy fills its cache keys
     from its own table. `none` writes no cache block."""
-    lines = [MARKER, f"# strategy={strategy}. Change it with /context-guru preset or /context-guru cache-strategy."]
+    lines = [MARKER, f"# strategy={strategy}. Change it with /context-guru preset or /context-guru strategy."]
     # The proxy config has no upstream key (and refuses an unknown one), so a chained upstream is
     # written here as a comment for a person, and passed to the proxy as a flag on the service command.
     for provider, upstream in sorted((upstreams or {}).items()):
@@ -814,7 +814,7 @@ def consent_question(port, strategy, upstreams=None, replaced=None, row=None):
             question += (f" {names} {verb} headers in models.json. A keep-alive ping carries only the "
                          "standard auth headers (Authorization, x-api-key), not those headers, so the "
                          f"endpoint may refuse it and keep-alive may stop for {names}. If so, run "
-                         "/context-guru cache-strategy none.")
+                         "/context-guru strategy none.")
     if row.get("unchecked"):
         question += (f" If the proxy that setup downloads does not offer {strategy} for Pi, setup uses none, "
                      "which sends no keep-alive requests.")
@@ -1232,7 +1232,7 @@ def update(args):
     if executable and Path(executable).resolve() != managed_binary().resolve():
         facts(result="refused", reason="binary_not_managed", binary=executable,
               detail="setup did not download this proxy, so update cannot replace it. If CONTEXT_GURU_BIN is set, "
-                     "unset it, then run /context-guru setup again: setup then downloads a proxy that update can "
+                     "unset it, then run /context-guru install again: setup then downloads a proxy that update can "
                      "update")
         return 2
     if _semver_key(installed) is not None and not available:

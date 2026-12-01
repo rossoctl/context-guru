@@ -15,7 +15,8 @@
 //      keep-alive stops pinging a cache no later request will read; sent after the fact, never awaited;
 //   4. keeps Sign in with ChatGPT working on a routed `openai` model: Pi leaves out the request fields
 //      ChatGPT tokens reject only when the baseUrl is api.openai.com, so the extension does it here;
-//   5. adds /context-guru <setup|status|preset|cache-strategy|update|uninstall>.
+//   5. adds the OpenCode plugin's commands: /context-guru install, -status, -preset, -strategy, -update and
+//      -uninstall. Without an installed proxy, only /context-guru install is registered and runs.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -53,7 +54,27 @@ export const PRESET_TEXT: Record<string, string> = {
     "and the model loads one through search when it needs it. Opt-in. Turn it off for one session with " +
     "ENABLE_TOOL_SEARCH=false",
 };
-const SUBCOMMANDS = ["setup", "status", "preset", "cache-strategy", "update", "uninstall"];
+const SUBCOMMANDS = ["install", "status", "preset", "strategy", "update", "uninstall"] as const;
+type Subcommand = (typeof SUBCOMMANDS)[number];
+/** The commands that can do something now. Without an installed proxy (after an uninstall too), only
+ *  install: as in the OpenCode plugin, the others have nothing to act on (#1290). An uninstall that could
+ *  not restore models.json leaves the routing record, so uninstall stays until it can finish (#1581). */
+export function subcommandsFor(install: Install | undefined, routingLeft = false): readonly Subcommand[] {
+  if (install?.port) return SUBCOMMANDS;
+  return routingLeft ? ["install", "uninstall"] : ["install"];
+}
+const NOT_INSTALLED = "context-guru is not installed for Pi. Run /context-guru install.";
+/** The OpenCode plugin's command descriptions, so each harness explains a command in the same words. */
+const DESCRIPTIONS: Record<Subcommand, string> = {
+  install: "Repair the context-guru proxy and routing for Pi",
+  status: "Show the context-guru proxy status, routing, and savings",
+  preset: "Show the running context-guru preset and switch it",
+  strategy: "Show the context-guru cache strategy and switch it",
+  update: "Check for a newer context-guru-proxy binary",
+  uninstall: "Stop the context-guru proxy and disable routing",
+};
+/** The install text when nothing is installed (OpenCode: "Turn context-guru on again in this project"). */
+const INSTALL_FIRST = "Turn context-guru on for Pi";
 /** The time limit of each /healthz check at session start (the user's choice). */
 export const START_CHECK_TIMEOUT_MS = 5000;
 /** The longest a routed request waits for a start-check restart that is running (#1149). */
@@ -161,7 +182,7 @@ export function downReason(facts: Record<string, string>): string {
     case "restarted":
       return "one restart did not help";
     case "no_service":
-      return "its service file is missing, so nothing was restarted. Run /context-guru setup to install it again";
+      return "its service file is missing, so nothing was restarted. Run /context-guru install to install it again";
     case "not_owned":
       return "its service file was not written by context-guru, so context-guru did not restart it";
     case "unsupported":
@@ -364,8 +385,12 @@ export function strategyChoices(facts: Record<string, string>): { names: string[
 
 /** The message after `uninstall`. A binary the person supplied stays, and the message names it (#1153). */
 export function uninstallText(f: Record<string, string>): string {
-  return `context-guru removed (models.json: ${f.models_restore}, service: ${f.service}). ` +
-    (f.binary_kept ? `Kept your proxy binary ${f.binary_kept}. ` : "") + "Re-select the model with /model, or restart Pi.";
+  const text = `context-guru removed (models.json: ${f.models_restore}, service: ${f.service}). `;
+  // pi_plugin.py keeps the routing record in this case, so the next uninstall can restore models.json.
+  if (f.models_restore === "models_unreadable") {
+    return text + "models.json was not restored: fix the file, then run /context-guru uninstall again.";
+  }
+  return text + (f.binary_kept ? `Kept your proxy binary ${f.binary_kept}. ` : "") + "Re-select the model with /model, or restart Pi.";
 }
 
 type Message = { text: string; level: "info" | "error" };
@@ -510,7 +535,7 @@ export default function contextGuru(pi: ExtensionAPI) {
   const checks = new StartChecks();
   const gate = new RestartGate();
 
-  /** The strategy names the proxy offered at the last `cache-strategy` command (for completion). */
+  /** The strategy names the proxy offered at the last `strategy` command (for completion). */
   let strategyNames: string[] = [];
 
   pi.on("session_start", (_event, ctx) => {
@@ -650,10 +675,10 @@ export default function contextGuru(pi: ExtensionAPI) {
     const args = ["setup", "--i-consent-to-traffic-interception"];
     if (f.result === "needs_decision") {
       // One question with three answers. Print mode has no dialog, and no answer changes nothing.
-      const hatch = f.reset_hatch ? ` If an earlier context-guru install wrote that URL, run ${f.reset_hatch} from a shell, then setup again.` : "";
+      const hatch = f.reset_hatch ? ` If an earlier context-guru install wrote that URL, run ${f.reset_hatch} from a shell, then /context-guru install again.` : "";
       const prompt = conflictPrompt(f);
       if (!ctx.hasUI) {
-        say(ctx, `context-guru setup needs an interactive choice, so nothing changed. ${prompt.title}${hatch}`, "warning");
+        say(ctx, `context-guru install needs an interactive choice, so nothing changed. ${prompt.title}${hatch}`, "warning");
         return;
       }
       const choice = await ctx.ui.select(prompt.title, prompt.options);
@@ -664,12 +689,12 @@ export default function contextGuru(pi: ExtensionAPI) {
       }
       args.push("--on-conflict", answer);
     } else if (f.result !== "planned") {
-      say(ctx, `context-guru setup: ${f.reason ?? f.result ?? plan.stderr.trim()}${f.detail ? `: ${f.detail}` : ""}`, "error");
+      say(ctx, `context-guru install: ${f.reason ?? f.result ?? plan.stderr.trim()}${f.detail ? `: ${f.detail}` : ""}`, "error");
       return;
     } else {
       // Consent comes from a person. Print mode has no dialog, and no answer is a no.
       if (!ctx.hasUI) {
-        say(ctx, `context-guru setup needs an interactive yes. Question: ${f.consent_question}`, "warning");
+        say(ctx, `context-guru install needs an interactive yes. Question: ${f.consent_question}`, "warning");
         return;
       }
       const yes = await ctx.ui.confirm("Route Pi through context-guru?", consentText(f.consent_question, f.cache_strategy_note));
@@ -681,7 +706,7 @@ export default function contextGuru(pi: ExtensionAPI) {
     const done = await run(args, 300_000);
     const r = done.facts;
     if (r.result !== "routed") {
-      say(ctx, `context-guru setup failed: ${r.reason ?? r.result ?? done.stderr.trim()}` +
+      say(ctx, `context-guru install failed: ${r.reason ?? r.result ?? done.stderr.trim()}` +
         (r.log ? `. Log: ${r.log}` : "") + (r.routing_written === "false" ? ". Pi was not routed." : ""), "error");
       return;
     }
@@ -693,7 +718,7 @@ export default function contextGuru(pi: ExtensionAPI) {
     const out = await run(["status"], 10_000);
     const f = out.facts;
     if (f.result === "not_installed") {
-      say(ctx, "context-guru is not set up for Pi. Run /context-guru setup.");
+      say(ctx, NOT_INSTALLED);
       return;
     }
     say(ctx, [
@@ -703,7 +728,7 @@ export default function contextGuru(pi: ExtensionAPI) {
       `preset ${f.preset}${f.running_preset && f.running_preset !== f.preset ? ` (proxy runs ${f.running_preset})` : ""}` +
         ` · cache strategy ${f.cache_strategy} · requests ${f.requests ?? "?"}`,
       `dashboard: ${f.dashboard}`,
-      ...(f.proxy_up === "true" && f.routed?.includes("false") ? ["A provider is not routed. Run /context-guru setup to route it."] : []),
+      ...(f.proxy_up === "true" && f.routed?.includes("false") ? ["A provider is not routed. Run /context-guru install to route it."] : []),
     ].join("\n"), f.result === "ok" ? "info" : "warning");
   };
 
@@ -733,18 +758,31 @@ export default function contextGuru(pi: ExtensionAPI) {
     say(ctx, m.text, m.level);
   };
 
+  const offeredNow = () => subcommandsFor(readInstall(), existsSync(join(STATE_DIR, "routing.json")));
   pi.registerCommand("context-guru", {
-    description: "context-guru: setup, status, preset, cache-strategy, update, uninstall",
+    // Pi copies the description at load. It loads the extension again at each start, /new and /resume.
+    description: install?.port ? `context-guru: ${SUBCOMMANDS.join(", ")}` : "Run /context-guru install to turn context-guru on for Pi",
     getArgumentCompletions: (prefix) => {
       const [sub, rest] = prefix.split(/\s+/, 2);
-      if (rest === undefined) return SUBCOMMANDS.filter((s) => s.startsWith(sub)).map((s) => ({ value: s, label: s }));
-      const values = sub === "preset" ? PRESETS : sub === "cache-strategy" ? strategyNames : [];
+      // Read the record on each call, so an uninstall in any window changes the list at once.
+      const now = readInstall();
+      const offered = offeredNow();
+      const describe = (s: Subcommand) => (s === "install" && !now?.port ? INSTALL_FIRST : DESCRIPTIONS[s]);
+      if (rest === undefined) {
+        return offered.filter((s) => s.startsWith(sub)).map((s) => ({ value: s, label: s, description: describe(s) }));
+      }
+      if (!offered.includes(sub as Subcommand)) return [];
+      const values = sub === "preset" ? PRESETS : sub === "strategy" ? strategyNames : [];
       return values.filter((v) => v.startsWith(rest)).map((v) => ({ value: `${sub} ${v}`, label: v }));
     },
     handler: async (args, ctx) => {
       const { sub, value } = parseArgs(args);
+      const offered = offeredNow();
+      if ((SUBCOMMANDS as readonly string[]).includes(sub) && !offered.includes(sub as Subcommand)) {
+        return say(ctx, NOT_INSTALLED);
+      }
       switch (sub) {
-        case "setup":
+        case "install":
           return setup(ctx);
         case "status":
           return status(ctx);
@@ -757,11 +795,9 @@ export default function contextGuru(pi: ExtensionAPI) {
           if (problem) return say(ctx, problem.text, problem.level);
           return configure(ctx, "--preset", name);
         }
-        case "cache-strategy": {
+        case "strategy": {
           const listed = await run(["configure", "--list"], 30_000);
-          if (listed.facts.result === "not_installed") {
-            return say(ctx, "context-guru is not set up for Pi. Run /context-guru setup.");
-          }
+          if (listed.facts.result === "not_installed") return say(ctx, NOT_INSTALLED);
           const { names, error } = strategyChoices(listed.facts);
           strategyNames = names;
           if (error) say(ctx, `context-guru: only "none" can be set. ${error}`, "warning");
@@ -792,7 +828,7 @@ export default function contextGuru(pi: ExtensionAPI) {
           return say(ctx, uninstallText(f));
         }
         default:
-          return say(ctx, `Unknown subcommand ${sub}. Use one of: ${SUBCOMMANDS.join(", ")}`, "warning");
+          return say(ctx, `Unknown subcommand ${sub}. Use one of: ${offered.join(", ")}`, "warning");
       }
     },
   });

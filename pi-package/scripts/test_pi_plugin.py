@@ -1425,7 +1425,7 @@ class ChainMode(Sandbox):
         self.assertIn("Anthropic sets headers in models.json", chain)
         self.assertIn("standard auth headers (Authorization, x-api-key)", chain)
         self.assertIn("keep-alive may stop for Anthropic", chain)
-        self.assertIn("/context-guru cache-strategy none", chain)
+        self.assertIn("/context-guru strategy none", chain)
         self.assertNotIn("OpenAI sets headers", chain)
         self.assertNotIn("sets headers", facts["consent_question_replace"])
         # Pings spend quota at the gateway, not at the provider.
@@ -1836,7 +1836,7 @@ class OwnBinary(Sandbox):
         with mock.patch.object(pi_plugin, "latest_release_tag", return_value="v0.7.3"):
             code, facts = self.run_main("update", "--install")
         self.assertEqual((code, facts["result"], facts["reason"]), (2, "refused", "binary_not_managed"))
-        self.assertIn("run /context-guru setup again", facts["detail"])
+        self.assertIn("run /context-guru install again", facts["detail"])
         self.assertIn("If CONTEXT_GURU_BIN is set, unset it", facts["detail"])
 
     def test_uninstall_names_a_binary_it_keeps(self):

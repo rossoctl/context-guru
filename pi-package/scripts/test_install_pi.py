@@ -444,7 +444,7 @@ class Setup(Sandbox):
         code, terminal = self.install(answers=self.answers(consent="n"), secrets=[CANARY])
         self.assertEqual(code, 0)
         self.assertFalse(any("--i-consent-to-traffic-interception" in cmd for cmd in self.shell.ran("python3", PLUGIN)))
-        self.assertIn("/context-guru setup", self.everything_printed(terminal))
+        self.assertIn("/context-guru install", self.everything_printed(terminal))
 
     def test_a_cold_first_start_is_tried_once_more_after_an_uninstall(self):
         self.shell.pi_version = "1.6.0"

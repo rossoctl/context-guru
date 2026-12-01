@@ -161,7 +161,7 @@ test("the notice text is one line", () => {
 
 test("the notice names the real reason the proxy is still down", () => {
   assert.equal(downReason({ result: "down", service: "restarted" }), "one restart did not help");
-  assert.match(downReason({ result: "down", service: "no_service" }), /service file is missing, so nothing was restarted.*\/context-guru setup/);
+  assert.match(downReason({ result: "down", service: "no_service" }), /service file is missing, so nothing was restarted.*\/context-guru install/);
   assert.match(downReason({ result: "down", service: "not_owned" }), /not written by context-guru/);
   assert.match(downReason({ result: "down", service: "unsupported" }), /no user service/);
   assert.match(downReason({ result: "down", service: "failed" }), /restart command failed/);
@@ -418,6 +418,12 @@ test("uninstall names a proxy binary it kept", () => {
     "Re-select the model with /model, or restart Pi.");
   assert.equal(uninstallText({ models_restore: "restored", service: "stopped" }),
     "context-guru removed (models.json: restored, service: stopped). Re-select the model with /model, or restart Pi.");
+});
+
+test("an uninstall that could not read models.json says how to finish it", () => {
+  assert.equal(uninstallText({ models_restore: "models_unreadable", service: "stopped" }),
+    "context-guru removed (models.json: models_unreadable, service: stopped). " +
+    "models.json was not restored: fix the file, then run /context-guru uninstall again.");
 });
 
 test("a setup that fell back to the none strategy says so", () => {
