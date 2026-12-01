@@ -578,6 +578,26 @@ fi
 # python at all - because this runs on SessionStart and a config we cannot rewrite is never a reason
 # to leave the user without a proxy. `strategy sync` itself refuses to touch anything without our
 # ownership marker.
+# The preset a strategy file records: the top-level `preset:` key, inline comment and quotes
+# stripped, empty when the file is absent, unreadable or names none. Anchored at column zero because
+# a nested `preset:` (e.g. components.offload.preset) in a hand-edited file loads but is not the
+# preset in force. Always returns 0: with pipefail a failing sed (unreadable file) would otherwise
+# make the caller's assignment fail. Two callers: the no-preset-given rule below (#1244) and the
+# startup note in compute_preset_and_strategy_notes.
+keepalive_preset() {
+  { sed -n 's/^preset:[[:space:]]*//p' "$1" 2>/dev/null \
+      | head -1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'" | sed 's/[[:space:]]*$//'; } || true
+}
+
+# No preset was given (no --preset, and no option: Claude Code sets CLAUDE_PLUGIN_OPTION_PRESET in
+# hook environments only, so a restart from a Bash call has none) -> keep the preset the strategy
+# file records. Falling back to `off` here made sync rewrite the file to `preset: off` (#1244).
+# An option that is set, even to `off`, still wins and sync rewrites the file to it. No file, or no
+# preset line in it: keep the default (`off`).
+if [ -z "$PRESET_ARG" ] && [ -z "${CLAUDE_PLUGIN_OPTION_PRESET:-}" ]; then
+  kept_preset=$(keepalive_preset "${STATE}/keepalive-${PORT}.yaml")
+  [ -n "$kept_preset" ] && PRESET="$kept_preset"
+fi
 SYNC_OUT=""
 if [ -n "$HERE" ] && [ -x "${HERE}/settings.py" ]; then
   SYNC_OUT=$(CONTEXT_GURU_STATE="$STATE" "${HERE}/settings.py" strategy sync \
@@ -927,19 +947,12 @@ compute_preset_and_strategy_notes() {
     # Fails OPEN, and reports nothing rather than something wrong. This runs on the SessionStart path, so
     # an unreadable, empty, comment-only or preset-less file must still start the proxy.
     #
-    # What keeps that true is the ABSENCE of `set -e` combined with the PRESENCE of `set -uo pipefail`
-    # (line 28) — and it is pipefail that makes the combination load-bearing, not -e alone. With pipefail,
-    # a failing `sed` (a config that exists but cannot be read) becomes this assignment's exit status; add
-    # -e and the script dies with status 2 BEFORE the proxy is launched, which is the failure this file's
-    # own header calls the biggest risk in the feature. Do not add -e here without reading
-    # TestStartProxyReportsThePresetActuallyInEffect's unreadable-config row, which exists to catch it.
-    #
-    # Anchored at column zero: `preset:` is a top-level key, and a nested one (e.g. components.offload.
-    # preset) in a hand-edited file both LOADS and would win a first-match-any-indentation search, so the
-    # note would name the inner value while the proxy ran the outer one. Inline comments are stripped for
-    # the same reason — `preset: cache # why` used to leak the comment into the note.
-    cfg_preset=$(sed -n 's/^preset:[[:space:]]*//p' "$KEEPALIVE_CFG" 2>/dev/null \
-                   | head -1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'" | sed 's/[[:space:]]*$//')
+    # keepalive_preset returns 0 by construction (it swallows a failing sed), so this assignment cannot
+    # fail even under pipefail, and an unreadable file reads as "no preset". The script still has no
+    # `set -e`: the proxy launch must not depend on it. Do not add -e here without reading
+    # TestStartProxyReportsThePresetActuallyInEffect's unreadable-config row.
+    # The read itself (top-level key only, comment and quotes stripped) is documented on keepalive_preset.
+    cfg_preset=$(keepalive_preset "$KEEPALIVE_CFG")
     if [ -n "$cfg_preset" ]; then
       PRESET_NOTE="${cfg_preset} (from keepalive-${PORT}.yaml)"
     else

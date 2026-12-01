@@ -230,17 +230,25 @@ fi
 case "$PORT" in ''|*[!0-9]*) emit "restart=skipped"; die "port_unknown: pass --port <n>; this project has no recorded port" ;; esac
 emit "port=${PORT}"
 
-# The preset: a restart without --preset resets it to off (#1244). Use the configured one; if
-# none is configured, use the one the running proxy was started with.
+# The preset. First match wins (#1244):
+#   1. a saved option (`preset show` names a file): pass it;
+#   2. the keep-alive file records a `preset:` line: pass NO --preset, so start-proxy.sh keeps it
+#      (`preset show` answers `off` with file=(none) for an unconfigured user, and passing that
+#      would wipe an armed file);
+#   3. the preset the running proxy was started with, from its fingerprint;
+#   4. none: start-proxy.sh uses `off`.
 pshow=$(python3 "$SCRIPTS/settings.py" preset show 2>/dev/null)
 preset=$(printf '%s\n' "$pshow" | kv preset)
 pfile=$(printf '%s\n' "$pshow" | kv file)
-if [ -z "$preset" ] || [ "$pfile" = "(none)" ]; then
-  fp=$(sed -n 's/^preset=\([^ ]*\).*/\1/p' "$STATE/proxy-${PORT}.fingerprint" 2>/dev/null | head -n 1)
-  [ -n "$fp" ] && preset="$fp"
+if [ -z "$pfile" ] || [ "$pfile" = "(none)" ]; then
+  preset=""
+  if grep -q '^preset:' "$STATE/keepalive-${PORT}.yaml" 2>/dev/null; then
+    :
+  else
+    preset=$(sed -n 's/^preset=\([^ ]*\).*/\1/p' "$STATE/proxy-${PORT}.fingerprint" 2>/dev/null | head -n 1)
+  fi
 fi
-[ -n "$preset" ] || preset=off
-emit "preset=${preset}"
+emit "preset=${preset:-kept}"
 
 # Stop by pidfile, after proving the pid is our proxy on this port and owned by this user.
 # Never pkill: the machine is shared with other sessions and other proxies.
@@ -269,7 +277,8 @@ else
   emit "stopped_pid=none"
 fi
 
-cmd=("$SCRIPTS/start-proxy.sh" --unrouted --no-update-check --port "$PORT" --preset "$preset")
+cmd=("$SCRIPTS/start-proxy.sh" --unrouted --no-update-check --port "$PORT")
+[ -n "$preset" ] && cmd+=(--preset "$preset")
 up=$(python3 "$SCRIPTS/settings.py" config 2>/dev/null | kv option_upstream)
 [ -n "$up" ] && cmd+=(--upstream "$up")
 idle=$(python3 "$SCRIPTS/settings.py" config 2>/dev/null | kv option_idle_exit)

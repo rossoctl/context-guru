@@ -22,7 +22,7 @@ import (
 // TestThePresetDefaultIsEncodedOnce.
 //
 // The default preset was written out in FIVE places: plugin.json's userConfig, install.sh's
-// per-option fallback, start-proxy.sh's and check-proxy.sh's CLAUDE_PLUGIN_OPTION_PRESET reads, and
+// per-option fallback, start-proxy.sh's CLAUDE_PLUGIN_OPTION_PRESET read (check-proxy.sh passes no --preset when none is set), and
 // the note settings.py prints when a caller passes no preset. That is the defect shape this branch
 // exists to remove and the one #263 records: one rule, N encodings, and a change lands in whichever
 // subset somebody thought to grep.
@@ -70,7 +70,6 @@ func TestThePresetDefaultIsEncodedOnce(t *testing.T) {
 	for _, c := range []struct{ file, marker string }{
 		{"install.sh", `: "${R_PRESET:=`},
 		{"start-proxy.sh", `PRESET="${CLAUDE_PLUGIN_OPTION_PRESET:-`},
-		{"check-proxy.sh", `PRESET="${CLAUDE_PLUGIN_OPTION_PRESET:-`},
 	} {
 		body := readFileString(t, filepath.Join(scripts, c.file))
 		i := strings.Index(body, c.marker)
@@ -1342,5 +1341,90 @@ func TestStrategyKnownWithABareDashDashBinOnPathIsKnown(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "result=known") {
 		t.Errorf("a bare name on PATH was not run:\n%s", b)
+	}
+}
+
+// #1244: Claude Code sets CLAUDE_PLUGIN_OPTION_PRESET in hook environments only. A restart from a
+// Bash call has no option, and the script used to fall back to `off` and write it into the armed
+// file. With no preset given, a restart now keeps the preset the file records.
+func TestStartProxyKeepsTheRecordedPresetWhenNoneIsGiven(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		args []string
+		opt  string
+		want string
+	}{
+		{"no flag and no option keeps the file's preset", nil, "", "ultrahigh"},
+		{"an explicit --preset still wins", []string{"--preset", "medium"}, "", "medium"},
+		{"the option still wins over the file", nil, "high", "high"},
+		// /plugin configure set to off must still rewrite the file.
+		{"an option set to off rewrites the file", nil, "off", "off"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, state, home := t.TempDir(), t.TempDir(), t.TempDir()
+			port := freePort(t)
+			if facts, code := settingsIn(t, state, home,
+				"strategy", "set", "--name", "auto", "--port", port, "--preset", "ultrahigh"); code != 0 {
+				t.Fatalf("arming failed: %v", facts)
+			}
+			bin := servingProxy(t, dir, port, filepath.Join(dir, "started"))
+			out, code := startProxyArgs(t, c.args, state, bin, port,
+				"TMPDIR="+dir, "CLAUDE_PLUGIN_OPTION_PRESET="+c.opt)
+			t.Cleanup(func() { stopByPidfile(filepath.Join(state, "proxy-"+port+".pid")) })
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, out)
+			}
+			cfg := filepath.Join(state, "keepalive-"+port+".yaml")
+			if got := presetLine(t, cfg); got != c.want {
+				t.Errorf("file records preset %q after the restart, want %q:\n%s", got, c.want, out)
+			}
+		})
+	}
+}
+
+// A fresh install has no file and no option: the default stays `off`.
+func TestStartProxyFreshInstallWithNoPresetKeepsTheDefault(t *testing.T) {
+	dir, state := t.TempDir(), t.TempDir()
+	port := freePort(t)
+	bin := servingProxy(t, dir, port, filepath.Join(dir, "started"))
+	out, code := startProxyIn(t, state, bin, port, "TMPDIR="+dir, "CLAUDE_PLUGIN_OPTION_PRESET=")
+	t.Cleanup(func() { stopByPidfile(filepath.Join(state, "proxy-"+port+".pid")) })
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	fp := readFileString(t, filepath.Join(state, "proxy-"+port+".fingerprint"))
+	if !strings.Contains(fp, "preset=off") {
+		t.Errorf("fingerprint %q, want preset=off on a fresh install", fp)
+	}
+}
+
+// A warm start: the running proxy was started with the kept preset, so a restart with no preset given
+// finds the same fingerprint and leaves it alone.
+func TestStartProxyWarmStartWithTheKeptPresetDoesNotRestart(t *testing.T) {
+	dir, state, home := t.TempDir(), t.TempDir(), t.TempDir()
+	port := freePort(t)
+	if facts, code := settingsIn(t, state, home,
+		"strategy", "set", "--name", "auto", "--port", port, "--preset", "ultrahigh"); code != 0 {
+		t.Fatalf("arming failed: %v", facts)
+	}
+	bin := tableProxy(t, dir, port, tableWith("none", "auto"))
+	t.Cleanup(func() { stopByPidfile(filepath.Join(state, "proxy-"+port+".pid")) })
+	if out, code := startProxyIn(t, state, bin, port, "TMPDIR="+dir, "CONTEXT_GURU_STRATEGIES_TIMEOUT=15", "CLAUDE_PLUGIN_OPTION_PRESET="); code != 0 {
+		t.Fatalf("first start, exit %d: %s", code, out)
+	}
+	fpPath := filepath.Join(state, "proxy-"+port+".fingerprint")
+	first := readFileString(t, fpPath)
+	pid := readFileString(t, filepath.Join(state, "proxy-"+port+".pid"))
+	if !strings.Contains(first, "preset=ultrahigh") {
+		t.Fatalf("fingerprint %q should record the kept preset", first)
+	}
+	if out, code := startProxyIn(t, state, bin, port, "TMPDIR="+dir, "CONTEXT_GURU_STRATEGIES_TIMEOUT=15", "CLAUDE_PLUGIN_OPTION_PRESET="); code != 0 {
+		t.Fatalf("second start, exit %d: %s", code, out)
+	}
+	if got := readFileString(t, fpPath); got != first {
+		t.Errorf("fingerprint changed from %q to %q: the warm start restarted the proxy", first, got)
+	}
+	if got := readFileString(t, filepath.Join(state, "proxy-"+port+".pid")); got != pid {
+		t.Errorf("pid changed from %q to %q: the proxy was restarted", pid, got)
 	}
 }

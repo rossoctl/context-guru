@@ -420,7 +420,7 @@ func TestInstallBetaRestartsWithThePresetAndNeverGuessesTheProcess(t *testing.T)
 	args := readFileString(t, e.args)
 	for _, want := range []string{"--unrouted", "--port " + port, "--preset medium"} {
 		if !strings.Contains(args, want) {
-			t.Errorf("start-proxy.sh args %q miss %q (a restart without --preset resets the preset, #1244)", args, want)
+			t.Errorf("start-proxy.sh args %q miss %q (the preset the old proxy ran with must survive the restart, #1244)", args, want)
 		}
 	}
 }
@@ -473,8 +473,40 @@ func TestInstallBetaRestartWithNothingRunningJustStarts(t *testing.T) {
 	if code != 0 || facts["stopped_pid"] != "none" || facts["restart"] != "done" || facts["healthz"] != "ok" {
 		t.Fatalf("want stopped_pid=none restart=done healthz=ok; got exit %d, %v", code, facts)
 	}
-	if facts["preset"] != "off" {
-		t.Errorf("preset = %q, want off when nothing is configured and nothing runs", facts["preset"])
+	if facts["preset"] != "kept" {
+		t.Errorf("preset = %q, want kept when nothing is configured and nothing runs", facts["preset"])
+	}
+	if args := readFileString(t, e.args); strings.Contains(args, "--preset") {
+		t.Errorf("start-proxy.sh args %q carry --preset; with nothing known it must pick the preset itself", args)
+	}
+}
+
+// #1244: no option, no fingerprint, an armed file at ultrahigh. `preset show` answers off with
+// file=(none) here, and passing that wiped the file. Now no --preset is passed and the file stays.
+func TestInstallBetaRestartKeepsAnArmedFilesPreset(t *testing.T) {
+	e := newBetaEnv(t)
+	port := freePort(t)
+	cfg := filepath.Join(e.state, "keepalive-"+port+".yaml")
+	armed := "# context-guru: strategy=auto\npreset: ultrahigh\ncache:\n  strategy: auto\n"
+	if err := os.WriteFile(cfg, []byte(armed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	facts, _, code := e.run(nil, betaTag, "--restart", "--port", port)
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(filepath.Join(e.state, "proxy-"+port+".pid")); err == nil {
+			if p, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				syscall.Kill(p, syscall.SIGKILL) //nolint:errcheck
+			}
+		}
+	})
+	if code != 0 || facts["restart"] != "done" {
+		t.Fatalf("want restart=done; got exit %d, %v", code, facts)
+	}
+	if args := readFileString(t, e.args); strings.Contains(args, "--preset") {
+		t.Errorf("start-proxy.sh args %q carry --preset; that wipes an armed file (#1244)", args)
+	}
+	if got := presetLine(t, cfg); got != "ultrahigh" {
+		t.Errorf("the armed file records preset %q after the restart, want ultrahigh", got)
 	}
 }
 

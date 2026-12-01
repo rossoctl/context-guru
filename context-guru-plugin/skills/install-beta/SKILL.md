@@ -77,8 +77,9 @@ The restart:
 
 - stops the proxy by its pidfile, and only after it checks the pid is a `context-guru-proxy`
   on that port, owned by the user. It never uses `pkill` or `killall`;
-- starts the beta with `--preset <the current preset>`. A restart without a preset would reset
-  it to `off` (#1244);
+- starts the beta with the saved preset option, if there is one. With none, it passes no
+  `--preset`, and `start-proxy.sh` keeps the preset in the keep-alive file. With no file, it uses
+  the preset the old proxy ran with, then `off` (#1244);
 - waits for `/healthz`.
 
 Report `restart=done` and `healthz=ok`, and show the `start_proxy:` lines (they hold the startup
