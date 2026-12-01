@@ -1,8 +1,9 @@
 package accwire
 
 import (
-	"hash/fnv"
+	"encoding/json"
 	"strconv"
+	"strings"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -85,7 +86,7 @@ func (k kind) rootTTLOps(client, forwarded []byte) []accountant.Operation {
 	default:
 		return nil
 	}
-	return []accountant.Operation{envelopeOpID(OpHeadTTL, at, len(raw), len(raw), "headttl:root:"+hashOf(raw))}
+	return []accountant.Operation{envelopeOpID(OpHeadTTL, at, len(raw), len(raw), ContentChangeID("headttl:root:", json.RawMessage(raw)))}
 }
 
 // toolsOps matches declarations by schema.ToolDeclName, the name the inventory and the removal use: the
@@ -123,7 +124,7 @@ func toolsOps(cl, fw []gjson.Result) []accountant.Operation {
 	fk, fat := key(fw)
 	var ops []accountant.Operation
 	var removed []accountant.Span
-	removedBytes, removedHash := 0, fnv.New64a()
+	removedBytes, removedNames := 0, []string(nil)
 	for i, k := range ck {
 		if _, ok := fat[k]; ok {
 			continue
@@ -132,15 +133,14 @@ func toolsOps(cl, fw []gjson.Result) []accountant.Operation {
 		removed = append(removed, accountant.Span{Section: accountant.SectionTools, From: i, To: i,
 			SizeBefore: accountant.Size{Bytes: n}, SizeAfter: accountant.Size{Bytes: 0}})
 		removedBytes += n
-		removedHash.Write([]byte(k))
-		removedHash.Write([]byte{0})
+		removedNames = append(removedNames, k)
 	}
 	if len(removed) > 0 && repeated {
 		return nil
 	}
 	if len(removed) > 0 {
 		op := envelopeOp("toolfilter", accountant.Position{Section: accountant.SectionTools, Index: removed[0].From},
-			removedBytes, 0, "decl-removed:"+hex(removedHash.Sum64()))
+			removedBytes, 0, TextChangeID("decl-removed:", strings.Join(removedNames, "\x00")+"\x00"))
 		if len(removed) > 1 {
 			op.Spans = removed
 		}
@@ -151,7 +151,7 @@ func toolsOps(cl, fw []gjson.Result) []accountant.Operation {
 		switch {
 		case !inClient:
 			ops = append(ops, envelopeOp(envelopeOwner(k, true, false),
-				accountant.Position{Section: accountant.SectionTools, Index: i}, 0, len(fw[i].Raw), "decl-added:"+hashOf(k)))
+				accountant.Position{Section: accountant.SectionTools, Index: i}, 0, len(fw[i].Raw), TextChangeID("decl-added:", k)))
 		case cl[j].Raw != fw[i].Raw:
 			at := accountant.Position{Section: accountant.SectionTools, Index: j}
 			// apply rewrites the declaration first and relabels its mark to 1h last, so the rewrite ends
@@ -160,13 +160,13 @@ func toolsOps(cl, fw []gjson.Result) []accountant.Operation {
 			if mid, ok := withoutHeadTTL(cl[j].Raw, fw[i].Raw); ok {
 				if mid != cl[j].Raw {
 					ops = append(ops, envelopeOp(envelopeOwner(k, false, false), at, len(cl[j].Raw), len(mid),
-						"decl-rewritten:"+hashOf(k)))
+						TextChangeID("decl-rewritten:", k)))
 				}
-				ops = append(ops, envelopeOpID(OpHeadTTL, at, len(mid), len(fw[i].Raw), "headttl:"+hashOf(k)))
+				ops = append(ops, envelopeOpID(OpHeadTTL, at, len(mid), len(fw[i].Raw), TextChangeID("headttl:", k)))
 				continue
 			}
 			ops = append(ops, envelopeOp(envelopeOwner(k, false, false), at, len(cl[j].Raw), len(fw[i].Raw),
-				"decl-rewritten:"+hashOf(k)))
+				TextChangeID("decl-rewritten:", k)))
 		}
 	}
 	return ops
@@ -201,12 +201,12 @@ func systemOps(cl, fw []string) []accountant.Operation {
 		case headTTLRelabelled(cl[i], fw[j]):
 			// The library finds the head by the prefix "headttl:" (design §4.4), not "cg:". Its state is per
 			// thread, so the thread part of the spelled-out form is not needed to keep two heads apart.
-			ops = append(ops, envelopeOpID(OpHeadTTL, pos, len(cl[i]), len(fw[j]), "headttl:"+hashOf(textOf(cl[i]))))
+			ops = append(ops, envelopeOpID(OpHeadTTL, pos, len(cl[i]), len(fw[j]), TextChangeID("headttl:", textOf(cl[i]))))
 		default:
 			// An in-place edit that is no relabel: the declaration filter taking a skill out of the listing.
 			// Only the Responses wire keeps that listing in the system section (instructions, skills.LocateResponses);
 			// the other wires keep it in messages, so their system blocks change in place only by the relabel.
-			ops = append(ops, envelopeOp("toolfilter", pos, len(cl[i]), len(fw[j]), "system-rewritten:"+hashOf(textOf(cl[i]))))
+			ops = append(ops, envelopeOp("toolfilter", pos, len(cl[i]), len(fw[j]), TextChangeID("system-rewritten:", textOf(cl[i]))))
 		}
 	}
 	return ops
@@ -278,14 +278,6 @@ func envelopeOpID(component string, at accountant.Position, before, after int, c
 		ChangeID:   changeID,
 	}
 }
-
-func hashOf(s string) string {
-	h := fnv.New64a()
-	h.Write([]byte(s))
-	return hex(h.Sum64())
-}
-
-func hex(v uint64) string { return strconv.FormatUint(v, 16) }
 
 // messageOps explains a change to the messages array that an edit AFTER the pipeline made, and that
 // no component reported: tool deferral puts its names list at messages[1], either appended to a system

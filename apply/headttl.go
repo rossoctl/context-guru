@@ -2,7 +2,7 @@ package apply
 
 import (
 	"context"
-	"hash/fnv"
+	"encoding/json"
 	"log/slog"
 	"strconv"
 
@@ -283,8 +283,8 @@ func RelabelPrefixBodyForAsk(ctx context.Context, body []byte, provider bschemas
 //
 // The ChangeID starts with "headttl:", the prefix the accountant library finds a held-longer
 // entry by (design section 4.4): without it the library books no rescue for a gap past 5 minutes.
-// It comes from the message as it was before the relabel, so the same message has the same
-// ChangeID on every request.
+// It comes from the message as it was before the relabel, without its cache marks, so the same
+// message has the same ChangeID on every request, whatever mark the client moved (#1595).
 func relabelOps(before, after []byte) []accountant.Operation {
 	b, a := gjson.GetBytes(before, "messages").Array(), gjson.GetBytes(after, "messages").Array()
 	if len(b) != len(a) {
@@ -295,15 +295,13 @@ func relabelOps(before, after []byte) []accountant.Operation {
 		if b[i].Raw == a[i].Raw {
 			continue
 		}
-		h := fnv.New64a()
-		h.Write([]byte(b[i].Raw))
 		ops = append(ops, accountant.Operation{
 			Kind:       accountant.KindRewrite,
 			Operator:   accwire.Operator(accwire.OpHeadTTL),
 			At:         accountant.Position{Section: accountant.SectionMessages, Index: i},
 			SizeBefore: accountant.Size{Bytes: len(b[i].Raw)},
 			SizeAfter:  accountant.Size{Bytes: len(a[i].Raw)},
-			ChangeID:   "headttl:" + strconv.FormatUint(h.Sum64(), 16),
+			ChangeID:   accwire.ContentChangeID("headttl:", json.RawMessage(b[i].Raw)),
 		})
 	}
 	return ops

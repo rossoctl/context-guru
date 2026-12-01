@@ -1,7 +1,7 @@
 package apply
 
 import (
-	"hash/fnv"
+	"encoding/json"
 	"strconv"
 
 	"github.com/tidwall/gjson"
@@ -382,14 +382,12 @@ func tailOp(before, after []byte) (accountant.Operation, bool) {
 		return accountant.Operation{}, false
 	}
 	last := len(b) - 1
-	h := fnv.New64a()
-	h.Write(accwire.WithoutCacheMarks(before, b[last]))
 	return accountant.Operation{
 		Kind:       accountant.KindRewrite,
 		Operator:   accwire.Operator(accwire.OpTailBreakpoint),
 		At:         accountant.Position{Section: accountant.SectionMessages, Index: last},
 		SizeBefore: accountant.Size{Bytes: len(b[last].Raw)},
 		SizeAfter:  accountant.Size{Bytes: len(a[last].Raw)},
-		ChangeID:   "cg:tailbreakpoint:" + strconv.FormatUint(h.Sum64(), 16),
+		ChangeID:   accwire.ContentChangeID("cg:tailbreakpoint:", json.RawMessage(b[last].Raw)),
 	}, true
 }
