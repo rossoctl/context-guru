@@ -355,3 +355,32 @@ func pricedAfterRestart(t *testing.T, evs []dash.Event) {
 		}
 	}
 }
+
+// #1579: the tail breakpoint op is one change on the last message. The client moves its own mark between two
+// blocks of that message, and nothing else changes. The ChangeID must stay the same, so the library replaces
+// the old operation, and the sum check must hold on both requests.
+func TestTailBreakpointKeepsOneChangeIDWhenTheClientMarkMoves(t *testing.T) {
+	up := billedUpstream(t)
+	defer up.Close()
+	h, rec, tap := accHandlerYAML(t, up.URL, "preset: conservative\ncache:\n  tail_breakpoint: true\n")
+	build := func(markAt int) []byte {
+		block := func(text string, i int) map[string]any {
+			b := map[string]any{"type": "text", "text": text}
+			if i == markAt {
+				b["cache_control"] = map[string]any{"type": "ephemeral"}
+			}
+			return b
+		}
+		msgs := []any{map[string]any{"role": "user", "content": []any{
+			block("reminder", 0), block("fix it", 1), block(strings.Repeat("env line. ", 700), 2)}}}
+		b, _ := json.Marshal(map[string]any{"model": "aws/claude-sonnet-5", "max_tokens": 64, "messages": msgs,
+			"system": []any{map[string]any{"type": "text", "text": "s1", "cache_control": map[string]any{"type": "ephemeral"}}}})
+		return b
+	}
+	accPostBody(t, h, "sess-tail-move", build(0))
+	accPostBody(t, h, "sess-tail-move", build(1))
+	waitForRows(t, rec, 2)
+	for _, e := range tap.waitAll(t, 2) {
+		accNoSumFailure(t, e)
+	}
+}
