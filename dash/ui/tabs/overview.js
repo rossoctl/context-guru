@@ -172,8 +172,8 @@ const TILE_INFO = {
     how: 'Median of (provider-billed input ÷ our own token count) over requests your preset trimmed.',
     catch: 'This is a LEVEL, not a correction factor for the savings. A level carries the '
       + 'system prompt, the tool declarations and the JSON envelope, none of which any '
-      + 'component removes — so it is 3-4x while the correction the savings actually need is '
-      + 'about 1.4-1.7x. Issue #240 was filed partly on that confusion. The two tiles are '
+      + 'component removes — so it is well above 1 while the correction the savings actually need is '
+      + 'much closer to 1. Issue #240 was filed partly on that confusion. The two tiles are '
       + 'shown together because the older one is measured on the requests where nothing was '
       + 'removed, which is the exact complement of the rows the savings come from.',
   },
@@ -247,8 +247,8 @@ const TILE_INFO = {
     how: 'Tokens before − tokens after, added up across all requests.',
     catch: 'This DOUBLE-COUNTS on purpose, and it is the least useful of the three token '
       + 'figures on its own. The agent re-sends its whole conversation each turn, so the '
-      + 'same removal is made again and counted again. On this traffic the same content is '
-      + 'removed dozens of times. "Saved (unique)" is the honest count of content; this '
+      + 'same removal is made again and counted again. On most traffic the same content is '
+      + 'removed many times. "Saved (unique)" is the honest count of content; this '
       + 'figure is only meaningful once each repeat is priced at what that turn actually '
       + 'paid, which is what the cost figures do.',
   },
@@ -347,8 +347,8 @@ const TILE_INFO = {
     catch: 'This is NOT a time-to-first-byte in the way the tile beside it is, and it is '
       + 'deliberately not labelled as one: the two are different measurements and comparing '
       + 'them as a like-for-like pair would be wrong. What IS comparable is the experience — '
-      + 'on measured traffic a buffered response leaves the user staring at nothing for about '
-      + '21 seconds longer, on roughly a third of responses. That is far more user-visible '
+      + 'a buffered response leaves the user staring at nothing until it '
+      + 'completes, which can take seconds longer. That is far more user-visible '
       + 'delay than your preset itself adds, though it is a property of how the response is '
       + 'handled rather than of your preset.',
   },
@@ -358,10 +358,10 @@ const TILE_INFO = {
     what: 'How much of our removals kept paying off on later turns — the repeat business.',
     how: 'Gross savings − unique savings: every re-removal of content we had already '
       + 'removed once.',
-    catch: 'About 57% of the DOLLARS on this page — and 92% of the removed TOKENS. That gap '
+    catch: 'The share of the DOLLARS is smaller than the share of the removed TOKENS. That gap '
       + 'is the whole point: each repeat is worth roughly a tenth of a first removal, because '
       + 'a token kept out of an already-cached prompt saves only the cache-read rate. Quoting '
-      + 'the token share as if it were the dollar share overstates this by about 1.6×.',
+      + 'the token share as if it were the dollar share overstates this.',
   },
   'replay-projected': {
     what: 'The most the repeat business COULD have come to, if every removal had stayed '

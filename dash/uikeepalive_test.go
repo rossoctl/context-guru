@@ -440,7 +440,7 @@ func TestEveryScopeColumnUsesTheAttributeShowScopeColReads(t *testing.T) {
 // A fresh database with 1 session must show the same words as any other, so none of these
 // strings may come back. The real counts come from the API (winners, losers, worst_net_usd).
 func TestNoFixedDeploymentFiguresInTheUI(t *testing.T) {
-	banned := []string{"34 of 119", "$2.42", "357 cache expiries", "service_lo_usd", "service_hi_usd", "across this whole service", "Across this service", "23.6%", "service-wide split", "385 of 742", "eight times the expiries", "5 of 12 accounts", "about 15 seconds", "$0.2275", "factor of two", "on this service", "on this traffic", "0.64 h", "6.56 h", "$5.27", "$53.32", "$0.0004", "under a megabyte", "about 90% of all", "3.4x"}
+	banned := []string{"34 of 119", "$2.42", "357 cache expiries", "service_lo_usd", "service_hi_usd", "across this whole service", "Across this service", "23.6%", "service-wide split", "385 of 742", "eight times the expiries", "5 of 12 accounts", "about 15 seconds", "$0.2275", "factor of two", "on this service", "on this traffic", "0.64 h", "6.56 h", "$5.27", "$53.32", "$0.0004", "under a megabyte", "about 90% of all", "3.4x", "21 seconds", "a third of responses", "57% of the dollars", "92% of the removed tokens", "3-4x", "1.4-1.7x", "dozens of times", "about 1.6"}
 	files := append(appFiles(t), "ui/index.html")
 	top, err := uiFS.ReadDir("ui")
 	if err != nil {
@@ -457,9 +457,14 @@ func TestNoFixedDeploymentFiguresInTheUI(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Collapse the whitespace first, so a sentence wrapped across lines still matches.
-		text := strings.Join(strings.Fields(string(src)), " ")
+		// Lowercase it, and strip the joints of string concatenation, so a phrase split across
+		// literals cannot hide.
+		text := strings.ToLower(strings.Join(strings.Fields(string(src)), " "))
+		for _, j := range []string{"' + '", "\" + \"", "` + `"} {
+			text = strings.ReplaceAll(text, j, "")
+		}
 		for _, b := range banned {
-			if strings.Contains(text, b) {
+			if strings.Contains(text, strings.ToLower(b)) {
 				t.Errorf("%s carries the fixed figure %q", name, b)
 			}
 		}
