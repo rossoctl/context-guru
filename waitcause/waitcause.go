@@ -297,7 +297,7 @@ type threadState struct {
 	anonOrder []string
 	// openTeammates maps a SendMessage's target (or an anonymous key when the call named no
 	// "to") to when this package first saw it open. Persistent for the same compaction reason.
-	openTeammates map[string]time.Time
+	openTeammates map[string]tmOpen
 	// appliedCloses records close SIGNALS this package has already acted on, so replaying the
 	// SAME historical close (every request resends the whole conversation, so a notification
 	// that closed something on turn 10 is still right there in the body on turn 11, 12, ...)
@@ -322,7 +322,7 @@ const (
 func newThreadState() *threadState {
 	return &threadState{
 		openBackground: map[string]*bgOpen{},
-		openTeammates:  map[string]time.Time{},
+		openTeammates:  map[string]tmOpen{},
 		appliedCloses:  map[string]bool{},
 	}
 }
@@ -551,12 +551,19 @@ func countBackgroundLocked(ts *threadState, now time.Time) (count int, expiryMs 
 	return count, expiryMs
 }
 
+// tmOpen is one open teammate wait: when this package first saw it open, and the tool-use id of the
+// SendMessage that opened it. A rescan of the same body meets the same send id and keeps the start time.
+type tmOpen struct {
+	first  time.Time
+	sendID string
+}
+
 // countTeammatesLocked is countBackgroundLocked for ts.openTeammates, capped at
 // teammateWaitCap. Caller holds t.mu.
 func countTeammatesLocked(ts *threadState, now time.Time) int {
 	count := 0
-	for name, firstSeen := range ts.openTeammates {
-		if now.Sub(firstSeen) >= teammateWaitCap {
+	for name, o := range ts.openTeammates {
+		if now.Sub(o.first) >= teammateWaitCap {
 			delete(ts.openTeammates, name)
 			continue
 		}
@@ -747,20 +754,25 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 		closeOldestAnon(sigPrefix + ":" + id)
 	}
 
-	// A request resends the whole body, so a close marker that comes BEFORE a SendMessage to the same id
-	// (an idle notice, an agent message) deletes the entry carried from the earlier request, and the
-	// SendMessage then re-opens it. The re-open keeps the carried start time, or the 56-minute cap
-	// would never fire. A marker AFTER a send this pass has already seen is a real answer: the entry
-	// is gone and a later send starts a new wait. sawSend holds the ids whose send this pass met.
-	sawSend := map[string]bool{}
-	carried := map[string]time.Time{}
-	closeTeammate := func(id string) {
-		if first, ok := ts.openTeammates[id]; ok && !sawSend[id] {
-			carried[id] = first
-		}
-		delete(ts.openTeammates, id)
-		delete(sawSend, id)
+	// A request resends the whole body, so the same old answers and sends come back on every scan.
+	// The teammate closes therefore wait until the end of the pass. The pass records, per id, the
+	// LAST event in body order: a send (with its tool-use id) or a close marker. A close marker that a
+	// later send for the same id follows answered an earlier wait, not the current one. At the end a
+	// last close deletes the entry. A last send keeps the entry, with its stored start time when the
+	// entry holds that same send id, and opens it at now only when the send is new.
+	type tmEvent struct {
+		send   bool
+		sendID string
 	}
+	last := map[string]tmEvent{}
+	var lastOrder []string
+	note := func(id string, ev tmEvent) {
+		if _, ok := last[id]; !ok {
+			lastOrder = append(lastOrder, id)
+		}
+		last[id] = ev
+	}
+	closeTeammate := func(id string) { note(id, tmEvent{}) }
 
 	// calls keeps each call's name and arguments by id, for a result that must read its call (a Codex
 	// write_stdin exit names its process only in the call).
@@ -781,21 +793,7 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 					if to == "" {
 						to = "anon:" + b.toolUseID
 					}
-					sawSend[to] = true
-					if _, exists := ts.openTeammates[to]; !exists {
-						if len(ts.openTeammates) >= maxTrackedKeys {
-							for k := range ts.openTeammates {
-								delete(ts.openTeammates, k)
-								break
-							}
-						}
-						first := now
-						if c, ok := carried[to]; ok {
-							first = c
-							delete(carried, to)
-						}
-						ts.openTeammates[to] = first
-					}
+					note(to, tmEvent{send: true, sendID: b.toolUseID})
 				case "TaskStop":
 					if id := b.input.Get("task_id").String(); id != "" {
 						closeByID("taskstop", id)
@@ -867,6 +865,23 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 				}
 			}
 		}
+	}
+	for _, id := range lastOrder {
+		ev := last[id]
+		if !ev.send {
+			delete(ts.openTeammates, id)
+			continue
+		}
+		if o, ok := ts.openTeammates[id]; ok && o.sendID == ev.sendID {
+			continue
+		}
+		if _, ok := ts.openTeammates[id]; !ok && len(ts.openTeammates) >= maxTrackedKeys {
+			for k := range ts.openTeammates {
+				delete(ts.openTeammates, k)
+				break
+			}
+		}
+		ts.openTeammates[id] = tmOpen{first: now, sendID: ev.sendID}
 	}
 	return true
 }

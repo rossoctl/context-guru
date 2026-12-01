@@ -104,7 +104,9 @@ func TestCloseMarkerBeforeSendKeepsTheCap(t *testing.T) {
 	}
 }
 
-// A real re-open: answered, then a NEW send to the same id in a later turn, starts a fresh wait.
+// A real re-open: answered, then a NEW send to the same id in a later turn, starts a fresh wait. The
+// fresh wait keeps its own start time across resends of the same body, so the cap ends it 56 minutes
+// after the NEW send, not before and not never.
 func TestReopenAfterAnswerStartsFreshWait(t *testing.T) {
 	tr := New()
 	now := time.Unix(0, 0)
@@ -116,8 +118,41 @@ func TestReopenAfterAnswerStartsFreshWait(t *testing.T) {
 	if got := tr.Observe("t", "s", "", bschemas.Anthropic, body).OpenTeammate; got != 1 {
 		t.Fatalf("%d open after the new send, want 1", got)
 	}
-	now = now.Add(30 * time.Minute) // 80 min after the first send, 30 after the second
-	if got := tr.Observe("t", "s", "", bschemas.Anthropic, body).OpenTeammate; got != 1 {
-		t.Errorf("%d open 30 min after the new send, want 1 (a fresh wait)", got)
+	var got int
+	for i := 1; i <= 5; i++ { // a request every 10 minutes: 10..50 minutes after the new send
+		now = now.Add(10 * time.Minute)
+		if got = tr.Observe("t", "s", "", bschemas.Anthropic, body).OpenTeammate; got != 1 {
+			t.Fatalf("%d open %d min after the new send, want 1 (a fresh wait)", got, i*10)
+		}
+	}
+	now = now.Add(10 * time.Minute) // 60 minutes after the new send
+	if got = tr.Observe("t", "s", "", bschemas.Anthropic, body).OpenTeammate; got != 0 {
+		t.Errorf("%d open 60 min after the new send, want 0: the cap must end an unanswered second ask", got)
+	}
+}
+
+// Ask, answer, ask again, no second answer: the old answer sits BETWEEN the two sends and must not
+// close or re-date the second wait on any rescan.
+func TestAnswerBetweenTwoSendsDoesNotResetTheCap(t *testing.T) {
+	answers := map[string]string{
+		"teammate reply": `<teammate-message teammate_id="bob">done</teammate-message>`,
+		"idle notice":    `<teammate-message teammate_id="x">{"type":"idle_notification","from":"bob"}</teammate-message>`,
+	}
+	for name, ans := range answers {
+		tr := New()
+		now := time.Unix(0, 0)
+		tr.now = func() time.Time { return now }
+		body := anthropicBody(strings.Join([]string{userText("go"), sendMsg("c1", "bob"), userText(ans), sendMsg("c2", "bob")}, ","))
+		var got int
+		for i := 0; i <= 6; i++ { // 0..60 minutes
+			got = tr.Observe("t", "s", "", bschemas.Anthropic, body).OpenTeammate
+			if i < 5 && got != 1 {
+				t.Fatalf("%s: %d open at %d min, want 1 (still waiting)", name, got, i*10)
+			}
+			now = now.Add(10 * time.Minute)
+		}
+		if got != 0 {
+			t.Errorf("%s: %d open at 60 min, want 0", name, got)
+		}
 	}
 }
