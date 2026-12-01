@@ -74,7 +74,7 @@ func hostedEnv(t *testing.T) []string {
 // consent, so the boot must REFUSE rather than warn — one careless Environment= line
 // must not be able to turn it on.
 func TestHostedModeRefusesCaptureEnv(t *testing.T) {
-	for _, v := range []string{"CONTEXT_GURU_DUMP", "CONTEXT_GURU_CAPTURE"} {
+	for _, v := range []string{"CONTEXT_GURU_DUMP", "CONTEXT_GURU_CAPTURE", "CG_SWEEP_ASK_DUMP"} {
 		t.Run(v, func(t *testing.T) {
 			env := append(hostedEnv(t), v+"="+filepath.Join(t.TempDir(), "leak.jsonl"))
 			out, code, exited := runMain(t, env...)
@@ -97,7 +97,8 @@ func TestSingleTenantKeepsCaptureEnv(t *testing.T) {
 	dump := filepath.Join(t.TempDir(), "dump.jsonl")
 	// The property is "it did NOT refuse". runMain waits for the "listening" line, which is the
 	// proof of a boot. An exit before that line is a refusal.
-	out, code, exited := runMain(t, "CONTEXT_GURU_DUMP="+dump, "CONTEXT_GURU_CAPTURE="+dump)
+	out, code, exited := runMain(t, "CONTEXT_GURU_DUMP="+dump, "CONTEXT_GURU_CAPTURE="+dump,
+		"CG_SWEEP_ASK_DUMP="+t.TempDir())
 	if exited {
 		t.Fatalf("single-tenant mode exited with the capture hooks set (exit %d), want it to boot:\n%s", code, out)
 	}

@@ -1408,8 +1408,8 @@ the very first request after a restart is recorded as `partial` and unpriced.
   the account, and may start a password reset — but still cannot set a password, so a
   manager cannot act as a user against an upstream. See
   [Managing users](#managing-users).
-- **Hosted mode refuses to start with `CONTEXT_GURU_DUMP` or `CONTEXT_GURU_CAPTURE` set.**
-  Either one appends every tenant's pristine request bodies to a single process-wide file:
+- **Hosted mode refuses to start with `CONTEXT_GURU_DUMP`, `CONTEXT_GURU_CAPTURE` or `CG_SWEEP_ASK_DUMP` set.**
+  Each one writes every tenant's pristine request content to one shared place (a single file, or for `CG_SWEEP_ASK_DUMP` a single directory):
   unredacted, with no tenant column, on a path the redactor never runs. That bypasses both
   per-tenant capture consent and the scrubber, so the boot fails naming the variable rather
   than warning. Unset it, or drop `--upstreams` to run single-tenant, where the hook only
