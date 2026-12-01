@@ -198,8 +198,7 @@ Object.assign(TILE_INFO, {
       + 'prefix.',
     catch: 'Every cost in the pricing panel is this number times a rate, which is why it is '
       + 'the median and not the mean: per-request cache cost is heavily skewed, so a mean '
-      + 'would describe no request. It is not the message text size, which runs about 3.4x '
-      + 'lower.',
+      + 'would describe no request. It is not the message text size, which is lower.',
   },
 });
 
@@ -266,8 +265,8 @@ function kvPremium(v, known) {
  * kvIdle renders one row's idle time — or says it has none.
  *
  * Rule 2 at the cell level. dur() renders 0 as "—", which would be indistinguishable from
- * "no successor", so a genuine zero-length gap (tied timestamps: 9 of 12,635 consecutive
- * pairs on this service) is spelled out.
+ * "no successor", so a genuine zero-length gap (tied timestamps between consecutive
+ * pairs) is spelled out.
  */
 function kvIdle(r) {
   if (!r.has_next) {
@@ -277,8 +276,8 @@ function kvIdle(r) {
         + 'a zero one — so it is excluded from every average on this page.',
     }, 'no next request');
   }
-  // === 0, not !idle_ms. A genuine zero-length gap (tied timestamps: 9 of 12,635 consecutive
-  // pairs on this service) is a real measurement and reads as "0 s"; an idle time that is ABSENT
+  // === 0, not !idle_ms. A genuine zero-length gap (tied timestamps between consecutive
+  // pairs) is a real measurement and reads as "0 s"; an idle time that is ABSENT
   // while has_next is true is a broken contract and must not be rendered as one. `!x` catches
   // both and would print a fabricated zero for the second.
   if (r.idle_ms === null || r.idle_ms === undefined) {
@@ -1092,7 +1091,7 @@ function renderKVSim() {
   const forced = sim.results.reduce((m, r) => Math.max(m, r.forced_misses || 0), 0);
   const open = sim.results.reduce((m, r) => Math.max(m, r.pings_on_open_spans || 0), 0);
   // Hit rate is on the table because an operator asks for it, NOT because it is the objective —
-  // and on this service's own traffic the two point opposite ways. Said in words, next to the
+  // and on real traffic the two point opposite ways. Said in words, next to the
   // number, because a reader scanning a table for the best column will otherwise pick it.
   host.appendChild(el('div', { class: 'banner', 'data-testid': 'kv-hitrate-warning' },
     el('strong', {}, 'Hit rate is not the objective. '),

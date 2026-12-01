@@ -97,7 +97,7 @@ const TILE_INFO = {
       + 'them one at a time.',
     catch: 'This is money spent while nobody was at the keyboard, which is why the mechanism is '
       + 'opt-in and why this figure is beside the saving rather than behind it. Ping cost is '
-      + 'very uneven: about $0.0004 at the median and $0.23 at the 99th percentile, so an '
+      + 'very uneven: a cheap ping and an expensive one differ by orders of magnitude, so an '
       + 'average of them describes almost no ping.',
   },
   'ka-saved': {
@@ -140,8 +140,7 @@ const TILE_INFO = {
     what: 'What this mechanism adds to the dashboard database per day, in bytes.',
     how: 'Your own ping rate over this window times the measured footprint of one ping row: '
       + '294 bytes of row plus about 103 bytes of index. Nothing about a ping stores text.',
-    catch: 'Shown because keeping a session warm by hand is the one way you could raise it. Even '
-      + 'ungated, service-wide, this is under a megabyte a day.',
+    catch: 'Shown because keeping a session warm by hand is the one way you could raise it.',
   },
   'ka-rec-range': {
     what: 'What this policy would be worth over a window like the last one \u2014 as a RANGE, '
@@ -164,7 +163,7 @@ const TILE_INFO = {
       + 'the 5-minute lifetime the last ping itself refreshes), for a cost that scales with the '
       + 'pings sent. The K ladder above shows what each rung converts on YOUR OWN gaps; that is '
       + 'the comparison to make, not a service-wide figure. Two and three pings are a measured '
-      + 'tie on our traffic, so two is chosen for the lower request volume and not for a dollar '
+      + 'tie on the traffic we measured, so two is chosen for the lower request volume and not for a dollar '
       + 'reason. Nothing is applied for you.',
   },
   'estimator-divergence-compacted': {
@@ -213,7 +212,7 @@ const TILE_INFO = {
       + '"prefix change", added up.',
     catch: 'This is NOT subtracted from the savings above, and it is not a bill '
       + 'context-guru ran up. Prompts change prefix for many reasons of their own. It sits '
-      + 'here at full size because on this traffic it is far LARGER than the savings, and '
+      + 'here at full size because it is often far LARGER than the savings, and '
       + 'showing a small saving in big type while hiding a bigger exposure in a footnote '
       + 'would not be honest. Deciding how much of it is our fault needs a controlled '
       + 'experiment, not a bigger query.',
@@ -468,7 +467,7 @@ const TILE_INFO = {
     what: 'Input the provider served out of its own prompt cache, at roughly a tenth of '
       + 'full price.',
     how: "The provider's own reported usage for every request, added up.",
-    catch: 'On this traffic this is about 90% of all input — which is the single fact that '
+    catch: 'On most traffic this is most of all input — which is the single fact that '
       + 'explains why every saving on this page is small. A token removed from an '
       + 'already-cached region only saves a tenth of the rate, and almost everything we '
       + 'could remove is in one.',
@@ -497,7 +496,7 @@ const TILE_INFO = {
   'cg-latency': {
     what: 'How much time context-guru itself added to each request.',
     how: 'Wall-clock time inside the proxy, averaged, with the 95th percentile beside it.',
-    catch: 'Compare it against upstream latency next door — on this traffic it is a rounding '
+    catch: 'Compare it against upstream latency next door — on most traffic it is a rounding '
       + 'error by comparison. If you are chasing slowness, the buffered-response figure is '
       + 'a much bigger lever.',
   },

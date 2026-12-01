@@ -736,8 +736,7 @@
       <p class="note" id="ka-hour-note"></p>
       <div id="ka-hour-bins" data-testid="ka-hour-bins"></div>
       <h3>How long between expiries</h3>
-      <p class="note">One row per account. Accounts differ a lot (means from 0.64 h to 6.56 h on this
-        service), so there is no single average.</p>
+      <p class="note">One row per account. Accounts differ a lot, so there is no single average.</p>
       <div id="ka-account-gaps" data-testid="ka-account-gaps"></div>
     </details>
   </div>
@@ -757,9 +756,8 @@
   <div class="panel" data-ka-arm-panel>
     <h2>Keep one session warm</h2>
     <p class="note" data-testid="ka-arm-note">Pick one session and keep its cache warm for a set time.
-      Use it for a session you are working in now. Picking sessions from history does not work well: on this
-      service, a list chosen on one half of a week earned <strong>$5.27</strong> in the next half, while the
-      plain account-wide rule earned <strong>$53.32</strong>.</p>
+      Use it for a session you are working in now. Picking sessions from history does not work well: a list
+      chosen on one half of a week earned far less in the next half than the plain account-wide rule.</p>
     <details class="why"><summary>Technical details</summary>
       <p>The 60&ndash;290 second interval is for Anthropic. On GPT-5.6+ Responses, a manual arm enables
         the session at the account OpenAI cadence (at most 28 minutes), with pings capped so credential

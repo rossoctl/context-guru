@@ -440,18 +440,26 @@ func TestEveryScopeColumnUsesTheAttributeShowScopeColReads(t *testing.T) {
 // A fresh database with 1 session must show the same words as any other, so none of these
 // strings may come back. The real counts come from the API (winners, losers, worst_net_usd).
 func TestNoFixedDeploymentFiguresInTheUI(t *testing.T) {
-	banned := []string{"34 of 119", "34 of\n", "$2.42", "357 cache expiries", "service_lo_usd",
-		"service_hi_usd", "across this whole service", "Across this service", "23.6%",
-		"service-wide split", "385 of 742", "eight times the expiries", "5 of 12 accounts",
-		"about 15 seconds", "$0.2275", "factor of two"}
+	banned := []string{"34 of 119", "$2.42", "357 cache expiries", "service_lo_usd", "service_hi_usd", "across this whole service", "Across this service", "23.6%", "service-wide split", "385 of 742", "eight times the expiries", "5 of 12 accounts", "about 15 seconds", "$0.2275", "factor of two", "on this service", "on this traffic", "0.64 h", "6.56 h", "$5.27", "$53.32", "$0.0004", "under a megabyte", "about 90% of all", "3.4x"}
 	files := append(appFiles(t), "ui/index.html")
+	top, err := uiFS.ReadDir("ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range top {
+		if n := e.Name(); strings.HasSuffix(n, ".js") && n != "echarts.min.js" {
+			files = append(files, "ui/"+n)
+		}
+	}
 	for _, name := range files {
 		src, err := uiFS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Collapse the whitespace first, so a sentence wrapped across lines still matches.
+		text := strings.Join(strings.Fields(string(src)), " ")
 		for _, b := range banned {
-			if strings.Contains(string(src), b) {
+			if strings.Contains(text, b) {
 				t.Errorf("%s carries the fixed figure %q", name, b)
 			}
 		}
@@ -467,13 +475,13 @@ func TestFixedFiguresNodeTest(t *testing.T) {
 	}
 	out, err := exec.Command(node, "--test", "fixedfigures.test.mjs").CombinedOutput()
 	if err != nil {
-		t.Fatalf("node --test fixedfigures.test.mjs failed: %v\n%s", err, out)
+		t.Fatalf("node --test fixedfigures.test.mjs failed (node %s): %v\n%s", nodeVersion(), err, out)
 	}
 	summary := string(out)
 	for _, prefix := range []string{"# ", "ℹ "} {
 		summary = strings.ReplaceAll(summary, prefix, "")
 	}
 	if !strings.Contains(summary, "fail 0") || strings.Contains(summary, "pass 0") {
-		t.Fatalf("unexpected node --test summary:\n%s", out)
+		t.Fatalf("unexpected node --test summary (node %s):\n%s", nodeVersion(), out)
 	}
 }

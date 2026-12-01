@@ -6,17 +6,16 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 
 const dir = new URL('./ui/', import.meta.url);
-const files = ['index.html', 'app.js',
+const files = ['index.html',
+  ...readdirSync(dir).filter((f) => f.endsWith('.js') && f !== 'echarts.min.js'),
   ...readdirSync(new URL('./tabs/', dir)).filter((f) => f.endsWith('.js')).map((f) => 'tabs/' + f)];
-const banned = [/34 of\s+119/, /\$2\.42/, /357 cache expiries/, /service_lo_usd/, /service_hi_usd/,
-  /across this whole service/i, /Across this service/, /23\.6%/,
-  /service-wide split/, /385 of 742/, /eight times the expiries/, /5 of 12 accounts/,
-  /about 15 seconds/, /\$0\.2275/];
+const banned = ['34 of 119', '$2.42', '357 cache expiries', 'service_lo_usd', 'service_hi_usd', 'across this whole service', 'Across this service', '23.6%', 'service-wide split', '385 of 742', 'eight times the expiries', '5 of 12 accounts', 'about 15 seconds', '$0.2275', 'factor of two', 'on this service', 'on this traffic', '0.64 h', '6.56 h', '$5.27', '$53.32', '$0.0004', 'under a megabyte', 'about 90% of all', '3.4x'];
 
 for (const f of files) {
   test(f + ' carries no fixed deployment figure', () => {
-    const src = readFileSync(new URL(f, dir), 'utf8');
-    for (const re of banned) assert.ok(!re.test(src), f + ' matches ' + re);
+    // Collapse whitespace first, so a sentence wrapped across lines still matches.
+    const src = readFileSync(new URL(f, dir), 'utf8').replace(/\s+/g, ' ');
+    for (const b of banned) assert.ok(!src.includes(b), f + ' carries ' + JSON.stringify(b));
   });
 }
 
