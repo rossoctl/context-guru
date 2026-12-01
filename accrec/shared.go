@@ -257,6 +257,8 @@ func (s *SiblingStore) Export() map[string]map[string]siblingWire {
 
 // Import replaces the store with what Export made. It keeps the same bounds as the live store: at most
 // siblingsMax sessions and siblingThreadsMax threads of a session (the newest ones).
+// At the session cap it keeps an arbitrary subset of sessions (map order), and restored sessions start with
+// used 0. Only a hand-made file can exceed the cap, because Export never does.
 func (s *SiblingStore) Import(in map[string]map[string]siblingWire) {
 	m := map[string]*siblingSession{}
 	for id, th := range in {

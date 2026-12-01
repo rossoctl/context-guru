@@ -302,11 +302,15 @@ func (s *Recorder) overruleSibling(req *accountant.Request, e endedRequest, u Us
 	if w.Index < 0 || last >= len(fwd.Pos) {
 		return
 	}
+	// text leaves out the media and the opaque bytes, so shared is below the billed tokens of the prefix. That
+	// biases the overrule to "keep the credit" (the safe direction).
 	text := 0
 	for _, p := range fwd.Pos[:last+1] {
 		text += int(p.Bytes - p.Media - p.Opaque)
 	}
 	shared := int64(ratio.Tokens(text))
+	// On a small prefix, shared/16 can be smaller than one 128-token read step, so a warm read short by one step
+	// can be judged a miss. The over-credit is then bounded by one read step.
 	if u.CacheRead >= shared-shared/sharedWriteMargin {
 		return
 	}
@@ -373,6 +377,8 @@ func (s *Recorder) Record(req *accountant.Request, in RecordIn) RecordOut {
 // for (1h), and returns the facts. It applies BilledTTL, which holds the rule. It runs after the usage arrives and
 // before Compute, which reads the facts' TTL for the verdict and stores it as the entry's TTL. The library lowers the
 // facts' TTL and the TTL of every 1h breakpoint together, on a copy. Nil-safe: a nil request changes nothing.
+// A host must call LowerTTL only after Price starts (inside BeforeCompute): when the overrule fires, its second
+// EndRequest passes the breakpoints as they were at End, so a lowering made before Price is lost.
 func (s *Recorder) LowerTTL(req *accountant.Request, session, thread string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64) accountant.EntryFacts {
 	if req == nil {
 		return f
