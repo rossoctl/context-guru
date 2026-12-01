@@ -652,9 +652,10 @@ func (cand *sweepPingCandidate) ask(cands []sweepCand, collected *components.Rep
 	// A DETACHED sink: this call belongs to no request. A chained one would double-charge the request
 	// whose context this inherited. Same as the summarizer's keep-alive substitute.
 	ctx, sink := cheapmodel.WithDetachedSink(ctx)
-	// The question at a ping is booked by the keeper on the ping row (accrec.KeepAliveEntries). A host that
-	// meters its dispatcher must not book it again (rossoctl/cortex#2199). The warm question has no ping row:
-	// the meter is its only record, so it stays unmarked.
+	// The keeper books the question at a ping on the ping row (accrec.KeepAliveEntries). A host that meters its
+	// dispatcher skips its own booking of a marked call (rossoctl/cortex#2199). The mark is set before the call:
+	// if the question does not replace the ping, no ping row books it (#1590). The warm question has no keeper
+	// ping row, so it stays unmarked.
 	if !cand.warm {
 		ctx = components.WithBilledElsewhere(ctx)
 	}

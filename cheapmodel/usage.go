@@ -226,6 +226,22 @@ func Usage() (calls, inTokens, outTokens int64) {
 	return llmCalls.Load(), llmInputTokens.Load(), llmOutputTokens.Load()
 }
 
+// SnapshotUsageForTest saves the process-wide usage totals and returns a function that puts them back. A
+// test that sends through a real client calls it, so its calls do not reach the totals that other tests
+// read (the extract economics tests). Tests only: no code path outside tests calls it.
+func SnapshotUsageForTest() (restore func()) {
+	c, i, o := llmCalls.Load(), llmInputTokens.Load(), llmOutputTokens.Load()
+	cw, cr, cw1 := llmCacheWrite.Load(), llmCacheRead.Load(), llmCacheWrite1h.Load()
+	return func() {
+		llmCalls.Store(c)
+		llmInputTokens.Store(i)
+		llmOutputTokens.Store(o)
+		llmCacheWrite.Store(cw)
+		llmCacheRead.Store(cr)
+		llmCacheWrite1h.Store(cw1)
+	}
+}
+
 // CacheUsage returns the cumulative cache-tier token counts (write, read) for the
 // cheap model. read==0 after many calls means the preamble breakpoint is inert.
 func CacheUsage() (cacheWrite, cacheRead int64) {
