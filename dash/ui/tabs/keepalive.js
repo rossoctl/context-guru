@@ -960,8 +960,8 @@ async function loadKACalc() {
 /**
  * loadKARecommend renders a RANGE with its n, or a refusal with the count that caused it.
  *
- * Never a hero number and never a gauge. Every account in our own corpus has a 90% interval
- * whose relative half-width is at least 62%, and it crosses zero for 5 of 12 — so the honest
+ * Never a hero number and never a gauge. Accounts have a 90% interval
+ * whose relative half-width is wide, and it can cross zero — so the honest
  * sentence is "the direction is resolvable, the size is not", and it is on the page.
  */
 async function loadKARecommend(subP) {
