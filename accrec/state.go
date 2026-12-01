@@ -35,6 +35,10 @@ type StateFile struct {
 	// Thinking is the count of each thinking block (Recorder.Thinking): a key and a number each. A file
 	// written before it has none, and restores with an empty table.
 	Thinking json.RawMessage `json:"thinking,omitempty"`
+	// Siblings is the sibling store (SiblingStore.Export): per session and thread the request time, the body's
+	// hashes and sizes, the breakpoints and the lifetime. A file written before it has none, and restores with an
+	// empty store.
+	Siblings json.RawMessage `json:"siblings,omitempty"`
 }
 
 // SnapshotState returns the bytes a host writes to its state file.
@@ -47,7 +51,11 @@ func (s *Recorder) SnapshotState() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(StateFile{Version: StateVersion, Snapshot: snap, Thinking: thinking})
+	sibs, err := json.Marshal(s.Siblings.Export())
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(StateFile{Version: StateVersion, Snapshot: snap, Thinking: thinking, Siblings: sibs})
 }
 
 // RestoreResult is what RestoreState did, for the host to log. It fails open: Restored is false for a
@@ -87,6 +95,13 @@ func (s *Recorder) RestoreState(data []byte, age time.Duration) RestoreResult {
 	}
 	if res.Err == nil {
 		res.Err = s.Trackers.Restore(f.Snapshot)
+	}
+	if res.Err == nil && len(f.Siblings) > 0 {
+		// A bad store only costs the sibling facts: a lower saving, the safe direction. The snapshot is still read.
+		var in map[string]map[string]siblingWire
+		if json.Unmarshal(f.Siblings, &in) == nil {
+			s.Siblings.Import(in)
+		}
 	}
 	res.Restored = res.Err == nil
 	return res
