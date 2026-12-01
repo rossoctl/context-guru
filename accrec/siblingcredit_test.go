@@ -45,6 +45,9 @@ func pBody(th string, oneHour, marks bool) []byte {
 }
 
 // pEv is one request (start, end) or one keep-alive ping (start, end).
+//
+// noMarks and parent are for the #1602 under-count cases (an Anthropic sibling with no cache markers; a main
+// thread and a sub-agent). No test sets them yet.
 type pEv struct {
 	id      string
 	th      string
@@ -53,10 +56,8 @@ type pEv struct {
 	end     time.Time
 	ttft    time.Duration // a write of this request is readable this long after it starts
 	oneHour bool          // breakpoints ask 1h
-	// noMarks and parent are for the #1602 under-count cases (an Anthropic sibling with no cache markers; a main
-	// thread and a sub-agent). No test sets them yet.
-	noMarks bool   // no breakpoint at all (Anthropic: nothing cached)
-	parent  string // the thread this one continues by content, if any
+	noMarks bool          // no breakpoint at all (Anthropic: nothing cached)
+	parent  string        // the thread this one continues by content, if any
 }
 
 func (e pEv) ttl() time.Duration {
