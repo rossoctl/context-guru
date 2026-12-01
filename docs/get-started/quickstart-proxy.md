@@ -102,7 +102,7 @@ Tool outputs on the Anthropic dialect ride in `tool_result` blocks inside a user
 | Header | Effect |
 |---|---|
 | `x-context-guru-session: <id>` | Set the session key explicitly (otherwise a content hash). |
-| `x-context-guru-bypass: true` | Skip the pipeline entirely for this request. |
+| `x-context-guru-bypass: true` | Skip the pipeline entirely for this request. The value `1` does the same. |
 
 <details markdown="1">
 <summary>Troubleshooting</summary>

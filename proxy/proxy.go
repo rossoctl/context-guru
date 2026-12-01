@@ -917,7 +917,7 @@ func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
 		CompactionPoint: cpoint.Tokens(window), CompactionPointSource: string(cpoint.Source),
 		CacheMode: cacheMode, Tracker: h.tracker,
 	}.Opts()
-	o.Bypass = strings.EqualFold(r.Header.Get("x-context-guru-bypass"), "true")
+	o.Bypass = apply.Bypassed(r.Header)
 	res := apply.BodyOpts(cp.llmCtx(r.Context()), pipe, tn.Store, o)
 	cp.noteCG(float64(time.Since(start).Microseconds()) / 1000.0)
 	cp.noteTrace(res.Trace)
@@ -1283,7 +1283,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		window, windowExact := h.resolveWindow(r.Context(), body)
 		// C beside the window, resolved once for both the enforced and the observed path.
 		cpoint := h.compactionPointFor(r, cl, body, window)
-		bypassed := strings.EqualFold(r.Header.Get("x-context-guru-bypass"), "true")
+		bypassed := apply.Bypassed(r.Header)
 		// The agent's OWN compaction request (thread.IsAgentCompaction) is NOT bypassed. Only the
 		// header above bypasses. The request goes through the normal pipeline, like any other.
 		//

@@ -122,7 +122,7 @@ pipeline), `cg:preset=<name>`, or a competitor label like `headroom`.
 
 Run the same task twice — once with the component in the pipeline, once with
 `CONTEXT_GURU_PRESET=off` — and compare reward + `/stats`. Or per-request, have the agent send
-`x-context-guru-bypass: true` to skip the pipeline for that call.
+`x-context-guru-bypass: true` (or `1`) to skip the pipeline for that call.
 
 > Credentials note: `sweep.py` reads the litellm base + token from `~/.claude/settings.json`
 > (`env.ANTHROPIC_BASE_URL` / `env.ANTHROPIC_AUTH_TOKEN`).

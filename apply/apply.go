@@ -371,6 +371,17 @@ func ExplicitSession(header string, body []byte, host ...string) string {
 // SessionHeader is the header a client or its plugin names the session with. It wins over every other id.
 const SessionHeader = "x-context-guru-session"
 
+// BypassHeader is the header a client sends to skip the pipeline for one request.
+const BypassHeader = "x-context-guru-bypass"
+
+// Bypassed says whether the request headers ask for a bypass. The value "true" (any case) and the
+// value "1" both mean yes. Every other value, and a missing header, mean no. Every host calls this
+// one function, so every host reads the header the same way.
+func Bypassed(h http.Header) bool {
+	v := strings.TrimSpace(h.Get(BypassHeader))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 // ExplicitSessionFor is the explicit session id for one request, for a host that has the request headers.
 // The order is fixed here, so every host gets the same answer:
 //
