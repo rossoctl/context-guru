@@ -629,6 +629,11 @@ var (
 	teammateMarkerRE   = regexp.MustCompile(`<teammate-message|<cross-session-message`)
 	teammateIDFinishRE = regexp.MustCompile(`<teammate-message\b[^>]*\bteammate_id="([^"]+)"`)
 	crossSessionNameRE = regexp.MustCompile(`<cross-session-message\b[^>]*\bfrom-name="([^"]+)"`)
+	// crossSessionFromRE reads the sender's address ("uds:/tmp/cc-socks/N.sock"). A SendMessage can name a peer by that address, and
+	// the answer carries the same address in from=. \s before from keeps from-name out.
+	crossSessionFromRE = regexp.MustCompile(`<cross-session-message\b[^>]*\sfrom="([^"]+)"`)
+	// idleNoticeRE reads a teammate's idle notice: only the type and the sender's id, never the rest of its text.
+	idleNoticeRE       = regexp.MustCompile(`"type"\s*:\s*"idle_notification"\s*,\s*"from"\s*:\s*"([^"]+)"`)
 	taskNotifMarkerRE  = regexp.MustCompile(`<task-notification>`)
 	taskNotifBlockRE   = regexp.MustCompile(`(?s)<task-notification>(.*?)</task-notification>`)
 	taskIDInBlockRE    = regexp.MustCompile(`<task-id>([^<]+)</task-id>`)
@@ -799,7 +804,16 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 				for _, m := range crossSessionNameRE.FindAllStringSubmatch(text, -1) {
 					delete(ts.openTeammates, m[1])
 				}
+				for _, m := range crossSessionFromRE.FindAllStringSubmatch(text, -1) {
+					delete(ts.openTeammates, m[1])
+				}
+				for _, m := range idleNoticeRE.FindAllStringSubmatch(text, -1) {
+					delete(ts.openTeammates, m[1])
+				}
 				for _, m := range agentMessageFromRE.FindAllStringSubmatch(text, -1) {
+					// A SendMessage to a background agent's id opens a teammate wait under that id. The
+					// agent's answer closes it. The background task closes the same way as before.
+					delete(ts.openTeammates, m[1])
 					closeByID("agentmsg", m[1])
 				}
 				for _, blk := range taskNotifBlockRE.FindAllStringSubmatch(text, -1) {
