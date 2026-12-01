@@ -7,13 +7,25 @@ groups:
   - name: central-metrics
     rules:
       - alert: NetSavingNegative
-        # Fleet net below zero for 24 hours: the proxy costs more than it saves.
-        expr: sum by (proxy) (proxy_component:llm_savings_net_usd:rate5m) < 0
+        # Fleet net below zero for 24 hours: the proxy costs more than it saves. The interaction
+        # net has no component label (#1467), so it is added at the proxy level, not summed in
+        # with proxy_component:llm_savings_net_usd:rate5m. A proxy with no interaction data at all
+        # has no series for the interaction rule, not a zero one, so it is padded with the
+        # component sum's own label values times zero.
+        expr: |
+          sum by (proxy) (proxy_component:llm_savings_net_usd:rate5m)
+          +
+          (
+            proxy:llm_savings_interaction_net_usd:rate5m
+            or
+            sum by (proxy) (proxy_component:llm_savings_net_usd:rate5m) * 0
+          )
+          < 0
         for: 24h
         labels: {severity: warning}
         annotations:
           summary: "{{ $labels.proxy }} saves less than it costs"
-          description: "Net saving (saved - added) has been below zero for 24 hours."
+          description: "Net saving (saved - added, plus the interaction net) has been below zero for 24 hours."
 
       - alert: ComponentLosingMoney
         # A component whose net is below -$5 over 7 days is a candidate to turn off (#670).

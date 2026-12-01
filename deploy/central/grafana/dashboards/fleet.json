@@ -70,7 +70,7 @@
       "id": 1,
       "type": "stat",
       "title": "NET SAVED",
-      "description": "Saved minus added over the selected range. This is the number that says whether the proxy pays. Cache effects are a breakdown and are not added.",
+      "description": "Saved minus added over the selected range, plus the interaction counter's own net (tokens no operation owns on a rescued request). This is the number that says whether the proxy pays. Cache effects are a breakdown and are not added.",
       "datasource": {
         "type": "prometheus",
         "uid": "central-prom"
@@ -83,7 +83,7 @@
       },
       "targets": [
         {
-          "expr": "(sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])))",
+          "expr": "((sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) + ((sum(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"saved\"}[$__range])) - sum(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"added\"}[$__range]))) or (sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) * 0))",
           "refId": "A",
           "instant": true,
           "datasource": {
@@ -135,7 +135,7 @@
       },
       "targets": [
         {
-          "expr": "(sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) / clamp_min(sum(increase(llm_inference_cost_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) + (sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))), 1e-9)",
+          "expr": "((sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) + ((sum(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"saved\"}[$__range])) - sum(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"added\"}[$__range]))) or (sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) * 0)) / clamp_min(sum(increase(llm_inference_cost_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) + ((sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) + ((sum(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"saved\"}[$__range])) - sum(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"added\"}[$__range]))) or (sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) * 0)), 1e-9)",
           "refId": "A",
           "instant": true,
           "datasource": {
@@ -326,7 +326,7 @@
       },
       "targets": [
         {
-          "expr": "(sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[1d])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[1d])))",
+          "expr": "((sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[1d])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[1d]))) + ((sum(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"saved\"}[1d])) - sum(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"added\"}[1d]))) or (sum(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[1d])) - sum(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[1d]))) * 0))",
           "legendFormat": "net",
           "refId": "A",
           "datasource": {
@@ -460,7 +460,7 @@
       },
       "targets": [
         {
-          "expr": "topk(8, (((sum by (machine)(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) or (sum by (machine)(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) * 0) - ((sum by (machine)(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) or (sum by (machine)(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) * 0)))",
+          "expr": "topk(8, ((((sum by (machine)(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) or (sum by (machine)(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) * 0) - ((sum by (machine)(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) or (sum by (machine)(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) * 0)) + ((((sum by (machine)(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"saved\"}[$__range]))) or (sum by (machine)(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"added\"}[$__range]))) * 0) - ((sum by (machine)(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"added\"}[$__range]))) or (sum by (machine)(increase(llm_savings_interaction_usd_total{proxy=~\"$proxy\", machine=~\"$machine\",direction=\"saved\"}[$__range]))) * 0)) or (((sum by (machine)(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) or (sum by (machine)(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) * 0) - ((sum by (machine)(increase(llm_savings_added_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) or (sum by (machine)(increase(llm_savings_saved_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__range]))) * 0)) * 0)))",
           "legendFormat": "{{machine}}",
           "refId": "A",
           "datasource": {

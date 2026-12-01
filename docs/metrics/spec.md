@@ -450,7 +450,7 @@ Order, top to bottom: the money tiles (net saved and saving rate first), the dai
 | Panel | Type | Query idea |
 |---|---|---|
 | Machines reporting | stat | `count(count by (machine) (llm_proxy_info))`. Use `llm_proxy_info`: it is always 1, so an idle machine still shows. A request counter has no series until the first request. |
-| **Net saved** | stat | `sum(increase(saved_usd[$__range])) - sum(increase(added_usd[$__range]))`. The largest tile (rule 1). |
+| **Net saved** | stat | `sum(increase(saved_usd[$__range])) - sum(increase(added_usd[$__range]))`, plus the interaction counter's own net (issue #1467). The largest tile (rule 1). |
 | Gross saved | stat | `increase(llm_savings_saved_usd_total[$__range])` |
 | Added cost | stat | `increase(llm_savings_added_usd_total[$__range])` |
 | Spend | stat | `increase(llm_inference_cost_usd_total[$__range])` |
@@ -473,7 +473,7 @@ The left column ranks components. The table at the bottom right is the one to re
 |---|---|---|
 | Saved vs added | time series | both counters, stacked |
 | Net by kind | stacked bars | `kind` = rewrite, spend, setting |
-| Net by component | bar gauge, sorted | top 15 components |
+| Net by component | bar gauge, sorted | top 15 components. The interaction counter has no `component` label, so it is not split in here; see Fleet overview for the fleet-wide net (issue #1467) |
 | Components with negative net | table | `component` where saved - added < 0 |
 | Saving by tier | pie or stacked | which tier the saved tokens belong to |
 | Cache effects | stacked bars | `break`, `rescue`, `split`, `ttl_premium`, `ttl_rescue`, `mark_premium`, `mark_payback` |
@@ -589,7 +589,7 @@ Alerts go to Alertmanager. Thresholds are proposals.
 
 | Alert | Condition | Severity |
 |---|---|---|
-| Net saving negative | Fleet net below 0 for 24 hours | warning |
+| Net saving negative | Fleet net (saved - added, plus the interaction net) below 0 for 24 hours | warning |
 | Component losing money | A component net below -$5 over 7 days | info |
 | Many unpriced requests | Unpriced above 10 percent for 1 hour | warning |
 | Check failures | Any `sum` or `conservation` failure | warning |
