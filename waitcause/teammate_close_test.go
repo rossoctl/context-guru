@@ -74,3 +74,50 @@ func TestTeammateStillWorkingStaysOpen(t *testing.T) {
 		t.Errorf("no answer: %d open, want 1", got)
 	}
 }
+
+// A close marker BEFORE the send must not restart the 56-minute clock on every request.
+func TestCloseMarkerBeforeSendKeepsTheCap(t *testing.T) {
+	markers := map[string][2]string{
+		"idle notice":     {"bob", `<teammate-message teammate_id="x">{"type":"idle_notification","from":"bob"}</teammate-message>`},
+		"idle notice rev": {"bob", `<teammate-message teammate_id="x">{"from":"bob","type":"idle_notification"}</teammate-message>`},
+		"agent message":   {agentID, agentReply},
+		"peer address":    {uds, xsByAddr},
+		"teammate reply":  {"bob", `<teammate-message teammate_id="bob">old</teammate-message>`},
+		"peer name":       {"peer", `<cross-session-message from="u" from-name="peer">old</cross-session-message>`},
+	}
+	for name, m := range markers {
+		tr := New()
+		now := time.Unix(0, 0)
+		tr.now = func() time.Time { return now }
+		body := anthropicBody(strings.Join([]string{userText(m[1]), sendMsg("c1", m[0])}, ","))
+		if got := tr.Observe("t", "s", "", bschemas.Anthropic, body).OpenTeammate; got != 1 {
+			t.Fatalf("%s: %d open after the send, want 1", name, got)
+		}
+		var got int
+		for i := 0; i < 6; i++ { // a request every 10 minutes resends the same body
+			now = now.Add(10 * time.Minute)
+			got = tr.Observe("t", "s", "", bschemas.Anthropic, body).OpenTeammate
+		}
+		if got != 0 { // 60 minutes after the send
+			t.Errorf("%s: %d open after the cap, want 0", name, got)
+		}
+	}
+}
+
+// A real re-open: answered, then a NEW send to the same id in a later turn, starts a fresh wait.
+func TestReopenAfterAnswerStartsFreshWait(t *testing.T) {
+	tr := New()
+	now := time.Unix(0, 0)
+	tr.now = func() time.Time { return now }
+	first := strings.Join([]string{userText("go"), sendMsg("c1", "bob")}, ",")
+	tr.Observe("t", "s", "", bschemas.Anthropic, anthropicBody(first))
+	now = now.Add(50 * time.Minute)
+	body := anthropicBody(first + "," + userText(`<teammate-message teammate_id="bob">done</teammate-message>`) + "," + sendMsg("c2", "bob"))
+	if got := tr.Observe("t", "s", "", bschemas.Anthropic, body).OpenTeammate; got != 1 {
+		t.Fatalf("%d open after the new send, want 1", got)
+	}
+	now = now.Add(30 * time.Minute) // 80 min after the first send, 30 after the second
+	if got := tr.Observe("t", "s", "", bschemas.Anthropic, body).OpenTeammate; got != 1 {
+		t.Errorf("%d open 30 min after the new send, want 1 (a fresh wait)", got)
+	}
+}

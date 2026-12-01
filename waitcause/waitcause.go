@@ -624,7 +624,9 @@ func blocksOf(m bschemas.ChatMessage) []block {
 // that script against real Claude Code transcripts rather than guessed. See that script's own
 // comments and scripts/analysis/README.md's "Technical notes" for the shapes that did NOT work
 // on the first try (a Monitor's own mid-watch notice looking like a finish; a background
-// Skill's id living only in a structured field no API body carries).
+// Skill's id living only in a structured field no API body carries). The exceptions are the cross-session
+// from= address, and the idle notice and its from id: those come from a real Claude Code lead
+// transcript (no version known), not from that script.
 var (
 	teammateMarkerRE   = regexp.MustCompile(`<teammate-message|<cross-session-message`)
 	teammateIDFinishRE = regexp.MustCompile(`<teammate-message\b[^>]*\bteammate_id="([^"]+)"`)
@@ -632,8 +634,12 @@ var (
 	// crossSessionFromRE reads the sender's address ("uds:/tmp/cc-socks/N.sock"). A SendMessage can name a peer by that address, and
 	// the answer carries the same address in from=. \s before from keeps from-name out.
 	crossSessionFromRE = regexp.MustCompile(`<cross-session-message\b[^>]*\sfrom="([^"]+)"`)
-	// idleNoticeRE reads a teammate's idle notice: only the type and the sender's id, never the rest of its text.
+	// idleNoticeRE reads a teammate's idle notice: only the type and the sender's id, never the rest of its
+	// text. The shape comes from a real Claude Code agent-team lead transcript (no Claude Code version
+	// known), not from scripts/analysis/wait_causes.py; docs/client-coverage.md names this marker family
+	// the same way. The two fields match in either order (idleNoticeRE, idleNoticeRevRE).
 	idleNoticeRE       = regexp.MustCompile(`"type"\s*:\s*"idle_notification"\s*,\s*"from"\s*:\s*"([^"]+)"`)
+	idleNoticeRevRE    = regexp.MustCompile(`"from"\s*:\s*"([^"]+)"\s*,\s*"type"\s*:\s*"idle_notification"`)
 	taskNotifMarkerRE  = regexp.MustCompile(`<task-notification>`)
 	taskNotifBlockRE   = regexp.MustCompile(`(?s)<task-notification>(.*?)</task-notification>`)
 	taskIDInBlockRE    = regexp.MustCompile(`<task-id>([^<]+)</task-id>`)
@@ -741,6 +747,21 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 		closeOldestAnon(sigPrefix + ":" + id)
 	}
 
+	// A request resends the whole body, so a close marker that comes BEFORE a SendMessage to the same id
+	// (an idle notice, an agent message) deletes the entry carried from the earlier request, and the
+	// SendMessage then re-opens it. The re-open keeps the carried start time, or the 56-minute cap
+	// would never fire. A marker AFTER a send this pass has already seen is a real answer: the entry
+	// is gone and a later send starts a new wait. sawSend holds the ids whose send this pass met.
+	sawSend := map[string]bool{}
+	carried := map[string]time.Time{}
+	closeTeammate := func(id string) {
+		if first, ok := ts.openTeammates[id]; ok && !sawSend[id] {
+			carried[id] = first
+		}
+		delete(ts.openTeammates, id)
+		delete(sawSend, id)
+	}
+
 	// calls keeps each call's name and arguments by id, for a result that must read its call (a Codex
 	// write_stdin exit names its process only in the call).
 	calls := map[string]block{}
@@ -760,6 +781,7 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 					if to == "" {
 						to = "anon:" + b.toolUseID
 					}
+					sawSend[to] = true
 					if _, exists := ts.openTeammates[to]; !exists {
 						if len(ts.openTeammates) >= maxTrackedKeys {
 							for k := range ts.openTeammates {
@@ -767,7 +789,12 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 								break
 							}
 						}
-						ts.openTeammates[to] = now
+						first := now
+						if c, ok := carried[to]; ok {
+							first = c
+							delete(carried, to)
+						}
+						ts.openTeammates[to] = first
 					}
 				case "TaskStop":
 					if id := b.input.Get("task_id").String(); id != "" {
@@ -799,21 +826,24 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 			case kindText:
 				text := b.text
 				for _, m := range teammateIDFinishRE.FindAllStringSubmatch(text, -1) {
-					delete(ts.openTeammates, m[1])
+					closeTeammate(m[1])
 				}
 				for _, m := range crossSessionNameRE.FindAllStringSubmatch(text, -1) {
-					delete(ts.openTeammates, m[1])
+					closeTeammate(m[1])
 				}
 				for _, m := range crossSessionFromRE.FindAllStringSubmatch(text, -1) {
-					delete(ts.openTeammates, m[1])
+					closeTeammate(m[1])
 				}
 				for _, m := range idleNoticeRE.FindAllStringSubmatch(text, -1) {
-					delete(ts.openTeammates, m[1])
+					closeTeammate(m[1])
+				}
+				for _, m := range idleNoticeRevRE.FindAllStringSubmatch(text, -1) {
+					closeTeammate(m[1])
 				}
 				for _, m := range agentMessageFromRE.FindAllStringSubmatch(text, -1) {
 					// A SendMessage to a background agent's id opens a teammate wait under that id. The
 					// agent's answer closes it. The background task closes the same way as before.
-					delete(ts.openTeammates, m[1])
+					closeTeammate(m[1])
 					closeByID("agentmsg", m[1])
 				}
 				for _, blk := range taskNotifBlockRE.FindAllStringSubmatch(text, -1) {
