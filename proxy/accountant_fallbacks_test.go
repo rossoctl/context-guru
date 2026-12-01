@@ -380,7 +380,7 @@ func TestTailBreakpointKeepsOneChangeIDWhenTheClientMarkMoves(t *testing.T) {
 	accPostBody(t, h, "sess-tail-move", build(0))
 	accPostBody(t, h, "sess-tail-move", build(1))
 	waitForRows(t, rec, 2)
-	for _, e := range tap.all() {
+	for _, e := range tap.waitAll(t, 2) {
 		accNoSumFailure(t, e)
 	}
 }
