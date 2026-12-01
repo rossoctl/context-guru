@@ -326,6 +326,9 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 	// A DETACHED sink: this call is not attributed to any one request either, same as the async
 	// path's own goroutine — see its comment on why a chained sink would double-charge.
 	ctx, callSink := cheapmodel.WithDetachedSink(ctx)
+	// The keeper books a committed call on the ping row it replaces (see WHO BOOKS THIS CALL below). A host
+	// that meters its dispatcher must not book it again (rossoctl/cortex#2199).
+	ctx = components.WithBilledElsewhere(ctx)
 	atomic.AddInt64(&cacheAwareCalls, 1)
 	callStart := time.Now()
 	out, err := call(ctx)
