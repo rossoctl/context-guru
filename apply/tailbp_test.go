@@ -156,3 +156,37 @@ func TestTailOpCoversTheMarkBytes(t *testing.T) {
 		t.Fatal("the ChangeID is not stable")
 	}
 }
+
+// #1579: the client's own mark can move between two blocks of the last message while the message stays the
+// same. That is one change, so the ChangeID stays. A different message text is another change.
+func TestTailOpChangeIDIgnoresTheClientsCacheMarks(t *testing.T) {
+	mk := func(markAt int, big string) []byte {
+		var blocks []string
+		for i, text := range []string{"reminder", "fix it", big} {
+			m := ""
+			if i == markAt {
+				m = `,"cache_control":{"type":"ephemeral"}`
+			}
+			blocks = append(blocks, `{"type":"text","text":"`+text+`"`+m+`}`)
+		}
+		return []byte(`{"messages":[{"role":"user","content":[` + strings.Join(blocks, ",") + `]}]}`)
+	}
+	id := func(body []byte) string {
+		out, ok := markTail(body)
+		if !ok {
+			t.Fatalf("no tail mark (body %d bytes)", len(body))
+		}
+		op, ok := tailOp(body, out)
+		if !ok {
+			t.Fatal("no operation")
+		}
+		return op.ChangeID
+	}
+	big := strings.Repeat("e", 5000)
+	if a, b := id(mk(0, big)), id(mk(1, big)); a != b {
+		t.Errorf("the ChangeID moved with the client's mark: %q then %q", a, b)
+	}
+	if a, b := id(mk(0, big)), id(mk(0, big+"x")); a == b {
+		t.Errorf("a different last message shares the ChangeID %q", a)
+	}
+}

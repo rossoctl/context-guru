@@ -373,7 +373,9 @@ func chain(ops []accountant.Operation, ks []int, b, a int) {
 // tailOp is the operation for the tail mark (markTail): a rewrite of the last message, from its wire
 // bytes before the mark to its wire bytes after. It is the last operation of the request, so a
 // pipeline operation on the same message ends where this one starts. The ChangeID comes from the
-// message as it was before the mark, so the same message gets the same ChangeID on every request.
+// message as it was before the mark, without any cache mark, so the same message gets the same ChangeID
+// on every request. The client's own mark on an earlier block can move between two requests while the
+// message stays the same; a hash of the marked bytes gave the same change a new ChangeID (#1579, as #1138).
 func tailOp(before, after []byte) (accountant.Operation, bool) {
 	b, a := gjson.GetBytes(before, "messages").Array(), gjson.GetBytes(after, "messages").Array()
 	if len(b) == 0 || len(b) != len(a) {
@@ -381,7 +383,7 @@ func tailOp(before, after []byte) (accountant.Operation, bool) {
 	}
 	last := len(b) - 1
 	h := fnv.New64a()
-	h.Write([]byte(b[last].Raw))
+	h.Write(accwire.WithoutCacheMarks(before, b[last]))
 	return accountant.Operation{
 		Kind:       accountant.KindRewrite,
 		Operator:   accwire.Operator(accwire.OpTailBreakpoint),
