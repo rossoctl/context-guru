@@ -947,17 +947,11 @@ compute_preset_and_strategy_notes() {
     # Fails OPEN, and reports nothing rather than something wrong. This runs on the SessionStart path, so
     # an unreadable, empty, comment-only or preset-less file must still start the proxy.
     #
-    # What keeps that true is the ABSENCE of `set -e` combined with the PRESENCE of `set -uo pipefail`
-    # (line 28) — and it is pipefail that makes the combination load-bearing, not -e alone. With pipefail,
-    # a failing `sed` (a config that exists but cannot be read) becomes this assignment's exit status; add
-    # -e and the script dies with status 2 BEFORE the proxy is launched, which is the failure this file's
-    # own header calls the biggest risk in the feature. Do not add -e here without reading
-    # TestStartProxyReportsThePresetActuallyInEffect's unreadable-config row, which exists to catch it.
-    #
-    # Anchored at column zero: `preset:` is a top-level key, and a nested one (e.g. components.offload.
-    # preset) in a hand-edited file both LOADS and would win a first-match-any-indentation search, so the
-    # note would name the inner value while the proxy ran the outer one. Inline comments are stripped for
-    # the same reason — `preset: cache # why` used to leak the comment into the note.
+    # keepalive_preset returns 0 by construction (it swallows a failing sed), so this assignment cannot
+    # fail even under pipefail, and an unreadable file reads as "no preset". The script still has no
+    # `set -e`: the proxy launch must not depend on it. Do not add -e here without reading
+    # TestStartProxyReportsThePresetActuallyInEffect's unreadable-config row.
+    # The read itself (top-level key only, comment and quotes stripped) is documented on keepalive_preset.
     cfg_preset=$(keepalive_preset "$KEEPALIVE_CFG")
     if [ -n "$cfg_preset" ]; then
       PRESET_NOTE="${cfg_preset} (from keepalive-${PORT}.yaml)"
