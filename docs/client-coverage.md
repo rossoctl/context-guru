@@ -86,17 +86,27 @@ A host without a client signal gives the generic result.
 |---|---|---|---|---|---|---|---|
 | proxy | per client, as above | per client, as above | per client, as above | per client, as above | per client, as above | per client, as above | per client, as above |
 | bifrost adapter | fallback: no headers | fallback: no headers | covered: host sets the session from `x-context-guru-session` | fallback: no `/signal` route | fallback: no headers | n/a | not checked |
-| Cortex | **none: primary only**, worse than the proxy's prefix fallback (no `Opts.ThreadOf`). The effect is narrower: only per-thread component state and accounting, which falls back to its own "main" rule | n/a: no keep-alive in Cortex | covered: host id (`pctx.SessionID` or the A2A contextId); a request with no session is skipped | n/a: no `/signal` route in the plugin | fallback | n/a | not checked |
+| Cortex | covered: a thread tracker (`resolveThread`, `threadOfFor` as `Opts.ThreadOf`) | covered: the keep-alive keeper reads `agent.Identify(pctx.Headers)` and `waitcause` | fallback: Cortex has its own `sessionID()`, see below; a request with no session is skipped | n/a: no `/signal` route in the plugin | fallback | n/a | not checked |
 
-- **Cortex** source: `core/plugins/contextguru/plugin.go` in `rossoctl/cortex`. It wires no thread
-  tracker, so every request is the primary thread. It has `pctx.Headers`, so the plugin
-  can call `agent.Identify`. `waitcause` is public, so Cortex can call
-  `waitcause.ClassifyWaitingForClient` with that `Client`. Cortex has no keep-alive, so it has no use
-  for the wait cause today.
+- **Cortex** source: `core/plugins/contextguru/` in `rossoctl/cortex`.
+  - **Thread tracking:** `thread.go` has `resolveThread` and `threadOfFor`. The plugin passes
+    `threadOfFor` as `apply.Opts.ThreadOf` (`plugin.go`), so a subagent request gets its own thread.
+  - **Keep-alive:** `plugin.go` builds the keeper when the cache strategy asks for it
+    (`pol.KeepAlive`). `keepalive.go` calls `agent.Identify(pctx.Headers)` and `waitcause`. This
+    is the only place where Cortex calls `agent.Identify`.
+  - **Session id:** `sessionID()` in `plugin.go` uses `pctx.SessionID`. Cortex fills it from its
+    `session.id_headers` config. If that is empty, it uses the identity subject. Cortex does not
+    use context-guru's order (`x-context-guru-session`, then body ids, then the client header).
+    A request with no id is skipped.
+  - **`x-context-guru-*` headers:** `headers.go` (`stripOwnHeaders`) removes every one before the
+    request goes upstream. Cortex acts only on `x-context-guru-client` and
+    `x-context-guru-request-kind`. It ignores the others.
+  - **Bypass:** `x-context-guru-bypass` is not honored in Cortex. See rossoctl/cortex#2240.
+  - **Manual ping:** `x-context-guru-ping` is not supported in Cortex. This is by design.
 - **bifrost adapter:** `resolveSession` sees only a session id from the host context. It never sees
   request headers, so `agent.Identify` needs the transport to pass them.
-- **Cortex gap:** wire `apply.Opts.ThreadOf` with `thread.ResolveSession` and
-  `agent.Identify(pctx.Headers)`. Owner: Cortex repo. A follow-up issue is to be decided with the Cortex integration owner.
+- **Cortex gap:** the session id does not follow context-guru's order, and bypass is not honored
+  (rossoctl/cortex#2240). Owner: Cortex repo.
 
 ## Prediction model agent value
 
