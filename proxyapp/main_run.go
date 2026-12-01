@@ -539,9 +539,10 @@ func Main(hooks Hooks) {
 		// The single-tenant capture hooks are REFUSED here, before anything opens a
 		// database or a socket.
 		//
-		// Both are read once at package init (proxy.capturePath, apply.dumpPath) and
+		// The first two are read once at package init (proxy.capturePath, apply.dumpPath) and
 		// append to one process-wide file: no tenant column, pristine bodies, and on a
-		// path the redactor never runs. So in hosted mode they are a shared plaintext
+		// path the redactor never runs. CG_SWEEP_ASK_DUMP is read on each sweep question and
+		// writes the full question and conversation to one shared directory: the same leak. So in hosted mode they are a shared plaintext
 		// transcript of every tenant's source code, written regardless of whether any
 		// tenant consented to content capture — the one thing per-tenant consent exists
 		// to control.
@@ -549,10 +550,10 @@ func Main(hooks Hooks) {
 		// Fatal rather than a warning, deliberately: the leak begins with the first
 		// request, nothing downstream can undo it, and a WARN in the journal is read
 		// after the fact. The rule has to survive one careless `Environment=` line.
-		for _, v := range []string{"CONTEXT_GURU_DUMP", "CONTEXT_GURU_CAPTURE"} {
+		for _, v := range []string{"CONTEXT_GURU_DUMP", "CONTEXT_GURU_CAPTURE", "CG_SWEEP_ASK_DUMP"} {
 			if os.Getenv(v) != "" {
 				log.Fatalf("%s is set and --upstreams selects HOSTED multi-tenant mode: "+
-					"that hook appends EVERY tenant's request bodies to one shared file, "+
+					"that hook writes EVERY tenant's request content to one shared place, "+
 					"unredacted and with no tenant attribution, bypassing per-tenant "+
 					"content-capture consent. Unset %s, or drop --upstreams to run "+
 					"single-tenant, where the hook only sees your own traffic.", v, v)
