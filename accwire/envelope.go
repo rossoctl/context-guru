@@ -294,6 +294,11 @@ func hex(v uint64) string { return strconv.FormatUint(v, 16) }
 // in place of that message. When the two arrays are the same length, it returns one rewrite op per changed
 // message. Any other change (a different length by more than one, or a non-insertion) returns nil, and the sum check says so. The operator is
 // the edit's own, so its row and its ChangeID do not collide with a pipeline component's.
+//
+// The ChangeID of an in-place rewrite is the message index only. The bytes of b[i] are not part of it:
+// they carry a cache mark in the pre-edit bytes (the tail breakpoint apply adds, or the client's own), and the mark moves from one request to the next while the
+// deferral stays the same. A ChangeID that followed those bytes gave the same change a new ID on each
+// move, the library could not replace the old operation, and the sum check failed (#1138).
 func (k kind) messageOps(operator string, before, after []byte) []accountant.Operation {
 	// scan's messages: a Responses body's input items, so the positions are Body's positions.
 	b, a := k.scan(before).messages.Array(), k.scan(after).messages.Array()
@@ -317,7 +322,7 @@ func (k kind) messageOps(operator string, before, after []byte) []accountant.Ope
 		for i := range b {
 			if b[i].Raw != a[i].Raw {
 				ops = append(ops, envelopeOp(operator, accountant.Position{Section: accountant.SectionMessages, Index: i},
-					len(b[i].Raw), len(a[i].Raw), "msg-rewritten:"+strconv.Itoa(i)+":"+hashOf(b[i].Raw)))
+					len(b[i].Raw), len(a[i].Raw), "msg-rewritten:"+strconv.Itoa(i)))
 			}
 		}
 		return ops
