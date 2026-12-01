@@ -1,6 +1,7 @@
 package accrec
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -111,5 +112,50 @@ func TestSharedWarmBoundsSessions(t *testing.T) {
 	}
 	if _, ok := s.m["s1"]; ok {
 		t.Fatal("the least recently used session was kept")
+	}
+}
+
+// A sibling's 1-hour ask is confirmed by its usage: when the gateway billed no 1-hour write, the entry lives 5 minutes
+// (LowerOneHour), and a reader 8 minutes later no longer counts it.
+func TestSharedWarmSiblingBilledAtFiveMinutes(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	oneHour := []accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionSystem, Index: 0}, TTL: "1h"}}
+	for _, lower := range []bool{false, true} {
+		s := NewSiblingStore()
+		_, ref := s.Enter("s1", "sub", t0, time.Hour, sharedBody("x"), oneHour)
+		if lower {
+			s.LowerOneHour(ref)
+		}
+		got := s.SharedWarm("s1", "main", t0.Add(8*time.Minute), 5*time.Minute, sharedBody("x"), nil)
+		if lower == (got != nil) {
+			t.Fatalf("lowered=%v: SharedWarm %v", lower, got)
+		}
+	}
+}
+
+// The state file keeps the store: an exported store, imported into a new one, gives the same answer. The import keeps
+// the bounds of the live store.
+func TestSiblingStoreExportImport(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	s := NewSiblingStore()
+	s.SharedWarm("s1", "sub", t0, 5*time.Minute, sharedBody("a"), bpAt(accountant.SectionSystem, 0))
+	for i := 0; i < siblingThreadsMax+5; i++ {
+		s.SharedWarm("s2", fmt.Sprintf("t%03d", i), t0.Add(time.Duration(i)*time.Second), time.Hour, sharedBody("a"), nil)
+	}
+	b, err := json.Marshal(s.Export())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in map[string]map[string]siblingWire
+	if err := json.Unmarshal(b, &in); err != nil {
+		t.Fatal(err)
+	}
+	n := NewSiblingStore()
+	n.Import(in)
+	if got := n.SharedWarm("s1", "main", t0.Add(time.Minute), 5*time.Minute, sharedBody("a"), nil); got == nil {
+		t.Fatal("the restored store lost the sibling")
+	}
+	if got := len(n.session("s2").threads); got != siblingThreadsMax {
+		t.Fatalf("threads after import = %d, want %d", got, siblingThreadsMax)
 	}
 }

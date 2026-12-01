@@ -43,6 +43,9 @@ type Recorder struct {
 	// Forwarded holds the forwarded body of each ended request, by request, from End to Price or Drop (#1533): the
 	// request ratio is built from it, before Compute, for a cost the host reports as an operation.
 	Forwarded sync.Map // *accountant.Request -> accountant.Body
+	// Ended holds what Price needs of each ended request, by request, from End to Price or Drop: the thread, the
+	// breakpoints, the facts and the request's place in the sibling store.
+	Ended sync.Map // *accountant.Request -> endedRequest
 	// OnEnd, when set, is called with each record after EndRequest. Tests only.
 	OnEnd func(*accountant.Request, EndRecord)
 
@@ -87,6 +90,14 @@ type clientHash struct {
 	bps  []accountant.Breakpoint
 }
 
+// endedRequest is what End keeps for Price. Hashes, sizes and times only.
+type endedRequest struct {
+	thread accountant.Thread
+	bps    []accountant.Breakpoint
+	facts  accountant.EntryFacts
+	ref    SiblingRef
+}
+
 // EndRecord is what End gave EndRequest. The library keeps its record in unexported fields, so a test
 // that checks the bodies the library saw reads them here.
 type EndRecord struct {
@@ -100,6 +111,11 @@ func (s *Recorder) Drop(req *accountant.Request) {
 	if s != nil && req != nil {
 		s.Clients.Delete(req)
 		s.Forwarded.Delete(req)
+		// A request that ends here without a Price got no usage: it did not write the cache, so the sibling store
+		// forgets it. Price removes the entry first for a request that was priced, so this does nothing for it.
+		if v, ok := s.Ended.LoadAndDelete(req); ok {
+			s.Siblings.Forget(v.(endedRequest).ref)
+		}
 	}
 }
 
@@ -134,8 +150,10 @@ func (s *Recorder) End(req *accountant.Request, th accountant.Thread, forwarded 
 	} else {
 		fwd, bps = accwire.For(forwarded).Parse(forwarded, s.Thinking.Lookup)
 	}
-	facts.SharedWarm = s.Siblings.SharedWarm(meta.Session, th.ID, meta.At, facts.TTL, fwd, bps)
+	var ref SiblingRef
+	facts.SharedWarm, ref = s.Siblings.Enter(meta.Session, th.ID, meta.At, facts.TTL, fwd, bps)
 	req.EndRequest(th, fwd, bps, facts)
+	s.Ended.Store(req, endedRequest{thread: th, bps: bps, facts: facts, ref: ref})
 	s.Forwarded.Store(req, fwd)
 	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps}
 	if s.OnEnd != nil {
@@ -208,11 +226,19 @@ type PriceOut struct {
 // spends the ping facts it read: they belong to the next priced request only.
 func (s *Recorder) Price(req *accountant.Request, in PriceIn) PriceOut {
 	defer s.Forwarded.Delete(req) // the body served BeforeCompute (RatioFor); nothing reads it after the request is priced
+	defer s.Ended.Delete(req)
 	out := PriceOut{NoResult: in.NoResult}
+	ended, tracked := s.Ended.Load(req)
 	compute, why := ShouldCompute(in.Status, in.Rounds, in.NoResult)
 	if !compute {
+		if tracked && Rejected(in.Status) { // a refused request wrote nothing: it is no sibling
+			s.Siblings.Forget(ended.(endedRequest).ref)
+		}
 		out.NoResult = why
 		return out
+	}
+	if tracked {
+		s.overruleSibling(req, ended.(endedRequest), in.Usage)
 	}
 	if in.BeforeCompute != nil {
 		in.BeforeCompute()
@@ -233,6 +259,63 @@ func (s *Recorder) Price(req *accountant.Request, in PriceIn) PriceOut {
 	// The ping facts were read for this request; now that it is priced they are spent.
 	in.Pings.Drop(PingKey(in.Session, in.Thread), in.PingWindow)
 	return out
+}
+
+// sharedWriteMargin is the allowance for the byte-to-token estimate of the shared prefix, as a divisor: the reader
+// must have read less than the prefix by more than 1/16 of it to count as having written it. A miss to be
+// judged a hit costs a too high saving; a hit judged a miss costs a too low one, which is the safe direction.
+const sharedWriteMargin = 16
+
+// overruleSibling lets the usage overrule the sibling store. The store said a sibling kept a prefix of the request
+// warm (EntryFacts.SharedWarm), and the library takes that prefix off the ping rescue. If the response shows that
+// the request WROTE part of that prefix, it read less of it than the prefix holds, the sibling's write was not readable
+// to it (the two started almost together) and the request paid for the prefix itself. Then the sibling reduces
+// nothing: SharedWarm is cleared and the library gets the request again with the same thread, body, breakpoints and
+// facts. It runs before the host's BeforeCompute, which lowers the TTL on the record. EndRequest takes a new
+// copy of the thread's state, which is the state at this call, and the replace is guarded by its version as before.
+func (s *Recorder) overruleSibling(req *accountant.Request, e endedRequest, u Usage) {
+	w := e.facts.SharedWarm
+	if w == nil || u.CacheWrite <= 0 {
+		return
+	}
+	v, ok := s.Forwarded.Load(req)
+	if !ok {
+		return
+	}
+	fwd := v.(accountant.Body)
+	ratio := s.RatioFor(req, u)
+	if ratio == nil {
+		return
+	}
+	var idx int
+	switch w.Section {
+	case accountant.SectionTools:
+		idx = 0
+	case accountant.SectionSystem:
+		idx = 1
+	case accountant.SectionMessages:
+		idx = 2
+	default:
+		return
+	}
+	last := fwd.Start[idx] + w.Index
+	if w.Index < 0 || last >= len(fwd.Pos) {
+		return
+	}
+	// text leaves out the media and the opaque bytes, so shared is below the billed tokens of the prefix. That
+	// biases the overrule to "keep the credit" (the safe direction).
+	text := 0
+	for _, p := range fwd.Pos[:last+1] {
+		text += int(p.Bytes - p.Media - p.Opaque)
+	}
+	shared := int64(ratio.Tokens(text))
+	// On a small prefix, shared/16 can be smaller than one 128-token read step, so a warm read short by one step
+	// can be judged a miss. The over-credit is then bounded by one read step.
+	if u.CacheRead >= shared-shared/sharedWriteMargin {
+		return
+	}
+	e.facts.SharedWarm = nil
+	req.EndRequest(e.thread, fwd, e.bps, e.facts)
 }
 
 // RecordIn is what Record needs of one request, after the pipeline ran.
@@ -294,6 +377,8 @@ func (s *Recorder) Record(req *accountant.Request, in RecordIn) RecordOut {
 // for (1h), and returns the facts. It applies BilledTTL, which holds the rule. It runs after the usage arrives and
 // before Compute, which reads the facts' TTL for the verdict and stores it as the entry's TTL. The library lowers the
 // facts' TTL and the TTL of every 1h breakpoint together, on a copy. Nil-safe: a nil request changes nothing.
+// A host must call LowerTTL only after Price starts (inside BeforeCompute): when the overrule fires, its second
+// EndRequest passes the breakpoints as they were at End, so a lowering made before Price is lost.
 func (s *Recorder) LowerTTL(req *accountant.Request, session, thread string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64) accountant.EntryFacts {
 	if req == nil {
 		return f
@@ -301,6 +386,9 @@ func (s *Recorder) LowerTTL(req *accountant.Request, session, thread string, f a
 	if BilledTTL(s.Tiers, PingKey(session, thread), f, cacheWrite, cacheWrite1h) {
 		f.TTL = BaseTTL
 		req.LowerTTL(BaseTTL)
+		if v, ok := s.Ended.Load(req); ok { // the sibling store holds the 1-hour breakpoints of this request: they live 5 minutes
+			s.Siblings.LowerOneHour(v.(endedRequest).ref)
+		}
 	}
 	return f
 }

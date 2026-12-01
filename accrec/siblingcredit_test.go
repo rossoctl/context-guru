@@ -58,6 +58,8 @@ type pEv struct {
 	oneHour bool          // breakpoints ask 1h
 	noMarks bool          // no breakpoint at all (Anthropic: nothing cached)
 	parent  string        // the thread this one continues by content, if any
+	fail    bool          // the request ends with no usage: it writes nothing and the host drops the record
+	reject  bool          // the request is answered with a 5xx that carries a usage: it writes nothing, Price books none
 }
 
 func (e pEv) ttl() time.Duration {
@@ -119,6 +121,9 @@ func pUsage(evs []pEv, pings bool) map[string][3]int {
 		if e.ping && !pings {
 			continue
 		}
+		if e.fail || e.reject {
+			continue
+		}
 		r, w, f := s.use(e)
 		out[e.id] = [3]int{r, w, f}
 	}
@@ -130,8 +135,10 @@ func pMeta(e pEv) accountant.RequestMeta {
 		Billing: accountant.Billing{Mode: accountant.BillingAPI}}
 }
 
-// pHost drives the real host path: Begin, Record (End inside), Price, PingSavings.
+// pHost drives the real host path: Begin and Record at the request's START, as the proxy does (its accountant job runs
+// before the upstream call), then Price at the request's end, and PingSavings for a ping.
 type pHost struct {
+	win    map[string]string // the ping window each request read, from Record to Price
 	rec    *Recorder
 	pings  *PingStore
 	open   map[string]*accountant.Request
@@ -142,22 +149,32 @@ type pHost struct {
 
 func newPHost(usage map[string][3]int) *pHost {
 	return &pHost{rec: NewRecorder(), pings: NewPingStore(), open: map[string]*accountant.Request{},
-		usage: usage, credit: map[string]int{}, note: map[string]string{}}
+		usage: usage, credit: map[string]int{}, note: map[string]string{}, win: map[string]string{}}
 }
 
 func (h *pHost) begin(e pEv) {
-	h.open[e.id] = h.rec.Begin(pMeta(e), pBody(e.th, e.oneHour, !e.noMarks))
+	body := pBody(e.th, e.oneHour, !e.noMarks)
+	req := h.rec.Begin(pMeta(e), body)
+	h.open[e.id] = req
+	out := h.rec.Record(req, RecordIn{Meta: pMeta(e), Client: body, Forwarded: body, ThreadID: e.th,
+		Parent: e.parent, HasParent: e.parent != "", Provider: bschemas.Anthropic, Route: "h", Pings: h.pings})
+	h.win[e.id] = out.Facts.PingWindow
 }
 
 func (h *pHost) end(e pEv) {
 	req := h.open[e.id]
-	body := pBody(e.th, e.oneHour, !e.noMarks)
-	out := h.rec.Record(req, RecordIn{Meta: pMeta(e), Client: body, Forwarded: body, ThreadID: e.th,
-		Parent: e.parent, HasParent: e.parent != "", Provider: bschemas.Anthropic, Route: "h", Pings: h.pings})
 	u := h.usage[e.id]
-	po := h.rec.Price(req, PriceIn{Status: 200, Rounds: 1,
+	if e.fail { // a refused request: no usage, the host drops the record
+		h.rec.Drop(req)
+		return
+	}
+	status := 200
+	if e.reject {
+		status = 503
+	}
+	po := h.rec.Price(req, PriceIn{Status: status, Rounds: 1,
 		Usage:   Usage{FreshInput: int64(u[2]), CacheRead: int64(u[0]), CacheWrite: int64(u[1])},
-		Session: "s1", Thread: e.th, PingWindow: out.Facts.PingWindow, Pings: h.pings})
+		Session: "s1", Thread: e.th, PingWindow: h.win[e.id], Pings: h.pings})
 	n := 0
 	for _, ce := range po.Result.CacheEffects {
 		if ce.Kind == accountant.EffectRescue {
@@ -311,68 +328,77 @@ func TestSharedPrefixIsCreditedOnceForRequestsInSequence(t *testing.T) {
 }
 
 // Parallel requests. b starts first at 8m, a a second later, and both are in flight together. The store records a
-// request when it ENDS, under its start time, and a reader never counts a sibling whose entry started after the
-// reader's own start. So the total depends on which request ENDS first.
-func TestParallelRequestsDependOnWhichEndsFirst(t *testing.T) {
-	// The later starter (a) ends first. b started before a, so it does not count a. a ended before b was
-	// recorded. Both are credited the shared prefix: 4,400. Right when neither write was readable to the other.
-	t.Run("the later starter ends first", func(t *testing.T) {
-		credit, truth, per := pScenario(t, "parallel, a ends first", pCat(pHistory(true, true), []pEv{
-			pReq("b2", "b", 8*pMin, 8*pMin+10*time.Second, 2*time.Second),
-			pReq("a2", "a", 8*pMin+time.Second, 8*pMin+5*time.Second, 2*time.Second),
-		}))
-		pWant(t, per, 2200, 2200)
-		if truth != 4400 || credit != 4400 {
-			t.Fatalf("truth %d credit %d", truth, credit)
-		}
-	})
-	// The earlier starter (b) ends first. a sees b and is credited only its own turn: about 2,600 in all. This is
-	// an UNDER-count (truth 4,400) when b's write was not yet readable at a's start. See #1602 (under-counts).
-	t.Run("the earlier starter ends first", func(t *testing.T) {
-		credit, truth, per := pScenario(t, "parallel, b ends first", pCat(pHistory(true, true), []pEv{
-			pReq("b2", "b", 8*pMin, 8*pMin+5*time.Second, 2*time.Second),
-			pReq("a2", "a", 8*pMin+time.Second, 8*pMin+10*time.Second, 2*time.Second),
-		}))
-		pWant(t, per, 416, 2200)
-		if truth != 4400 || credit != 2616 {
-			t.Fatalf("truth %d credit %d", truth, credit)
-		}
-	})
+// request when it STARTS, so a, the later starter, counts b whichever request ends first, and b never counts a. The
+// total does not depend on which one ends first. It is an UNDER-count (truth 4,400): b's write is not readable to a
+// one second later (its first token is 2 s away), so a really missed. The store does not use a delay, so it cannot
+// tell. The reader that started later gets its own part only. That is the safe direction (#1602).
+func TestParallelRequestsCountBySTART(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		bEnd, aEnd time.Duration
+	}{
+		{"the later starter ends first", 10 * time.Second, 5 * time.Second},
+		{"the earlier starter ends first", 5 * time.Second, 10 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			credit, truth, per := pScenario(t, "parallel, "+tc.name, pCat(pHistory(true, true), []pEv{
+				pReq("b2", "b", 8*pMin, 8*pMin+tc.bEnd, 2*time.Second),
+				pReq("a2", "a", 8*pMin+time.Second, 8*pMin+tc.aEnd, 2*time.Second),
+			}))
+			pWant(t, per, 416, 2200)
+			if truth != 4400 || credit != 2616 {
+				t.Fatalf("truth %d credit %d", truth, credit)
+			}
+		})
+	}
 }
 
-// KNOWN ERROR, see #1602 (overlap). a runs 8m00s to 9m00s. b runs 8m10s to 8m20s and ends first. The store does
-// not know a until it ends, though a's write is readable to b. When a ends, b started after a, so a does not count
-// b. Both are credited the shared prefix: 4,400. The truth is 2,600. The fix must flip this.
-func TestKnownError1602Overlap(t *testing.T) {
+// Overlap (#1602, case 1). a runs 8m00s to 9m00s. b runs 8m10s to 8m20s and ends first. a's write is readable to b, and
+// a started first: b counts a at its own start, though a is still running. Truth 2,600. It was 4,400.
+func TestOverlappingSiblingCountsFromItsStart(t *testing.T) {
 	credit, truth, per := pScenario(t, "overlap", pCat(pHistory(true, true), []pEv{
 		pReq("a2", "a", 8*pMin, 8*pMin+60*time.Second, time.Second),
 		pReq("b2", "b", 8*pMin+10*time.Second, 8*pMin+20*time.Second, time.Second),
 	}))
-	pWant(t, per, 2200, 2200)
-	if truth != 2600 || credit != 4400 {
-		t.Fatalf("truth %d credit %d: the known error (4,400 against 2,600) changed; update this test with the fix for #1602", truth, credit)
+	pWant(t, per, 2200, 416)
+	if truth != 2600 || credit != 2616 {
+		t.Fatalf("truth %d credit %d", truth, credit)
 	}
 }
 
-// KNOWN ERROR, see #1602 (cache lifetime). a wrote the shared prefix at 1 hour at 0m. b (5 minutes) asks at 8m,
-// after its own ping at 4m. The store checks every sibling against the READER's lifetime, so a is 8 minutes old and
-// does not count. b is credited 2,200. The truth is 400: a's 1-hour entry was alive. The fix must flip this.
-func TestKnownError1602CacheLifetime(t *testing.T) {
+// Cache lifetime (#1602, case 2). a wrote the shared prefix at 1 hour at 0m. b (5 minutes) asks at 8m, after its own
+// ping at 4m. The store checks a against a's OWN lifetime, 1 hour: a is alive, and b is credited its own turn.
+// Truth 400. It was 2,200 (a was checked against b's 5 minutes).
+func TestSiblingKeepsItsOwnCacheLifetime(t *testing.T) {
 	credit, truth, per := pScenario(t, "cache lifetime", []pEv{
 		{id: "a1", th: "a", start: pAt(0), end: pAt(500 * pMs), ttft: pTTFT, oneHour: true},
 		{id: "b1", th: "b", start: pAt(time.Second), end: pAt(1500 * pMs), ttft: pTTFT},
 		{id: "pb", th: "b", ping: true, start: pAt(4 * pMin), end: pAt(4*pMin + 500*pMs)},
 		{id: "b2", th: "b", start: pAt(8 * pMin), end: pAt(8*pMin + 500*pMs), ttft: pTTFT},
 	})
-	if per["b2"] != 2200 || truth != 400 || credit != 2200 {
-		t.Fatalf("b2 credit %d, truth %d: the known error (2,200 against 400) changed; update this test with the fix for #1602", per["b2"], truth)
+	if per["b2"] != 416 || truth != 400 || credit != 416 {
+		t.Fatalf("b2 credit %d, truth %d, total %d, want 416, 400, 416", per["b2"], truth, credit)
 	}
 }
 
-// KNOWN ERROR, see #1602 (restart). The sibling store is not in SnapshotState. b is pinged at 4m and asks at 6m.
-// a asked at 2m. With no restart b sees a and is credited 416 (the control; truth 400). If the recorder restarts
-// after a's request, from a snapshot, b has lost a and is credited 2,200. The fix must flip the restart to 416.
-func TestKnownError1602Restart(t *testing.T) {
+// A 5-minute sibling is dead after 5 minutes: b's ping keeps b's entry, not a's.
+func TestFiveMinuteSiblingExpiresAfterFiveMinutes(t *testing.T) {
+	_, truth, per := pScenario(t, "5m sibling", []pEv{
+		{id: "a1", th: "a", start: pAt(0), end: pAt(500 * pMs), ttft: pTTFT},
+		{id: "b1", th: "b", start: pAt(time.Second), end: pAt(1500 * pMs), ttft: pTTFT},
+		{id: "pb", th: "b", ping: true, start: pAt(4 * pMin), end: pAt(4*pMin + 500*pMs)},
+		{id: "b2", th: "b", start: pAt(8 * pMin), end: pAt(8*pMin + 500*pMs), ttft: pTTFT},
+	})
+	if truth != 2200 || per["b2"] != 2200 {
+		t.Fatalf("b2 credit %d truth %d, want 2,200 for both: a (5m) is dead at 8m", per["b2"], truth)
+	}
+}
+
+// Restart (#1602, case 3). The sibling store is in SnapshotState. b is pinged at 4m and asks at 6m. a asked at 2m. With no
+// restart b sees a and is credited 416 (the control; truth 400). The recorder restarts after a's request ENDED, from a
+// snapshot taken after a's end, so a restart-only fix is caught as well as a start-time fix. b still sees a: 416.
+// It was 2,200.
+func TestRestartKeepsTheSiblings(t *testing.T) {
 	events := func() []pEv {
 		return []pEv{
 			{id: "b1", th: "b", start: pAt(0), end: pAt(time.Second), ttft: pTTFT},
@@ -389,15 +415,6 @@ func TestKnownError1602Restart(t *testing.T) {
 		var snap []byte
 		restarted := false
 		for _, a := range pActions(h, evs) {
-			// The snapshot is taken BEFORE a2 is recorded (this check runs before the action). So a fix that only
-			// saves the sibling store in the snapshot (#1602 proposal 3) leaves this test green. The fix PR must
-			// move the snapshot to after a2's end.
-			if restart && a.at.Equal(pAt(2*pMin+500*pMs)) && a.ord == 1 {
-				var err error
-				if snap, err = h.rec.SnapshotState(); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if restart && a.at.Equal(pAt(4*pMin+500*pMs)) && a.ord == 2 {
 				h.rec = NewRecorder()
 				if res := h.rec.RestoreState(snap, 30*time.Second); !res.Restored {
@@ -407,6 +424,13 @@ func TestKnownError1602Restart(t *testing.T) {
 				restarted = true
 			}
 			a.run()
+			// The snapshot is taken after a2 ENDED (the action just ran), so it holds a2 under any fix.
+			if restart && a.at.Equal(pAt(2*pMin+500*pMs)) && a.ord == 1 {
+				var err error
+				if snap, err = h.rec.SnapshotState(); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 		if restart && !restarted {
 			t.Fatal("the restart step never ran")
@@ -416,7 +440,76 @@ func TestKnownError1602Restart(t *testing.T) {
 	if control, truth := run(false); control != 416 || truth != 400 {
 		t.Fatalf("control: b2 credit %d truth %d, want 416 and 400", control, truth)
 	}
-	if got, _ := run(true); got != 2200 {
-		t.Fatalf("after a restart b2 credit %d: the known error (2,200 against 400) changed; update this test with the fix for #1602", got)
+	if got, _ := run(true); got != 416 {
+		t.Fatalf("after a restart b2 credit %d, want 416 (it was 2,200: the sibling store was lost)", got)
+	}
+}
+
+// A sibling whose request failed wrote nothing: it does not count. a is refused (no usage, record dropped) at 8m, b asks
+// at 8m10s. b gets no reduction. Without the removal a would count and b would be credited 416.
+func TestFailedSiblingDoesNotCount(t *testing.T) {
+	evs := pCat(pHistory(true, true), []pEv{
+		{id: "a2", th: "a", start: pAt(8 * pMin), end: pAt(8*pMin + time.Second), ttft: pTTFT, fail: true},
+		pReq("b2", "a", 8*pMin+10*time.Second, 8*pMin+11*time.Second, pTTFT),
+	})
+	evs[len(evs)-1].th = "b"
+	_, _, per := pScenario(t, "failed sibling", evs)
+	if per["b2"] != 2200 {
+		t.Fatalf("b2 credit %d, want 2,200: a failed and wrote nothing", per["b2"])
+	}
+}
+
+// The same for a request answered with a 5xx (Price books none and forgets it).
+func TestRejectedSiblingDoesNotCount(t *testing.T) {
+	evs := pCat(pHistory(true, true), []pEv{
+		{id: "a2", th: "a", start: pAt(8 * pMin), end: pAt(8*pMin + time.Second), ttft: pTTFT, reject: true},
+		{id: "b2", th: "b", start: pAt(8*pMin + 10*time.Second), end: pAt(8*pMin + 11*time.Second), ttft: pTTFT},
+	})
+	_, _, per := pScenario(t, "rejected sibling", evs)
+	if per["b2"] != 2200 {
+		t.Fatalf("b2 credit %d, want 2,200: a was answered with a 503 and wrote nothing", per["b2"])
+	}
+}
+
+// A request that fails does not erase the thread's earlier entry: a2 (ok) at 7m, a3 (refused) at 8m. b at 8m10s sees a2.
+func TestFailedRequestRestoresTheEarlierEntry(t *testing.T) {
+	evs := pCat(pHistory(true, true), []pEv{
+		pReq("a2", "a", 7*pMin, 7*pMin+time.Second, pTTFT),
+		{id: "a3", th: "a", start: pAt(8 * pMin), end: pAt(8*pMin + time.Second), ttft: pTTFT, fail: true},
+		{id: "b2", th: "b", start: pAt(8*pMin + 10*time.Second), end: pAt(8*pMin + 11*time.Second), ttft: pTTFT},
+	})
+	_, _, per := pScenario(t, "failed request keeps the earlier entry", evs)
+	if per["b2"] != 416 {
+		t.Fatalf("b2 credit %d, want 416: a2 is still a warm sibling", per["b2"])
+	}
+}
+
+// The usage overrules the store. b asks 1 s after a, so a is a sibling for b by start order. b's response shows that it
+// read only 1,000 tokens of the shared prefix (1,800) and wrote the rest: it really missed, the sibling's write was not
+// readable to it. b keeps the credit for what its ping kept alive (1,000). With a read of the whole prefix, the sibling
+// counts as before.
+func TestUsageOverrulesTheSibling(t *testing.T) {
+	run := func(read, write int) int {
+		evs := pCat(pHistory(true, true), []pEv{
+			pReq("a2", "a", 8*pMin, 8*pMin+5*time.Second, 2*time.Second),
+			pReq("b2", "b", 8*pMin+time.Second, 8*pMin+6*time.Second, 2*time.Second),
+		})
+		pw := pUsage(evs, true)
+		pw["b2"] = [3]int{read, write, 0}
+		h := newPHost(pw)
+		for _, a := range pActions(h, evs) {
+			a.run()
+		}
+		return h.credit["b2"]
+	}
+	if got := run(1000, 1200); got < 990 || got > 1010 {
+		t.Fatalf("b2 credit %d, want about 1,000: b wrote part of the shared prefix, so the sibling reduces nothing", got)
+	}
+	if got := run(2200, 0); got != 416 {
+		t.Fatalf("b2 credit %d, want 416: b read the whole shared prefix, so the sibling counts", got)
+	}
+	// It reads the shared prefix and writes its own turn: the normal case. The sibling still counts.
+	if got := run(1800, 400); got > 50 {
+		t.Fatalf("b2 credit %d, want a small figure: b read the shared prefix and wrote only its own turn", got)
 	}
 }
