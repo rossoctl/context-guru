@@ -1715,11 +1715,7 @@ def collect_idle(f: Fetcher, rep: Report, window: Window, strategy: str) -> None
             f"The recommender refused: {refused}. It rests on a bootstrap over sessions, and "
             f"below its floor ({int(_num(_get_in(rec, 'n')))} addressable expiries across "
             f"{int(_num(_get_in(rec, 'sessions')))} session(s) so far) the interval it would "
-            f"produce is an artefact of the resample rather than a property of your traffic. "
-            f"Service-wide the same measurement lands between "
-            f"{_usd(_num(_get_in(rec, 'service_lo_usd')))} and "
-            f"{_usd(_num(_get_in(rec, 'service_hi_usd')))} over a comparable window — that is "
-            f"scale, not your figure.",
+            f"produce is an artefact of the resample rather than a property of your traffic.",
             "Nothing to fix. The default `auto` strategy is already the shipped policy; "
             "re-run this once there is more idle history.",
             "refused: insufficient observation"))

@@ -61,8 +61,8 @@ const TILE_INFO = {
     how: 'Your own net: what the pings this service sent on your behalf cost, subtracted from '
       + 'the prefix re-creations they avoided. "No pings yet" means it has not run for you, '
       + 'which is different from having broken even.',
-    catch: 'Most sessions this mechanism touches LOSE a little. Across this service 34 of 119 '
-      + 'came out ahead and 85 paid about a third of a cent for nothing \u2014 the tax on the '
+    catch: 'Most sessions this mechanism touches LOSE a little. On most traffic '
+      + 'keep-alive costs a little on many sessions and saves a lot on a few \u2014 the tax on the '
       + 'many is how the rebate on the few is funded. A green verdict here is an average over '
       + 'that spread, not a promise about your next session.',
   },
@@ -97,7 +97,7 @@ const TILE_INFO = {
       + 'them one at a time.',
     catch: 'This is money spent while nobody was at the keyboard, which is why the mechanism is '
       + 'opt-in and why this figure is beside the saving rather than behind it. Ping cost is '
-      + 'very uneven: about $0.0004 at the median and $0.23 at the 99th percentile, so an '
+      + 'very uneven: a cheap ping and an expensive one differ by orders of magnitude, so an '
       + 'average of them describes almost no ping.',
   },
   'ka-saved': {
@@ -140,8 +140,7 @@ const TILE_INFO = {
     what: 'What this mechanism adds to the dashboard database per day, in bytes.',
     how: 'Your own ping rate over this window times the measured footprint of one ping row: '
       + '294 bytes of row plus about 103 bytes of index. Nothing about a ping stores text.',
-    catch: 'Shown because keeping a session warm by hand is the one way you could raise it. Even '
-      + 'ungated, service-wide, this is under a megabyte a day.',
+    catch: 'Shown because keeping a session warm by hand is the one way you could raise it.',
   },
   'ka-rec-range': {
     what: 'What this policy would be worth over a window like the last one \u2014 as a RANGE, '
@@ -150,10 +149,9 @@ const TILE_INFO = {
       + 'expiry, replaying this policy over each one\u2019s real gaps, reported as the 90% '
       + 'interval. Sessions rather than requests, because expiries inside one session are not '
       + 'independent draws.',
-    catch: 'There is deliberately NO single number here, and none on the wire either. On this '
-      + 'service no account can pin its own figure closer than about a factor of two, and for '
-      + '5 of 12 accounts the interval includes zero \u2014 which is why a recommendation is '
-      + 'refused for those rather than rounded off. The direction is resolvable; the size is not.',
+    catch: 'There is deliberately NO single number here, and none on the wire either. A wide '
+      + 'interval, or one that includes zero, means your history cannot tell the effect apart \u2014 '
+      + 'which is why a recommendation is refused then rather than rounded off. The direction is resolvable; the size is not.',
   },
   'ka-rec-policy': {
     what: 'The idle interval and ping count suggested for this account.',
@@ -165,7 +163,7 @@ const TILE_INFO = {
       + 'the 5-minute lifetime the last ping itself refreshes), for a cost that scales with the '
       + 'pings sent. The K ladder above shows what each rung converts on YOUR OWN gaps; that is '
       + 'the comparison to make, not a service-wide figure. Two and three pings are a measured '
-      + 'tie on our traffic, so two is chosen for the lower request volume and not for a dollar '
+      + 'tie on the traffic we measured, so two is chosen for the lower request volume and not for a dollar '
       + 'reason. Nothing is applied for you.',
   },
   'estimator-divergence-compacted': {
@@ -174,8 +172,8 @@ const TILE_INFO = {
     how: 'Median of (provider-billed input ÷ our own token count) over requests your preset trimmed.',
     catch: 'This is a LEVEL, not a correction factor for the savings. A level carries the '
       + 'system prompt, the tool declarations and the JSON envelope, none of which any '
-      + 'component removes — so it is 3-4x while the correction the savings actually need is '
-      + 'about 1.4-1.7x. Issue #240 was filed partly on that confusion. The two tiles are '
+      + 'component removes — so it is well above 1 while the correction the savings actually need is '
+      + 'much closer to 1. Issue #240 was filed partly on that confusion. The two tiles are '
       + 'shown together because the older one is measured on the requests where nothing was '
       + 'removed, which is the exact complement of the rows the savings come from.',
   },
@@ -214,7 +212,7 @@ const TILE_INFO = {
       + '"prefix change", added up.',
     catch: 'This is NOT subtracted from the savings above, and it is not a bill '
       + 'context-guru ran up. Prompts change prefix for many reasons of their own. It sits '
-      + 'here at full size because on this traffic it is far LARGER than the savings, and '
+      + 'here at full size because it is often far LARGER than the savings, and '
       + 'showing a small saving in big type while hiding a bigger exposure in a footnote '
       + 'would not be honest. Deciding how much of it is our fault needs a controlled '
       + 'experiment, not a bigger query.',
@@ -249,8 +247,8 @@ const TILE_INFO = {
     how: 'Tokens before − tokens after, added up across all requests.',
     catch: 'This DOUBLE-COUNTS on purpose, and it is the least useful of the three token '
       + 'figures on its own. The agent re-sends its whole conversation each turn, so the '
-      + 'same removal is made again and counted again. On this traffic the same content is '
-      + 'removed dozens of times. "Saved (unique)" is the honest count of content; this '
+      + 'same removal is made again and counted again. On most traffic the same content is '
+      + 'removed many times. "Saved (unique)" is the honest count of content; this '
       + 'figure is only meaningful once each repeat is priced at what that turn actually '
       + 'paid, which is what the cost figures do.',
   },
@@ -349,8 +347,8 @@ const TILE_INFO = {
     catch: 'This is NOT a time-to-first-byte in the way the tile beside it is, and it is '
       + 'deliberately not labelled as one: the two are different measurements and comparing '
       + 'them as a like-for-like pair would be wrong. What IS comparable is the experience — '
-      + 'on measured traffic a buffered response leaves the user staring at nothing for about '
-      + '21 seconds longer, on roughly a third of responses. That is far more user-visible '
+      + 'a buffered response leaves the user staring at nothing until it '
+      + 'completes, which can take seconds longer. That is far more user-visible '
       + 'delay than your preset itself adds, though it is a property of how the response is '
       + 'handled rather than of your preset.',
   },
@@ -360,10 +358,10 @@ const TILE_INFO = {
     what: 'How much of our removals kept paying off on later turns — the repeat business.',
     how: 'Gross savings − unique savings: every re-removal of content we had already '
       + 'removed once.',
-    catch: 'About 57% of the DOLLARS on this page — and 92% of the removed TOKENS. That gap '
+    catch: 'The share of the DOLLARS is smaller than the share of the removed TOKENS. That gap '
       + 'is the whole point: each repeat is worth roughly a tenth of a first removal, because '
       + 'a token kept out of an already-cached prompt saves only the cache-read rate. Quoting '
-      + 'the token share as if it were the dollar share overstates this by about 1.6×.',
+      + 'the token share as if it were the dollar share overstates this.',
   },
   'replay-projected': {
     what: 'The most the repeat business COULD have come to, if every removal had stayed '
@@ -469,7 +467,7 @@ const TILE_INFO = {
     what: 'Input the provider served out of its own prompt cache, at roughly a tenth of '
       + 'full price.',
     how: "The provider's own reported usage for every request, added up.",
-    catch: 'On this traffic this is about 90% of all input — which is the single fact that '
+    catch: 'On most traffic this is most of all input — which is the single fact that '
       + 'explains why every saving on this page is small. A token removed from an '
       + 'already-cached region only saves a tenth of the rate, and almost everything we '
       + 'could remove is in one.',
@@ -498,7 +496,7 @@ const TILE_INFO = {
   'cg-latency': {
     what: 'How much time context-guru itself added to each request.',
     how: 'Wall-clock time inside the proxy, averaged, with the 95th percentile beside it.',
-    catch: 'Compare it against upstream latency next door — on this traffic it is a rounding '
+    catch: 'Compare it against upstream latency next door — on most traffic it is a rounding '
       + 'error by comparison. If you are chasing slowness, the buffered-response figure is '
       + 'a much bigger lever.',
   },

@@ -9,6 +9,7 @@ package dash
 // TestEveryInventoryTileHasAnExplanation does.
 
 import (
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -46,8 +47,8 @@ func TestEveryKeepAliveTileHasAnExplanation(t *testing.T) {
 		"cache is keyed on content; that confound is the one thing this figure cannot measure")
 }
 
-// The downside panel renders UNCONDITIONALLY, with the worst-session figure and the
-// service-wide split, and its copy is in the MARKUP rather than behind a branch.
+// The downside panel renders UNCONDITIONALLY, with the reader's own split and worst-session
+// figure, and its copy (which carries no number) is in the MARKUP rather than behind a branch.
 //
 // Because the tempting implementation is `if (net < 0) showTheDownside()`, and that is a page
 // that tells the truth only to the people who already found out.
@@ -62,10 +63,10 @@ func TestTheLosingMajorityIsOnThePage(t *testing.T) {
 		end = len(html) - i
 	}
 	panel := html[i : i+end]
-	// The service-wide figures, in the static markup: not fetched, not conditional, not
-	// computed from the reader's own window — a reader whose own account looks fine still has
-	// to meet the shape of the mechanism.
-	for _, want := range []string{"34 of 119", "$2.42", "tax on most"} {
+	// The shape of the mechanism, in the static markup: not fetched, not conditional — a reader
+	// whose own account looks fine still has to meet it. It carries no figure: the counts and the
+	// worst session come from the reader's own window (#828).
+	for _, want := range []string{"tax on most"} {
 		if !strings.Contains(panel, want) {
 			t.Errorf("the downside panel's markup does not carry %q:\n%s", want, panel)
 		}
@@ -78,7 +79,7 @@ func TestTheLosingMajorityIsOnThePage(t *testing.T) {
 	}
 	if calc < i {
 		t.Error("the calculator is above the downside panel. The verdict comes first and the " +
-			"downside second, deliberately: 85 of the 119 sessions this touched lost money, " +
+			"downside second, deliberately: most sessions this touches lose money, " +
 			"and a page that leads with what it could buy you is selling.")
 	}
 	src := readApp(t)
@@ -142,7 +143,7 @@ func TestTheRecommendationRendersARangeAndRefusesThinHistory(t *testing.T) {
 			"saving cannot be told from noise, and rounding that off is the sixth time this " +
 			"project would have concluded a difference from too small an n")
 	}
-	if !strings.Contains(body, "factor of two") {
+	if !strings.Contains(body, "the size is not") {
 		t.Error("the honest sentence — the direction is resolvable, the size is not — is not on " +
 			"the page")
 	}
@@ -432,5 +433,60 @@ func TestEveryScopeColumnUsesTheAttributeShowScopeColReads(t *testing.T) {
 			t.Errorf("index.html marks a scope column %q, but showScopeCol only reads %q, so that "+
 				"header stays hidden forever. Use %q.", bad, attr, attr)
 		}
+	}
+}
+
+// No page text states a figure measured on one past deployment as the reader's own (#828).
+// A fresh database with 1 session must show the same words as any other, so none of these
+// strings may come back. The real counts come from the API (winners, losers, worst_net_usd).
+func TestNoFixedDeploymentFiguresInTheUI(t *testing.T) {
+	banned := []string{"34 of 119", "$2.42", "357 cache expiries", "service_lo_usd", "service_hi_usd", "across this whole service", "Across this service", "23.6%", "service-wide split", "385 of 742", "eight times the expiries", "5 of 12 accounts", "about 15 seconds", "$0.2275", "factor of two", "on this service", "on this traffic", "0.64 h", "6.56 h", "$5.27", "$53.32", "$0.0004", "under a megabyte", "about 90% of all", "3.4x", "21 seconds", "a third of responses", "57% of the dollars", "92% of the removed tokens", "3-4x", "1.4-1.7x", "dozens of times", "about 1.6"}
+	files := append(appFiles(t), "ui/index.html")
+	top, err := uiFS.ReadDir("ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range top {
+		if n := e.Name(); strings.HasSuffix(n, ".js") && n != "echarts.min.js" {
+			files = append(files, "ui/"+n)
+		}
+	}
+	for _, name := range files {
+		src, err := uiFS.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Collapse the whitespace first, so a sentence wrapped across lines still matches.
+		// Lowercase it, and strip the joints of string concatenation, so a phrase split across
+		// literals cannot hide.
+		text := strings.ToLower(strings.Join(strings.Fields(string(src)), " "))
+		for _, j := range []string{"' + '", "\" + \"", "` + `"} {
+			text = strings.ReplaceAll(text, j, "")
+		}
+		for _, b := range banned {
+			if strings.Contains(text, strings.ToLower(b)) {
+				t.Errorf("%s carries the fixed figure %q", name, b)
+			}
+		}
+	}
+}
+
+// The node test over the same strings runs under `go test`, so CI sees it (#828).
+func TestFixedFiguresNodeTest(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH, so fixedfigures.test.mjs did not run; " +
+			"TestNoFixedDeploymentFiguresInTheUI still checks the same strings in Go.")
+	}
+	out, err := exec.Command(node, "--test", "fixedfigures.test.mjs").CombinedOutput()
+	if err != nil {
+		t.Fatalf("node --test fixedfigures.test.mjs failed (node %s): %v\n%s", nodeVersion(), err, out)
+	}
+	summary := string(out)
+	for _, prefix := range []string{"# ", "ℹ "} {
+		summary = strings.ReplaceAll(summary, prefix, "")
+	}
+	if !strings.Contains(summary, "fail 0") || strings.Contains(summary, "pass 0") {
+		t.Fatalf("unexpected node --test summary (node %s):\n%s", nodeVersion(), out)
 	}
 }

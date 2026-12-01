@@ -457,11 +457,9 @@ func TestARefusalIsForwardedRatherThanTurnedIntoANumber(t *testing.T) {
 	if contains(ids, "keepalive-off") {
 		t.Errorf("a refusal produced a keepalive-off finding, which carries a dollar range: %v", ids)
 	}
-	// The service-wide figures may be quoted for scale, but only ever as scale. The finding's own
-	// text has to say so, because a $95-$237 range beside a user's own account reads as theirs.
-	if !strings.Contains(out, "scale, not your figure") {
-		t.Error("the refusal finding quotes the service-wide interval without saying it is scale " +
-			"rather than this account's figure")
+	// No figure from another deployment is quoted beside the user's own account (#828).
+	if strings.Contains(out, "scale, not your figure") || strings.Contains(out, "$237") || strings.Contains(out, "$95") {
+		t.Error("the refusal finding quotes a service-wide interval as scale")
 	}
 }
 

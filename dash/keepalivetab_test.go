@@ -567,11 +567,14 @@ func TestRecommendationRefusesThinHistory(t *testing.T) {
 	if rec.MaxPings != 0 || rec.LoUSD != 0 || rec.HiUSD != 0 {
 		t.Error("a refusal carried a recommendation anyway")
 	}
-	// And the service-wide interval is offered for scale, which is the only number a refusal
-	// may give.
-	if rec.ServiceLoUSD != 95 || rec.ServiceHiUSD != 237 {
-		t.Errorf("the refusal did not carry the service-wide interval for scale: [%v, %v]",
-			rec.ServiceLoUSD, rec.ServiceHiUSD)
+	// A refusal carries no figure from any other deployment (#828): the wire has no service-wide
+	// interval, so a fresh database can never show the reader a fixed one.
+	b, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "service_") {
+		t.Errorf("the refusal carries a service-wide figure: %s", b)
 	}
 }
 
