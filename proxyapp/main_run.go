@@ -541,11 +541,12 @@ func Main(hooks Hooks) {
 		//
 		// The first two are read once at package init (proxy.capturePath, apply.dumpPath) and
 		// append to one process-wide file: no tenant column, pristine bodies, and on a
-		// path the redactor never runs. CG_SWEEP_ASK_DUMP is read on each sweep question and
-		// writes the full question and conversation to one shared directory: the same leak. So in hosted mode they are a shared plaintext
-		// transcript of every tenant's source code, written regardless of whether any
-		// tenant consented to content capture — the one thing per-tenant consent exists
-		// to control.
+		// path the redactor never runs. CG_SWEEP_ASK_DUMP is read on each sweep question
+		// and writes the full question and conversation to one shared directory: the same
+		// leak. So in hosted mode they write a shared plaintext transcript (a file or a
+		// directory of files) of every tenant's source code, written regardless of whether
+		// any tenant consented to content capture — the one thing per-tenant consent
+		// exists to control.
 		//
 		// Fatal rather than a warning, deliberately: the leak begins with the first
 		// request, nothing downstream can undo it, and a WARN in the journal is read
