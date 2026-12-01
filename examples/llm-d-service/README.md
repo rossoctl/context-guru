@@ -189,7 +189,7 @@ The router forwards the request body verbatim, so overrides ride on **headers / 
 | `?preset=<name>` | Swap the pipeline for a built-in preset (e.g. `summarize`), keeping this config's component blocks. |
 | `x-context-guru-pipeline: format,toon` | Run exactly these components, in order. |
 | `x-context-guru-session: <id>` | Explicit session key (otherwise a content hash). |
-| `x-context-guru-bypass: true` | Skip the pipeline entirely (returns the body unchanged). |
+| `x-context-guru-bypass: true` | Skip the pipeline entirely (returns the body unchanged). The value `1` does the same. |
 
 > `/compact` has no authentication — it's meant to run as an in-cluster sidecar reachable only by
 > the router. Note that a caller can use `?preset=`/`x-context-guru-pipeline` to invoke the

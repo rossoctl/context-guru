@@ -639,7 +639,7 @@ ever recorded), and a guess that hits would delete a configuration somebody chos
 |---|---|
 | `x-context-guru-token: cg_live_…` | **Hosted mode:** identifies the calling account. Read from this header first; an auth slot is accepted as a fallback, but only for a value shaped like one of our tokens (`cg_live_` + 26 characters), so a provider key is never looked up as a token. Prefer the header — the auth slot has to stay free for the caller's own provider credential, and it cannot hold both. |
 | `x-context-guru-session: <id>` | Sets the session key explicitly. Otherwise a stable content hash (`sha256(system + firstUser)`) keys the session. |
-| `x-context-guru-bypass: true` | Skips the pipeline entirely for this request (tokens unchanged). |
+| `x-context-guru-bypass: true` | Skips the pipeline entirely for this request (tokens unchanged). The value `1` does the same. Any other value is ignored. |
 | `x-context-guru-pipeline: <a,b,c>` | Runs exactly these components, in order, for this request. |
 
 Every `x-context-guru-*` header is stripped before the request is forwarded, so none of them

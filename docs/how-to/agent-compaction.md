@@ -23,7 +23,7 @@ Codex's `x-codex-turn-metadata` header or `client_metadata`), then a match on th
 agent's own summarization prompt in the last turn of `messages` or of the Responses `input`. It
 covers Claude Code, Bob Shell, Codex, OpenCode and Pi (`thread/compaction.go`). Detection only feeds thread identification, the
 larger size limit below, the dashboard row, and the `agent_compaction` counter in `/stats`. To
-skip the pipeline for one request, send `x-context-guru-bypass: true`. A compaction body over
+skip the pipeline for one request, send `x-context-guru-bypass: true` (or `1`). A compaction body over
 32 MiB is bypassed without the header, because the pipeline costs about 0.35 s per MiB.
 
 **The summary request carries the expand tool, and two cases can leak a tool call.** The request

@@ -381,6 +381,37 @@ func TestBypassHeaderForwardsUnchanged(t *testing.T) {
 	}
 }
 
+func TestBypassHeaderOneForwardsUnchanged(t *testing.T) {
+	var up upstreamCapture
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up.record(r)
+		w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+	h, _ := buildHandler(t, "pipeline: [dedup]\n", upstream.URL)
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+
+	dump := strings.Repeat("repeated line\n", 60)
+	body := openAIBody(
+		map[string]any{"role": "tool", "content": dump},
+		map[string]any{"role": "tool", "content": dump},
+	)
+	req, _ := http.NewRequest("POST", srv.URL+"/openai/v1/chat/completions", strings.NewReader(string(body)))
+	req.Header.Set("x-context-guru-bypass", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if gjson.GetBytes(up.last().body, "messages.1.content").String() != dump {
+		t.Fatal("bypass should forward messages unchanged")
+	}
+	if got := up.last().header.Get("x-context-guru-bypass"); got != "" {
+		t.Fatalf("the bypass header reached the upstream: %q", got)
+	}
+}
+
 func TestGatewayInjectsRealKey(t *testing.T) {
 	var up upstreamCapture
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
