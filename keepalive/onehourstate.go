@@ -77,7 +77,9 @@ func loadThreadState(st store.Store, session string, now time.Time) (out storedT
 			out, ok = storedThread{}, false
 		}
 	}()
-	b, found := st.Get(threadStateKey(session))
+	// PeekValue, not Get: a read must not slide the record's lifetime. apply loads the session from the disk copy
+	// before the keeper is asked, so the record is in memory by now.
+	b, found := store.PeekValue(st, threadStateKey(session))
 	if !found {
 		return out, false
 	}

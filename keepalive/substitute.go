@@ -295,7 +295,7 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 		e.refreshedAt = startedAt
 		// The substitute renewed the entry at the tier its markers carry (the client's): D must not call the
 		// entry gone from the last request alone.
-		w = k.noteTouchLocked(j.st, j.key, startedAt, cacheLifetime(j.provider, model, j.sentOneHour || apply.AllBreakpointsAskExtendedTTL(j.raw)), u.CacheRead+u.CacheWrite)
+		w = k.noteTouchLocked(j.st, j.key, startedAt, cacheLifetime(j.provider, model, j.sentOneHour || apply.AllBreakpointsAskExtendedTTL(j.raw)), u.CacheRead+u.CacheWrite, false)
 	}
 	k.mu.Unlock()
 	w.put()

@@ -158,3 +158,21 @@ func TestAlwaysIsNotBrokenByStoredState(t *testing.T) {
 		t.Error("always did not enter after a restart")
 	}
 }
+
+// With no 1-hour mode on, no record is written, and nothing reads one.
+func TestNoRecordWhenNoModeIsOn(t *testing.T) {
+	st := store.NewMemory(store.Options{})
+	k, _, clock := testKeeper(t)
+	key := Key{Tenant: "t1", Session: "plain"}
+	k.Record(Record{Key: key, StartedAt: clock.now(), Body: []byte(kaBody), Provider: bschemas.Anthropic,
+		Route: "/v1/messages", Status: http.StatusOK, UsageOK: true, Policy: kaPolicy(),
+		Usage: Usage{CacheRead: 49000, CacheWrite: 776, StopReason: "end_turn"}, Header: kaHeader(),
+		Hold: fakeOf(k).hold(key), Store: st})
+	if _, ok := st.Get(store.OneHourStatePrefix + "plain"); ok {
+		t.Error("a record was written with no 1-hour mode on")
+	}
+	storedRequest(k, st, Key{Tenant: "t1", Session: "on"}, clock.now(), 49000, 776) // onWaitPolicy
+	if _, ok := st.Get(store.OneHourStatePrefix + "on"); !ok {
+		t.Error("no record was written with 1-hour-on-wait on")
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/keepalive"
+	"github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/tenant"
 )
 
@@ -631,5 +633,38 @@ func TestAStoredStrategyLeavesTheAccountsDOffAlone(t *testing.T) {
 	pol, _ := f.h.keeper.applyStrategy(userID, CachePolicy{OneHourRebuildTokens: -1}, at)
 	if !pol.OneHourOnWait || pol.OneHourRebuildTokens != -1 {
 		t.Errorf("policy = onWait %v rebuild %d, want the switch on and the account's -1 kept", pol.OneHourOnWait, pol.OneHourRebuildTokens)
+	}
+}
+
+// #1596: the host hook gives the keeper the tenant's store. The record of a main thread is written, and a NEW
+// keeper (a restart) on the same store sees the thread's last touch and enters the mode on its first cold return.
+func TestOneHourFirstHookKeepsTheStateAcrossARestart(t *testing.T) {
+	f := newMgrFixture(t)
+	st := store.NewMemory(store.Options{})
+	tn := &Tenancy{ID: "acct", Store: st, Cache: CachePolicy{KeepAlive: true, Idle: 240 * time.Second, MaxPings: 2, OneHourOnWait: true}}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	newKeeper := func(at time.Time) *keepalive.Keeper {
+		return keepalive.New(keepalive.Options{Dispatcher: f.h.keeper.d, Now: func() time.Time { return at }, Go: func(fn func()) { fn() }})
+	}
+	hook := func() func(session, threadID, model string, tools bool) bool {
+		return f.h.oneHourFirstFor(&reqInfo{tn: tn, body: []byte(`{"model":"m"}`), provider: bschemas.Anthropic,
+			endpoint: "http://up", route: "/v1/messages"})
+	}
+	f.h.keeper.Keeper = newKeeper(now)
+	f.h.keeper.Keeper.Record(keepalive.Record{Key: keepalive.Key{Tenant: "acct", Session: "s9"}, StartedAt: now,
+		Body: []byte(`{"model":"m"}`), Provider: bschemas.Anthropic, Route: "/v1/messages", Status: http.StatusOK,
+		UsageOK: true, Usage: keepalive.Usage{CacheRead: 190000, CacheWrite: 1000},
+		Policy: keepalive.Policy{OneHourOnWait: true}, Store: st})
+	if _, ok := st.Get(store.OneHourStatePrefix + "s9"); !ok {
+		t.Fatal("the keeper wrote no record to the tenant's store")
+	}
+	// A restart, 13 minutes later: a new keeper, the same store.
+	f.h.keeper.Keeper = newKeeper(now.Add(13 * time.Minute))
+	if !hook()("s9", "", "m", true) {
+		t.Error("after a restart the cold return of a big prefix did not enter the mode")
+	}
+	// A thread with no record does not enter.
+	if hook()("s10", "", "m", true) {
+		t.Error("a thread with no record entered the mode")
 	}
 }

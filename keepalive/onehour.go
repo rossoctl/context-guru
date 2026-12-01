@@ -293,12 +293,15 @@ type touchRec struct {
 	at     time.Time     // the end of the last response, or of a successful ping
 	ttl    time.Duration // the entry's lifetime then: 5 minutes, or 1 hour when its markers were all 1 hour
 	prefix int64         // billed prefix tokens of the last real request: cache read plus write
+	// persist is true when a real request of this thread ran with 1-hour-on-wait or 1-hour-always on: only then
+	// does the keeper write the thread's record to the store. A ping or a substitute keeps it.
+	persist bool
 }
 
 // noteTouch remembers a thread's last touch. A request sets the prefix; a ping keeps it. Bounded.
 //
 // It returns the write for the thread's stored copy (onehourstate.go). The caller runs it after it releases the lock.
-func (k *Keeper) noteTouchLocked(st store.Store, tk Key, at time.Time, ttl time.Duration, prefix int64) touchWrite {
+func (k *Keeper) noteTouchLocked(st store.Store, tk Key, at time.Time, ttl time.Duration, prefix int64, modeOn bool) touchWrite {
 	key := tk.id()
 	if len(k.lastTouch) >= MaxTurnKeys {
 		k.lastTouch = map[string]touchRec{}
@@ -306,7 +309,11 @@ func (k *Keeper) noteTouchLocked(st store.Store, tk Key, at time.Time, ttl time.
 	if prefix <= 0 {
 		prefix = k.lastTouch[key].prefix
 	}
-	k.lastTouch[key] = touchRec{at: at, ttl: ttl, prefix: prefix}
+	persist := modeOn || k.lastTouch[key].persist || k.oneHourFirst[key]
+	k.lastTouch[key] = touchRec{at: at, ttl: ttl, prefix: prefix, persist: persist}
+	if !persist {
+		return touchWrite{} // no 1-hour mode is on for this thread: nothing reads a record
+	}
 	return touchWrite{st: st, key: tk, rec: k.lastTouch[key], inMode: k.oneHourFirst[key]}
 }
 
@@ -346,6 +353,7 @@ func (k *Keeper) OneHourFirstStore(st store.Store, tenant, session, threadID str
 	if haveSaved {
 		// Memory wins: a thread that came in while the store was read is newer than the stored copy.
 		if _, ok := k.lastTouch[key]; !ok && len(k.lastTouch) < MaxTurnKeys {
+			saved.rec.persist = true
 			k.lastTouch[key] = saved.rec
 		}
 		if saved.inMode && !k.oneHourFirst[key] && len(k.oneHourFirst) < MaxTurnKeys {
@@ -380,6 +388,8 @@ func (k *Keeper) OneHourFirstStore(st store.Store, tenant, session, threadID str
 	}
 	k.oneHourFirst[key] = true
 	if rec, ok := k.lastTouch[key]; ok {
+		rec.persist = true
+		k.lastTouch[key] = rec
 		persist = &touchWrite{st: st, key: Key{Tenant: tenant, Session: session, Thread: threadID}, rec: rec, inMode: true}
 	}
 	return true
