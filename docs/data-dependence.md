@@ -390,6 +390,9 @@ file for it, and run the generator.
 | `CONTEXT_GURU_KEEPALIVE=off` | unset | All keep-alive, everywhere | — |
 | `INJECT_EXPAND` | `auto` | The `expand` tool offer | Storing the originals |
 | `CONTEXT_GURU_DUMP`, `CONTEXT_GURU_CAPTURE` | unset | (opt-in) Writes before/after text or whole request bodies to a file, with no redaction. Context Guru refuses them in hosted mode. | — |
+| `CG_SWEEP_ASK_DUMP=<dir>` | unset | (opt-in, for debugging only) Writes one file per sweep question, `ask-<session>-<n>.json`, in that directory (mode 0600, no redaction). Each file holds the full question text, the full text of every candidate output, the whole conversation as the model saw it, and the model's reply. It is read on each call, so it works without a restart. It applies at every storage level, because it ignores `store.enabled` and `--dashboard-content`. Context Guru does **not** refuse it in hosted mode. | — |
+| `--record` / `CG_RECORD_DIR`, `--record-otlp` / `CG_RECORD_OTLP` | unset | (opt-in, for corpus collection only) Writes every request and response body to `*.wire.jsonl` files, or sends it as traces. The redaction is a best-effort pattern list. Only a build with `-tags cg_record` has it. See the "Trace recording" row above. In hosted mode, only accounts that opted in are recorded. | — |
+| `CG_LOG_FILE=<path>` | unset | (opt-in) Also writes every log line to that file (mode 0640). It holds content only when `CG_LOG_LEVEL=debug` is set (see the next row). | — |
 | `CG_LOG_LEVEL=debug` | `info` | (opt-in) Logs the first 160 characters of each tool output | — |
 
 The **body stash** keeps the last request body of each thread, for a cheap question to the model
