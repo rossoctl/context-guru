@@ -53,8 +53,10 @@ type pEv struct {
 	end     time.Time
 	ttft    time.Duration // a write of this request is readable this long after it starts
 	oneHour bool          // breakpoints ask 1h
-	noMarks bool          // no breakpoint at all (Anthropic: nothing cached)
-	parent  string        // the thread this one continues by content, if any
+	// noMarks and parent are for the #1602 under-count cases (an Anthropic sibling with no cache markers; a main
+	// thread and a sub-agent). No test sets them yet.
+	noMarks bool   // no breakpoint at all (Anthropic: nothing cached)
+	parent  string // the thread this one continues by content, if any
 }
 
 func (e pEv) ttl() time.Duration {
@@ -279,8 +281,8 @@ func pWant(t *testing.T, per map[string]int, a2, b2 int) {
 // PingStore the requests read. Both threads are pinged at 4 minutes (pHistory). A change that feeds pings into the
 // sibling store changes these credits.
 //
-// The credits are the rescue tokens the library books. 2,616 is 2,200 plus 16 tokens of rounding of the
-// library's byte-to-token ratio. The "truth" is the writes the pings avoided, from a model of the provider cache.
+// The credits are the rescue tokens the library books. 2,616 is 2,600 plus 16 tokens of rounding of the
+// library's byte-to-token ratio (416 is 400 plus 16). The "truth" is the writes the pings avoided, from a model of the provider cache.
 
 // Requests in sequence: the first pays the shared write, the second reads it. The pair is credited about 2,600
 // tokens, in either order.
@@ -386,6 +388,9 @@ func TestKnownError1602Restart(t *testing.T) {
 		var snap []byte
 		restarted := false
 		for _, a := range pActions(h, evs) {
+			// The snapshot is taken BEFORE a2 is recorded (this check runs before the action). So a fix that only
+			// saves the sibling store in the snapshot (#1602 proposal 3) leaves this test green. The fix PR must
+			// move the snapshot to after a2's end.
 			if restart && a.at.Equal(pAt(2*pMin+500*pMs)) && a.ord == 1 {
 				var err error
 				if snap, err = h.rec.SnapshotState(); err != nil {
