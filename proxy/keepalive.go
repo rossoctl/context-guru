@@ -460,7 +460,7 @@ func (h *Handler) oneHourFirstFor(r *reqInfo) func(session, threadID, model stri
 		return nil
 	}
 	return func(session, threadID, model string, toolsDeclared bool) bool {
-		return h.keeper.Keeper.OneHourFirstFor(func() keepalive.Policy {
+		return h.keeper.Keeper.OneHourFirstForStore(r.tn.Store, func() keepalive.Policy {
 			pol, _ := h.keeper.resolvePolicy(r.tn, session, r.provider, r.tn.Cache, predDecision{}, false)
 			return pol
 		}, r.tn.ID, session, threadID, r.provider, r.endpoint, r.route, model, toolsDeclared)

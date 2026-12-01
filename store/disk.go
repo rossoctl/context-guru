@@ -94,7 +94,7 @@ type DiskOptions struct {
 // metadataPrefixes hold counts, hashes, ids, flags and verdicts: no transcript text and no model
 // output text.
 var metadataPrefixes = []string{
-	BilledPrefix, BilledThreadPrefix, RatioThreadPrefix, LenPrefix, TTLPrefix, SeenPrefix, RouteProofPrefix,
+	BilledPrefix, BilledThreadPrefix, RatioThreadPrefix, OneHourStatePrefix, LenPrefix, TTLPrefix, SeenPrefix, RouteProofPrefix,
 	SweepDropPrefix, SweepKeepPrefix, SweepExpandPrefix, RestorePrefix, UsagePrefix, ToolDeferPrefix,
 	ToolSearchOffPrefix, KeptPrefix,
 }

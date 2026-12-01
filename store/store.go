@@ -288,6 +288,13 @@ const (
 	// text. The warm gate reads it to turn removed bytes into the provider's tokens before the request is sent
 	// (Ctx.PrevRatioTokens). Pinned like BilledThreadPrefix. A lost key is safe: the gate keeps the table answer.
 	RatioThreadPrefix = "cg:ratio:"
+	// OneHourStatePrefix is the keep-alive keeper's 1-hour state of a MAIN thread (#1596), under the session id
+	// (thread.Key(session, thread)): "<in the mode 0|1>:<last touch ms>:<cache lifetime ms>:<prefix tokens>". Four
+	// numbers, so metadata. It lets 1-hour-on-wait keep a thread in the mode, and the entry rule see the last
+	// touch, across a restart. The keeper drops a record whose last touch is older than 70 minutes. Pinned: losing
+	// it sends a thread back to the 5-minute cache until its next cold rebuild, which is a full rewrite. A lost
+	// key is safe: the keeper falls back to memory.
+	OneHourStatePrefix = "cg:1hs:"
 	// UsagePrefix is model usage a DETACHED summarizer call incurred, waiting to be attributed to
 	// this session's next turn.
 	//
@@ -327,7 +334,7 @@ const (
 // Callers that build their own Store may pass a different set; the zero value means "none",
 // so a host that opts out simply gets plain TTL+LRU.
 var DefaultPinPrefixes = []string{FrozenPrefix, ResultPrefix, LenPrefix, XResultPrefix, TTLPrefix, SeenPrefix, RouteProofPrefix, SumPrefix,
-	BilledPrefix, BilledThreadPrefix, RatioThreadPrefix, UsagePrefix, RestorePrefix, SweepHeldPrefix, SweepDropPrefix, SweepExpandPrefix,
+	BilledPrefix, BilledThreadPrefix, RatioThreadPrefix, OneHourStatePrefix, UsagePrefix, RestorePrefix, SweepHeldPrefix, SweepDropPrefix, SweepExpandPrefix,
 	ToolDeferPrefix, ToolSearchOffPrefix}
 
 // pinned reports whether key belongs to one of the configured pin namespaces.

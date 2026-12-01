@@ -287,6 +287,7 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 		// 1h-tier subset has to be passed through rather than folded into the 5-minute rate.
 		cost = billedUSD(price, model, billedPrompt(u, prefix), u)
 	}
+	var w touchWrite
 	k.mu.Lock()
 	e.spent += cost
 	e.refreshed = u.CacheRead
@@ -294,9 +295,10 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 		e.refreshedAt = startedAt
 		// The substitute renewed the entry at the tier its markers carry (the client's): D must not call the
 		// entry gone from the last request alone.
-		k.noteTouchLocked(j.key.id(), startedAt, cacheLifetime(j.provider, model, j.sentOneHour || apply.AllBreakpointsAskExtendedTTL(j.raw)), u.CacheRead+u.CacheWrite)
+		w = k.noteTouchLocked(j.st, j.key, startedAt, cacheLifetime(j.provider, model, j.sentOneHour || apply.AllBreakpointsAskExtendedTTL(j.raw)), u.CacheRead+u.CacheWrite, false)
 	}
 	k.mu.Unlock()
+	w.put()
 	for {
 		old := k.spentUSD.Load()
 		if k.spentUSD.CompareAndSwap(old, math.Float64bits(math.Float64frombits(old)+cost)) {

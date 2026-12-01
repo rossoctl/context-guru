@@ -909,8 +909,9 @@ func (k *Keeper) Record(r Record) {
 		// how big the prefix is. The end of the response is now.
 		ttl := cacheLifetime(r.Provider, model, apply.AllBreakpointsAskExtendedTTL(body))
 		k.mu.Lock()
-		k.noteTouchLocked(key, k.now(), ttl, u.CacheRead+u.CacheWrite)
+		w := k.noteTouchLocked(r.Store, r.Key, k.now(), ttl, u.CacheRead+u.CacheWrite, r.Policy.OneHourOnWait || r.Policy.OneHourAlways)
 		k.mu.Unlock()
+		w.put()
 	}
 	// A client lifecycle signal (host-gated; see MarkEnded) that this session already ended
 	// holds nothing further: this request was in flight when the user left, so its cache entry
@@ -1812,8 +1813,9 @@ func (k *Keeper) fire(j pingJob) {
 		// lifetime: either way the entry is warm now, and D must not call it gone from the last request alone.
 		ttl := cacheLifetime(j.provider, j.model, j.sentOneHour)
 		k.mu.Lock()
-		k.noteTouchLocked(j.key.id(), k.now(), ttl, u.CacheRead+max(u.CacheWrite, u.CacheWrite1h))
+		w := k.noteTouchLocked(j.st, j.key, k.now(), ttl, u.CacheRead+max(u.CacheWrite, u.CacheWrite1h), false)
 		k.mu.Unlock()
+		w.put()
 	}
 	switch k.noteOutcome(j, status, u) {
 	case outcomeTransient:
