@@ -296,7 +296,10 @@ type touchRec struct {
 }
 
 // noteTouch remembers a thread's last touch. A request sets the prefix; a ping keeps it. Bounded.
-func (k *Keeper) noteTouchLocked(key string, at time.Time, ttl time.Duration, prefix int64) {
+//
+// It returns the write for the thread's stored copy (onehourstate.go). The caller runs it after it releases the lock.
+func (k *Keeper) noteTouchLocked(st store.Store, tk Key, at time.Time, ttl time.Duration, prefix int64) touchWrite {
+	key := tk.id()
 	if len(k.lastTouch) >= MaxTurnKeys {
 		k.lastTouch = map[string]touchRec{}
 	}
@@ -304,20 +307,53 @@ func (k *Keeper) noteTouchLocked(key string, at time.Time, ttl time.Duration, pr
 		prefix = k.lastTouch[key].prefix
 	}
 	k.lastTouch[key] = touchRec{at: at, ttl: ttl, prefix: prefix}
+	return touchWrite{st: st, key: tk, rec: k.lastTouch[key], inMode: k.oneHourFirst[key]}
 }
 
 // OneHourFirst reports whether this request must carry 1-hour markers on every breakpoint. The host asks at
 // the end of apply, once the thread is known. Nil-safe.
 func (k *Keeper) OneHourFirst(tenant, session, threadID string, provider bschemas.ModelProvider, endpoint, route, model string, toolsDeclared bool, mode OneHourMode) bool {
+	return k.OneHourFirstStore(nil, tenant, session, threadID, provider, endpoint, route, model, toolsDeclared, mode)
+}
+
+// OneHourFirstStore is OneHourFirst with the tenant's store. After a restart the keeper reads the thread's
+// 1-hour state back from it (onehourstate.go): a thread that was in the mode stays in it, and a known last touch
+// feeds the entry rule. st nil, or a store that keeps nothing: the state is in memory only.
+func (k *Keeper) OneHourFirstStore(st store.Store, tenant, session, threadID string, provider bschemas.ModelProvider, endpoint, route, model string, toolsDeclared bool, mode OneHourMode) bool {
 	if k == nil || session == "" || threadID != "" || IsSubagentThread(threadID) || !toolsDeclared {
 		return false
 	}
 	key := Key{Tenant: tenant, Session: session, Thread: threadID}.id()
 	rk := oneHourRoute(provider, endpoint, route, model)
+	// A thread this keeper has not seen since it started: read its stored state, outside the lock.
+	k.mu.Lock()
+	_, known := k.lastTouch[key]
+	known = known || k.oneHourFirst[key]
+	k.mu.Unlock()
+	var saved storedThread
+	haveSaved := false
+	if !known {
+		saved, haveSaved = loadThreadState(st, session, k.now())
+	}
+	var persist *touchWrite
+	defer func() { // registered before the unlock below, so it runs after it
+		if persist != nil {
+			persist.put()
+		}
+	}()
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	st := k.oneHourRoutes[rk]
-	if st != nil && st.off {
+	if haveSaved {
+		// Memory wins: a thread that came in while the store was read is newer than the stored copy.
+		if _, ok := k.lastTouch[key]; !ok && len(k.lastTouch) < MaxTurnKeys {
+			k.lastTouch[key] = saved.rec
+		}
+		if saved.inMode && !k.oneHourFirst[key] && len(k.oneHourFirst) < MaxTurnKeys {
+			k.oneHourFirst[key] = true
+		}
+	}
+	rs := k.oneHourRoutes[rk]
+	if rs != nil && rs.off {
 		return false // the gateway downgraded 1-hour markers here: the mode is over for the route and model
 	}
 	if k.oneHourFirst[key] {
@@ -343,6 +379,9 @@ func (k *Keeper) OneHourFirst(tenant, session, threadID string, provider bschema
 		k.oneHourFirst = map[string]bool{}
 	}
 	k.oneHourFirst[key] = true
+	if rec, ok := k.lastTouch[key]; ok {
+		persist = &touchWrite{st: st, key: Key{Tenant: tenant, Session: session, Thread: threadID}, rec: rec, inMode: true}
+	}
 	return true
 }
 
@@ -375,6 +414,12 @@ func (k *Keeper) checkOneHourFirstDowngrade(key string, provider bschemas.ModelP
 // state by too.
 func (k *Keeper) OneHourFirstFor(resolve func() Policy, tenant, session, threadID string,
 	provider bschemas.ModelProvider, endpoint, route, model string, toolsDeclared bool) bool {
+	return k.OneHourFirstForStore(nil, resolve, tenant, session, threadID, provider, endpoint, route, model, toolsDeclared)
+}
+
+// OneHourFirstForStore is OneHourFirstFor with the tenant's store, for the state that survives a restart.
+func (k *Keeper) OneHourFirstForStore(st store.Store, resolve func() Policy, tenant, session, threadID string,
+	provider bschemas.ModelProvider, endpoint, route, model string, toolsDeclared bool) bool {
 	if threadID != "" || !toolsDeclared || session == "" {
 		return false // only the main thread is ever relabelled
 	}
@@ -382,6 +427,6 @@ func (k *Keeper) OneHourFirstFor(resolve func() Policy, tenant, session, threadI
 	if !pol.OneHourOnWait && !pol.OneHourAlways {
 		return false
 	}
-	return k.OneHourFirst(tenant, session, threadID, provider, endpoint, route, model, toolsDeclared,
+	return k.OneHourFirstStore(st, tenant, session, threadID, provider, endpoint, route, model, toolsDeclared,
 		OneHourMode{Always: pol.OneHourAlways, RebuildTokens: int64(pol.OneHourRebuildTokens)})
 }
