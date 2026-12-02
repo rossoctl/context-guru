@@ -311,12 +311,12 @@ func TestCacheStateShowsAnHourForAThreadThatWritesAtOneHour(t *testing.T) {
 	r.Status, r.CacheRead, r.CacheWrite, r.Provider = 200, 150_500, 0, "anthropic" // a read-only turn: it writes nothing
 	seed(t, rec, w, r)
 	_, body := get(t, a, "/api/cachestate?session=s1", "")
-	if body["ttl_s"] != 3600.0 || body["ttl_unproven"] == true {
-		t.Errorf("session ttl_s/ttl_unproven = %v/%v, want 3600 and no mark", body["ttl_s"], body["ttl_unproven"])
+	if body["ttl_s"] != 3600.0 {
+		t.Errorf("session ttl_s = %v, want 3600", body["ttl_s"])
 	}
 	for _, th := range body["threads"].([]any) {
-		if m := th.(map[string]any); m["main"] == true && (m["ttl_s"] != 3600.0 || m["ttl_unproven"] == true) {
-			t.Errorf("main thread ttl_s/ttl_unproven = %v/%v, want 3600 and no mark", m["ttl_s"], m["ttl_unproven"])
+		if m := th.(map[string]any); m["main"] == true && m["ttl_s"] != 3600.0 {
+			t.Errorf("main thread ttl_s = %v, want 3600", m["ttl_s"])
 		}
 	}
 }

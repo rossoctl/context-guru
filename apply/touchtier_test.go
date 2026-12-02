@@ -191,69 +191,13 @@ func TestTheTierSuffixFailsOpenForAnOlderReader(t *testing.T) {
 	}
 }
 
-func TestEndTouchTierKeepsTheTimeAndEndsOnlyAPingOfItsOwnRoute(t *testing.T) {
-	st := store.NewMemory(store.Options{})
-	get := func() string { b, _ := st.Get(store.SeenPrefix + "a"); return string(b) }
-	r1, r2 := RouteTag("route-1"), RouteTag("route-2")
-	RecordCacheTouchAliasRoute(st, "a", 2000, false, r1) // a 5-minute touch: no tier, no tag
-	EndTouchTier(st, "a", r1)
-	if got := get(); got != "2000" {
-		t.Fatalf("ending a plain value changed it: %q", got)
-	}
-	RecordCacheTouchAliasRoute(st, "a", 3000, true, r2) // the ping of ANOTHER route
-	EndTouchTier(st, "a", r1)
-	if got := get(); got != "3000:1h:"+r2 {
-		t.Fatalf("the switch-off of route 1 changed route 2's ping: %q", got)
-	}
-	EndTouchTier(st, "a", "") // no tag: ends nothing
-	if got := get(); got != "3000:1h:"+r2 {
-		t.Fatalf("an empty tag ended a ping: %q", got)
-	}
-	EndTouchTier(st, "a", r2)
-	if got := get(); got != "3000" {
-		t.Fatalf("record = %q, want a plain 3000", got)
-	}
-	RecordCacheTouchAliasTier(st, "a", 4000, true) // a ping with no tag stays under any switch-off
-	EndTouchTier(st, "a", r1)
-	if got := get(); got != "4000:1h" {
-		t.Fatalf("an untagged ping was ended: %q", got)
-	}
-	EndTouchTier(st, "none", r1) // no record: nothing, no panic
-	EndTouchTier(nil, "a", r1)
-}
-
-// The tag rides along when a real request carries the ping, and a carried ping of another route stays too.
-func TestTheRouteTagSurvivesTheCarry(t *testing.T) {
-	st := store.NewMemory(store.Options{})
-	get := func() string { b, _ := st.Get(store.SeenPrefix + "a"); return string(b) }
-	r1, r2 := RouteTag("route-1"), RouteTag("route-2")
-	RecordCacheTouchAliasRoute(st, "a", 2000, true, r1)
-	aliasSeenState(st, "a", 3000)
-	_, seq := aliasSeenWrite(st, "a", 4000)
-	carry := "4000^2000" + seqSuffix(seq) + ":" + r1
-	if got := get(); got != carry {
-		t.Fatalf("carry = %q, want %q", got, carry)
-	}
-	if at, ok := StandingOneHourPing(st, "a"); !ok || at != 2000 {
-		t.Fatalf("StandingOneHourPing = %d, %v", at, ok)
-	}
-	EndTouchTier(st, "a", r2)
-	if got := get(); got != carry {
-		t.Fatalf("another route's switch-off ended the carry: %q", got)
-	}
-	EndTouchTier(st, "a", r1)
-	if got := get(); got != "4000" {
-		t.Fatalf("record = %q, want a plain 4000", got)
-	}
-}
-
-// A tagged value is one more shape an older binary cannot read: it reads 0, which is never cold.
-func TestATaggedValueFailsOpenForAnOlderReader(t *testing.T) {
+// A value that an older version stamped with a route tag still reads: the time and the tier count, the tag is ignored.
+func TestATaggedValueFromAnOlderVersionStillReads(t *testing.T) {
 	for _, v := range []string{"1700000000000:1h:abcd1234", "1700000000000^1699999990000#7:abcd1234"} {
 		if _, err := strconv.ParseInt(v, 10, 64); err == nil {
 			t.Errorf("fixture: %q must not parse as a plain integer", v)
 		}
-		if got := parseSeenState([]byte(v)); got.tag != "abcd1234" || got.at != 1700000000000 {
+		if got := parseSeenState([]byte(v)); got.at != 1700000000000 {
 			t.Errorf("parse(%q) = %+v", v, got)
 		}
 	}
@@ -351,9 +295,28 @@ func TestARealRequestCarriesTheOneHourPingUntilConfirmed(t *testing.T) {
 	}
 }
 
+// standingOneHourPing reads the fact "the last touch was a 1-hour ping" out of a stored value, as the cold check does.
+func standingOneHourPing(st store.Store, alias string) (atMs int64, ok bool) {
+	if st == nil || alias == "" {
+		return 0, false
+	}
+	b, got := store.PeekValue(st, store.SeenPrefix+alias)
+	if !got {
+		return 0, false
+	}
+	v := parseSeenState(b)
+	switch {
+	case v.carriedAt > 0:
+		return v.carriedAt, true
+	case v.oneHour && v.at > 0:
+		return v.at, true
+	}
+	return 0, false
+}
+
 // The one record of the fact, read by every host reader. A plain value, an unreadable value and no value all say
 // "no ping": an unreadable record never reads as a tier. The time is the ping's, also under a carry.
-func TestStandingOneHourPingReadsTheOneRecord(t *testing.T) {
+func TestTheOneRecordOfAFreePingReadsByShape(t *testing.T) {
 	st := store.NewMemory(store.Options{})
 	put := func(v string) { st.Put(store.SeenPrefix+"a", []byte(v)) }
 	for _, tc := range []struct {
@@ -373,34 +336,18 @@ func TestStandingOneHourPingReadsTheOneRecord(t *testing.T) {
 		{"an empty value", "", 0, false},
 	} {
 		put(tc.v)
-		if at, ok := StandingOneHourPing(st, "a"); at != tc.at || ok != tc.ok {
-			t.Errorf("%s: StandingOneHourPing(%q) = %d, %v, want %d, %v", tc.name, tc.v, at, ok, tc.at, tc.ok)
+		if at, ok := standingOneHourPing(st, "a"); at != tc.at || ok != tc.ok {
+			t.Errorf("%s: standingOneHourPing(%q) = %d, %v, want %d, %v", tc.name, tc.v, at, ok, tc.at, tc.ok)
 		}
 	}
-	if _, ok := StandingOneHourPing(st, "other"); ok {
+	if _, ok := standingOneHourPing(st, "other"); ok {
 		t.Error("a missing record read as a ping")
 	}
-	if _, ok := StandingOneHourPing(nil, "a"); ok {
+	if _, ok := standingOneHourPing(nil, "a"); ok {
 		t.Error("a nil store read as a ping")
 	}
-	if _, ok := StandingOneHourPing(st, ""); ok {
+	if _, ok := standingOneHourPing(st, ""); ok {
 		t.Error("an empty alias read as a ping")
-	}
-}
-
-// Asking is not touching: the dashboard polls, and a poll must not renew the record's store lifetime. An older
-// clock that outlived its time would be read by the next cold check as a real, old touch.
-func TestStandingOneHourPingDoesNotSlideTheStoreLifetime(t *testing.T) {
-	clock := time.Unix(1_700_000_000, 0)
-	st := store.NewMemory(store.Options{TTLSeconds: 600})
-	st.SetClock(func() time.Time { return clock })
-	RecordCacheTouchAliasTier(st, "a", 1_000_000, true)
-	for range 5 { // 5 polls, 4 minutes apart: 20 minutes in all
-		clock = clock.Add(4 * time.Minute)
-		StandingOneHourPing(st, "a")
-	}
-	if _, ok := st.Get(store.SeenPrefix + "a"); ok {
-		t.Error("polling kept a record alive past its store lifetime")
 	}
 }
 
@@ -566,19 +513,19 @@ func TestAnOlderReaderReadsEveryNewShapeAsNotCold(t *testing.T) {
 	}
 	// And the values this version really writes, not only fixed strings.
 	st := store.NewMemory(store.Options{})
-	RecordCacheTouchAliasRoute(st, "a", now-1000, true, RouteTag("r"))
+	RecordCacheTouchAliasTier(st, "a", now-1000, true)
 	for step := 0; step < 2; step++ {
+		aliasSeenState(st, "a", now+int64(step)) // a real request over the ping: the carry
 		b, _ := st.Get(store.SeenPrefix + "a")
 		if at, carried, oneHour := previousParseSeenState(b); at != 0 || carried != 0 || oneHour {
 			t.Errorf("step %d: the v0.7.8 reader parsed the written value %q as %d, %d, %v", step, b, at, carried, oneHour)
 		}
-		aliasSeenState(st, "a", now+int64(step)) // a real request over the ping: the carry
 	}
 	// The shapes v0.7.8 writes read the same here.
 	for _, v := range []string{"1699999000000", "1699999000000:1h", "1699999000000^1699998000000"} {
 		at, carried, oneHour := previousParseSeenState([]byte(v))
 		got := parseSeenState([]byte(v))
-		if got.at != at || got.carriedAt != carried || got.oneHour != oneHour || got.tag != "" || got.seq != 0 {
+		if got.at != at || got.carriedAt != carried || got.oneHour != oneHour || got.seq != 0 {
 			t.Errorf("%q: this version reads %+v, v0.7.8 reads %d, %d, %v", v, got, at, carried, oneHour)
 		}
 	}
@@ -605,13 +552,13 @@ func TestTheShapesV078WritesReadTheSameAfterTheUpgrade(t *testing.T) {
 		st := store.NewMemory(store.Options{})
 		st.Put(store.SeenPrefix+"a", []byte(tc.value))
 		wantPing := tc.oneHour || tc.carried > 0
-		at, ok := StandingOneHourPing(st, "a")
+		at, ok := standingOneHourPing(st, "a")
 		wantAt := tc.at
 		if tc.carried > 0 {
 			wantAt = tc.carried
 		}
 		if ok != wantPing || (ok && at != wantAt) {
-			t.Errorf("%s: StandingOneHourPing = %d, %v, want %d, %v", tc.shape, at, ok, wantAt, wantPing)
+			t.Errorf("%s: standingOneHourPing = %d, %v, want %d, %v", tc.shape, at, ok, wantAt, wantPing)
 		}
 	}
 }

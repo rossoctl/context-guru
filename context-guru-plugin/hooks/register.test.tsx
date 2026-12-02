@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { REASON_CODES, cacheClock, showPing, signature, usd, view } from './model'
+import { REASON_CODES, cacheClock, signature, usd, view } from './model'
 
 const NOW = 1_800_000_000_000
 const entry = (end: number, extra = {}) => ({ end_ts: end, ttl_s: 300, prefix_tokens: 90000, rewrite_usd: 0.5, next_warm_usd: 0.06, next_cold_usd: 0.78, ...extra })
