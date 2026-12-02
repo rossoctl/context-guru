@@ -147,7 +147,10 @@ if [ "$scope" = changed ]; then
   while IFS= read -r f; do
     case $f in
       internal/record/*) record=1 ;;
-      *.go) if { git show "$head:$f"; git show "$base:$f"; } 2>/dev/null | grep -qE '^//go:build.*cg_record'; then record=1; fi ;;
+      # Read the file text into a variable, not a pipe: grep -q stops at the first match, the writer
+      # then dies of SIGPIPE, and pipefail reads that as "no tag" for a file over the pipe buffer.
+      *.go) src=$({ git show "$head:$f"; git show "$base:$f"; } 2>/dev/null || true)
+            if grep -qE '^//go:build.*cg_record' <<<"$src"; then record=1; fi ;;
     esac
   done <<<"$files"
   for p in "${race[@]+"${race[@]}"}"; do grep -qE "$RECORD_RE" <<<"$p" && recpk+=("$p"); done
@@ -161,7 +164,7 @@ if [ "$scope" != none ] && [ "$scope" != full ]; then
     p=$(pkgarg "$d")
     grep -qE "$TIER1_RE" <<<"$p" && continue
     if grep -qE '^\./bob-plugin(/|$)' <<<"$p"; then
-      printf '%s\n' "${race[@]+"${race[@]}"}" | grep -qE '^\./bob-plugin(/|$)' || continue
+      grep -qE '^\./bob-plugin(/|$)' <<<"$(printf '%s\n' "${race[@]+"${race[@]}"}")" || continue
     fi
     norace+=("$p")
   done <<<"$GODIRS"
