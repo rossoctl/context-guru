@@ -452,6 +452,7 @@ func TestSummarizeTriggerDefaultsAndTheirOptOut(t *testing.T) {
 		want := map[string]any{
 			"trigger.cache_state":      components.CacheStateAny,
 			"trigger.min_request_frac": summarizeDefaultRequestFrac,
+			"include_tool_calls":       true,
 		}
 		seen := map[string]bool{}
 		for _, f := range components.Fields("summarize") {

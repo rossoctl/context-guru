@@ -1,6 +1,7 @@
 package offload
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -40,8 +41,28 @@ func TestSummarizeIncludeToolCallsDefault(t *testing.T) {
 			if got := strings.Contains(traj, "<masked_tool_output>"); got == tc.want {
 				t.Fatalf("masked placeholder in the trajectory = %v, want %v:\n%s", got, !tc.want, traj)
 			}
+			// The prompt the model gets must match: the note that says the tool outputs were
+			// removed appears only when they were.
+			rec := &promptRecorder{}
+			if _, err := s.summarize(context.Background(), rec, spanWithToolOutput(out), ""); err != nil {
+				t.Fatalf("summarize: %v", err)
+			}
+			if got := strings.Contains(rec.prompt, summarizerMaskedNote); got == tc.want {
+				t.Fatalf("masked note in the prompt = %v, want %v", got, !tc.want)
+			}
+			if got := strings.Contains(rec.prompt, out); got != tc.want {
+				t.Fatalf("tool output in the prompt = %v, want %v", got, tc.want)
+			}
 		})
 	}
+}
+
+// promptRecorder is a model that keeps the prompt it was given.
+type promptRecorder struct{ prompt string }
+
+func (m *promptRecorder) Complete(_ context.Context, prompt string) (string, error) {
+	m.prompt = prompt
+	return "<summary>ran the tests; one fails in the parser</summary>", nil
 }
 
 func spanWithToolOutput(out string) []bschemas.ChatMessage {

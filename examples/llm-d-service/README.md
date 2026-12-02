@@ -244,8 +244,9 @@ The endpoint and credential are host settings, not component settings:
   then `CHEAP_MODEL_BASE`, the key (`CHEAP_MODEL_KEY` or its env fallback), and `CHEAP_MODEL_AUTH`
   (bearer vs x-api-key). With no model, `extract_llm`
   degrades to a deterministic line projection and `summarize` no-ops — the request still returns `200`.
-- **`summarize` output says tool outputs are "masked".** `include_tool_calls` defaults to `false`,
-  so the summarizer sees the transcript shape, not tool bodies. Set `include_tool_calls: true` to fold them in.
+- **`summarize` output says tool outputs are "masked".** The config sets `include_tool_calls: false`,
+  so the summarizer sees the transcript shape, not tool bodies. Remove the key, or set
+  `include_tool_calls: true` (the default), to fold them in.
 - **`/compact` never errors your caller.** Unparseable bodies, bodies without a `messages` array,
   or any component failure return the **original body with `200`** — the router's passthrough
   contract always holds.

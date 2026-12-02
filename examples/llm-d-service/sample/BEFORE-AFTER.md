@@ -193,6 +193,8 @@ A single input context ([`context.before.json`](context.before.json)) run throug
 
 ## AFTER — Config 3 — summarize (LLM: claude-haiku-4-5)
 
+> This sample was recorded when `include_tool_calls` defaulted to `false`, so the summary says the tool outputs were masked. With the current default (`true`), the summarizer sees the tool outputs.
+
 `11 → 4 messages, 2667 → 1298 bytes`
 
 ```

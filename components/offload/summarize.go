@@ -141,7 +141,8 @@ type summarizeConfig struct {
 	// every summarizer, not only this one: the larger the transcript, the longer a model that
 	// reasons by default (GLM-5.3 behind a vLLM gateway, for example) reasons before it writes,
 	// and when the reasoning fills the reply allowance the reply holds no text. The summary is
-	// then empty, and it is dropped without a counter. Tool outputs make the transcript several
+	// then empty, and it is dropped: the inline path counts it (gate summary_empty_reply), the
+	// async path (summarize_async.go) has no counter for it. Tool outputs make the transcript several
 	// times larger, so this default makes the case more frequent here, where the call gets
 	// cheapmodel.DefaultMaxTokens (4,096). cache_aware_summarizer meets it less often only
 	// because its call gets PrefixAskMaxTokens (16,000); a long enough reasoning reaches that
@@ -1130,8 +1131,8 @@ func init() {
 			Hint: "Minimum content tokens in the span before a summary is worth an LLM call."},
 		{Key: "resummarize_tokens", Type: components.FieldInt, Default: 6000,
 			Hint: "Once a summary exists, reuse it with no model call until the tail since that checkpoint grows past this many tokens. 0 = re-summarize every eligible turn."},
-		{Key: "include_tool_calls", Type: components.FieldBool,
-			Hint: "Include tool calls and their results in the trajectory handed to the summarizer."},
+		{Key: "include_tool_calls", Type: components.FieldBool, Default: true,
+			Hint: "true (the default) sends each tool output in the span to the summary call; false replaces each one with <masked_tool_output>. The tool calls themselves are never included."},
 		{Key: "custom_prompt", Type: components.FieldString,
 			Hint: "A deployment-specific instruction appended last to the summarizer prompt, inside a " +
 				"frame that gives it precedence over the trajectory. The ban on fabricating anything " +
