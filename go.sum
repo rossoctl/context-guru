@@ -102,8 +102,8 @@ github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0t
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/rossoctl/accountant v0.16.0 h1:TVBEmASoozlzSfePQGq3lEBLxhhygg41zkpBGBvOFYU=
 github.com/rossoctl/accountant v0.16.0/go.mod h1:AA9aM/QvO3AksXUGjOJiunMSxiZ1PqRsCxqKvq4IsrI=
-github.com/rossoctl/accountant/events v0.0.0-20261202142237-4b7b74ff3b9f h1:rDxH7lZ0JKthquXzzS6a26OpCZOHJu/bsJOKyeP9Lr4=
-github.com/rossoctl/accountant/events v0.0.0-20261202142237-4b7b74ff3b9f/go.mod h1:/y6szpomPX0b1p3KnROTdg8nONmeeBy0aiScmhg0JSw=
+github.com/rossoctl/accountant/events v0.18.0 h1:GZCnoSaGWvcIsw/tlP0OnVYEVwVq9GE0wDFmwJ4hS4Q=
+github.com/rossoctl/accountant/events v0.18.0/go.mod h1:/y6szpomPX0b1p3KnROTdg8nONmeeBy0aiScmhg0JSw=
 github.com/rossoctl/accountant/metrics v0.15.0 h1:qHkc2drF1adNgKvRUNkip029ZFkMB0rug2jzuvPrOes=
 github.com/rossoctl/accountant/metrics v0.15.0/go.mod h1:OtEYvVnZhMepTLXLTAXTFxf8fRAib/41vehHWKYO99o=
 github.com/spf13/cast v1.10.0 h1:h2x0u2shc1QuLHfxi+cTJvs30+ZAHOGRic8uyGTDWxY=
