@@ -251,6 +251,7 @@ T2=$root/scripts/dev/tier2-steps.sh
   for p in dash context-guru-plugin pkg/a internal/record; do printf 'package x\n//d\n' > $p/x.go; done; git commit -qam dashchange; git tag dashchange
   # A tagged file larger than the pipe buffer (#1637): grep -q stops at line 1 and a piped writer gets SIGPIPE.
   { printf '//go:build cg_record\npackage proxy\n'; head -c 200000 /dev/zero | tr '\0' 'x' | sed 's/^/\/\/ /'; echo; } > proxy/big.go; git add -A; git commit -qm bigtag; git tag bigtag
+  echo '// edit' >> proxy/big.go; git commit -qam bigedit; git tag bigedit
 ) >/dev/null 2>&1
 plan() { (cd "$t" && CG_TIMING_TESTS=0 bash "$T2" --plan --base "$1" --head "$2" 2>&1); }
 pchk() { # <name> <base> <head> <must-have...> : every text must be in the plan; a text starting with ! must not be
@@ -276,7 +277,9 @@ pchk testdata-maps-to-package embed testdata "scope: changed" "race packages: ./
 pchk script-file-is-changed testdata script "scope: changed" "=race packages: " "!race-changed"
 pchk record-off-for-untagged-change tagged untagged "race packages: ./proxy" "!race-record"
 pchk record-on-for-tagged-file gomod tagged "scope: changed" "race packages: ./proxy" "step race-record:" "-tags cg_record" "./proxy"
-pchk record-on-for-big-tagged-file dashchange bigtag "step race-record:" "-tags cg_record"
+pchk record-on-for-new-tagged-file dashchange bigtag "step race-record:" "-tags cg_record"
+# The file exists at the base: only SIGPIPE can fail the old code here.
+pchk record-on-for-big-tagged-file-at-base bigtag bigedit "step race-record:" "-tags cg_record"
 pchk record-on-for-internal-record untagged recbob "step race-record:" "-tags cg_record ./internal/record" "race packages: ./bob-plugin ./internal/record"
 pchk deleted-package-skipped delpkg delpkg "scope: none"
 pchk deleted-file-package-skipped recbob delpkg "scope: changed" "=race packages: " "!./leaf"

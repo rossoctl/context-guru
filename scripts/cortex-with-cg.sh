@@ -124,7 +124,9 @@ make -C "$src" cortex agentop PROFILE=full >"$work/build.log" 2>&1 || {
 
 built=$(cg_dep "$src/bin/cortex")
 [[ "$built" == "$cg_version" ]] || die "the built cortex has context-guru '${built:-none}', not $cg_version"
-go version -m "$src/bin/cortex" | grep -q include_plugin_contextguru ||
+# A variable, not a pipe into grep -q: an early exit would kill the writer with SIGPIPE under pipefail.
+buildinfo=$(go version -m "$src/bin/cortex")
+grep -q include_plugin_contextguru <<<"$buildinfo" ||
   die "the built cortex does not link the context-guru plugin"
 say "built cortex with context-guru $built"
 
