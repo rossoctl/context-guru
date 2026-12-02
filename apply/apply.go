@@ -455,7 +455,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			// to a tenant, and this runs before the session-bearing logger below exists.
 			logging.From(ctx).Error("context-guru: recovered from panic in BodyOpts; "+
 				"forwarding original request", "panic", r)
-			res = Result{Body: body, Trace: Trace{Limits: limitsOf(o)}}
+			res = Result{Body: body, Trace: Trace{Limits: limitsOf(o), Bypassed: bypass}}
 		}
 	}()
 	if schema.IsResponses(schema.WireFor(string(o.Provider), o.API)) {

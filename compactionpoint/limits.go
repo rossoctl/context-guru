@@ -13,10 +13,13 @@ const (
 	KindFractional Kind = "fractional"
 )
 
-// AbsoluteSource says whether a point from this source is an absolute number. It holds for every
-// point built by this package: Configured, ClientDefault and Operator carry Point.Abs.
-func (s Source) AbsoluteSource() bool {
-	return s == Configured || s == ClientDefault || s == Operator
+// Kind says how the point was stated: absolute when it carries Abs, else a fraction of the window.
+// It is the one place that classifies a Point. A host copies the answer and does not derive it.
+func (p Point) Kind() Kind {
+	if p.Abs > 0 {
+		return KindAbsolute
+	}
+	return KindFractional
 }
 
 // Limits is C for one request, as the library resolved it. A host copies it. It adds no rule.
@@ -34,15 +37,15 @@ type Limits struct {
 	WindowExact bool
 }
 
-// LimitsOf builds Limits from the resolved values. abs says C is an absolute number.
-func LimitsOf(window int, exact bool, tokens int, src Source, abs bool) Limits {
-	l := Limits{Tokens: max(tokens, 0), Source: src, Window: max(window, 0), WindowExact: exact}
+// LimitsOf builds Limits from the resolved values. kind is Point.Kind() of the point they came from.
+// A C of 0 has no kind. An unknown kind with a C is read as fractional: the fraction rule is the
+// careful one (it passes nothing with a guessed window).
+func LimitsOf(window int, exact bool, tokens int, src Source, kind Kind) Limits {
+	l := Limits{Tokens: max(tokens, 0), Source: src, Window: max(window, 0), WindowExact: exact, Kind: kind}
 	switch {
 	case l.Tokens == 0:
 		l.Kind = KindNone
-	case abs:
-		l.Kind = KindAbsolute
-	default:
+	case kind != KindAbsolute:
 		l.Kind = KindFractional
 	}
 	return l
@@ -50,7 +53,7 @@ func LimitsOf(window int, exact bool, tokens int, src Source, abs bool) Limits {
 
 // PointLimits is LimitsOf for a Point and the window it was resolved against.
 func PointLimits(window int, exact bool, p Point) Limits {
-	return LimitsOf(window, exact, p.Tokens(window), p.Source, p.Abs > 0)
+	return LimitsOf(window, exact, p.Tokens(window), p.Source, p.Kind())
 }
 
 // ForAccountant is the pair the accountant takes as RequestMeta.Window and

@@ -22,6 +22,8 @@ func TestLimitsForAccountant(t *testing.T) {
 		{"guessed window, absolute above it", 200000, false, abs(250000), KindAbsolute, 0, 250000},
 		{"unknown window, absolute", 0, false, abs(150000), KindAbsolute, 0, 150000},
 		{"nothing resolved", 0, false, Point{}, KindNone, 0, 0},
+		{"guessed window, auto-compact off", 200000, false, Point{Frac: 1, Source: Configured}, KindFractional, 0, 0},
+		{"exact window, auto-compact off", 200000, true, Point{Frac: 1, Source: Configured}, KindFractional, 200000, 0},
 	} {
 		l := PointLimits(c.window, c.exact, c.p)
 		w, cp := l.ForAccountant()
@@ -31,17 +33,76 @@ func TestLimitsForAccountant(t *testing.T) {
 	}
 }
 
-// LimitsOf with the source alone (what apply has) must agree with PointLimits for every point
-// this package builds.
-func TestLimitsOfSourceAgreesWithPoint(t *testing.T) {
-	for _, p := range []Point{
-		{Abs: 300000, Source: Configured}, {Abs: 300000, Source: ClientDefault}, {Abs: 300000, Source: Operator},
-		{Frac: 0.9, Source: Measured}, {Frac: 1, Source: Assumed}, {Frac: 1, Source: WindowFallback},
-	} {
-		want := PointLimits(200000, true, p)
-		got := LimitsOf(200000, true, p.Tokens(200000), p.Source, p.Source.AbsoluteSource())
-		if got != want {
-			t.Errorf("%s: LimitsOf %+v, PointLimits %+v", p.Source, got, want)
+// legacyPair is the rule #1607 shipped in accrec.ClientLimits, written out again here on purpose.
+func legacyPair(window int, exact bool, p Point) (w, cp int) {
+	known := exact && window > 0
+	if known {
+		w = window
+	}
+	switch {
+	case p.Abs > 0:
+		cp = p.Abs
+	case known:
+		cp = p.Tokens(window)
+	}
+	if known && cp >= window {
+		cp = 0
+	}
+	return w, max(cp, 0)
+}
+
+// Every Point a real constructor builds gives the legacy pair, on the route apply takes
+// (tokens, source and kind carried in Opts) and on the PointLimits route.
+func TestLimitsEveryConstructorKeepsTheLegacyPair(t *testing.T) {
+	type built struct {
+		name string
+		p    Point
+	}
+	var pts []built
+	add := func(name string, p Point, ok bool) {
+		if ok {
+			pts = append(pts, built{name, p})
+		}
+	}
+	for _, w := range []int{0, 200_000, 1_000_000} {
+		p, ok := ClaudeCode{EnvDisableAuto: "1"}.Resolve("claude-opus-5", w)
+		add("claude auto-compact off", p, ok)
+		p, ok = ClaudeCode{EnvWindow: "300000"}.Resolve("claude-opus-5", w)
+		add("claude window", p, ok)
+		p, ok = ClaudeCode{EnvPct: "50"}.Resolve("claude-haiku-4-5", w)
+		add("claude percent", p, ok)
+		p, ok = Bob{Read: true}.Resolve(w, 0)
+		add("bob default", p, ok)
+		p, ok = Bob{Read: true, Threshold: "0.7"}.Resolve(w, 400_000)
+		add("bob set", p, ok)
+		p, ok = Codex{Limit: "150000"}.Resolve(w)
+		add("codex", p, ok)
+		add("operator", Resolve("claude-opus-5", 300_000, w), true)
+		add("table haiku", For("claude-haiku-4-5"), true)
+		add("table opus", For("claude-opus-5"), true)
+		add("table unknown", For("some-model"), true)
+		add("recorded configured", Recorded("claude-opus-5", 250_000, string(Configured)), true)
+		add("recorded client default", Recorded("claude-opus-5", 250_000, string(ClientDefault)), true)
+		add("recorded none", Recorded("claude-opus-5", 0, ""), true)
+		add("zero", Point{}, true)
+	}
+	if len(pts) < 30 {
+		t.Fatalf("only %d points built", len(pts))
+	}
+	for _, b := range pts {
+		for _, w := range []int{0, 200_000, 1_000_000} {
+			for _, exact := range []bool{false, true} {
+				wantW, wantCP := legacyPair(w, exact, b.p)
+				viaPoint := PointLimits(w, exact, b.p)
+				viaOpts := LimitsOf(w, exact, b.p.Tokens(w), b.p.Source, b.p.Kind())
+				if viaPoint != viaOpts {
+					t.Errorf("%s w=%d exact=%v: PointLimits %+v, Opts route %+v", b.name, w, exact, viaPoint, viaOpts)
+				}
+				gotW, gotCP := viaOpts.ForAccountant()
+				if gotW != wantW || gotCP != wantCP {
+					t.Errorf("%s w=%d exact=%v: got (%d,%d), legacy (%d,%d)", b.name, w, exact, gotW, gotCP, wantW, wantCP)
+				}
+			}
 		}
 	}
 }

@@ -915,7 +915,8 @@ func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
 		Provider: provider, Body: body, Session: r.Header.Get("x-context-guru-session"), Tenant: tn.ID,
 		Models: models, Window: window, WindowExact: windowExact,
 		CompactionPoint: cpoint.Tokens(window), CompactionPointSource: string(cpoint.Source),
-		CacheMode: cacheMode, Tracker: h.tracker,
+		CompactionPointKind: cpoint.Kind(),
+		CacheMode:           cacheMode, Tracker: h.tracker,
 	}.Opts()
 	o.Bypass = apply.Bypassed(r.Header)
 	res := apply.BodyOpts(cp.llmCtx(r.Context()), pipe, tn.Store, o)
@@ -1395,6 +1396,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 					// figure — a second resolution is a second thing to keep in agreement.
 					compactionPoint:       cpoint.Tokens(window),
 					compactionPointSource: string(cpoint.Source),
+					compactionPointKind:   cpoint.Kind(),
 					rates:                 selfRates,
 					ratesFor:              ratesFor,
 					tn:                    tn,
