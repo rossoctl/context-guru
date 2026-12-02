@@ -78,7 +78,7 @@ func newTestPredRuntime(tenant string) (*predRuntime, *predCampaign) {
 	pc := &predCampaign{
 		tr:           predictive.NewTracker(),
 		pending:      map[string][]predPending{},
-		lastResolved: map[string]predPending{},
+		lastResolved: map[string]lastResolvedEntry{},
 	}
 	rt := &predRuntime{byTenant: map[string]*predCampaign{tenant: pc}}
 	return rt, pc
@@ -144,5 +144,111 @@ func TestPrevThreadTimingFirstTurnOnThreadWithRuntime(t *testing.T) {
 
 	if _, _, ok := pc.prevThreadTiming(session, thread, 1_000); ok {
 		t.Fatal("a thread's first turn must report ok=false, not a fabricated previous request")
+	}
+}
+
+// TestPrevThreadTimingAfterSweep is round-3 review finding 1 (GLM reviewer 1): sweepLocked removes
+// a stale pending entry without stashing it, unlike arrive. A thread that goes idle past
+// predResolveTTL, then gets swept, then gets a new request, must still see its true previous
+// request's timing — not an even-older stash, and not ok=false.
+func TestPrevThreadTimingAfterSweep(t *testing.T) {
+	pc := &predCampaign{pending: map[string][]predPending{}, lastResolved: map[string]lastResolvedEntry{}}
+	const key = "s\x00t"
+	turn1T0, turn1End := int64(1_000), int64(5_000)
+	pc.pending[key] = []predPending{{t0Ms: turn1T0, startMs: turn1T0, endMs: turn1End}}
+
+	// The thread sits idle past predResolveTTL; sweepLocked purges turn 1.
+	sweepAt := turn1End + predResolveTTL.Milliseconds() + 1_000
+	pc.sweepLocked(sweepAt)
+	if n := len(pc.pending[key]); n != 0 {
+		t.Fatalf("pending still has %d entries after the sweep, want 0", n)
+	}
+
+	// Turn 2 appends its own entry.
+	turn2T0, turn2End := sweepAt+1_000, sweepAt+5_000
+	pc.pending[key] = append(pc.pending[key], predPending{t0Ms: turn2T0, startMs: turn2T0, endMs: turn2End})
+
+	gotT0, gotEnd, ok := pc.prevThreadTiming("s", "t", turn2T0)
+	if !ok {
+		t.Fatal("prevThreadTiming = ok=false, want turn 1's timing from lastResolved (stashed by the sweep)")
+	}
+	if gotT0 != turn1T0 || gotEnd != turn1End {
+		t.Errorf("prevThreadTiming = (%d, %d), want turn 1's (%d, %d)", gotT0, gotEnd, turn1T0, turn1End)
+	}
+}
+
+// TestPrevThreadTimingAfterSessionEnded is the sessionEnded half of the same round-3 finding.
+func TestPrevThreadTimingAfterSessionEnded(t *testing.T) {
+	rt, pc := newTestPredRuntime("tenant")
+	const session, thread = "s", "t"
+	key := session + "\x00" + thread
+
+	turn1T0, turn1End := int64(1_000), int64(5_000)
+	pc.mu.Lock()
+	pc.pending[key] = []predPending{{t0Ms: turn1T0, startMs: turn1T0, endMs: turn1End}}
+	pc.mu.Unlock()
+
+	// A SessionEnd signal resolves every open decision of the session (zero cutoff).
+	rt.sessionEnded("tenant", session, time.UnixMilli(turn1End+1_000), time.Time{})
+	pc.mu.Lock()
+	if n := len(pc.pending[key]); n != 0 {
+		t.Fatalf("pending still has %d entries after sessionEnded, want 0", n)
+	}
+	pc.mu.Unlock()
+
+	turn2T0, turn2End := turn1End+10_000, turn1End+15_000
+	pc.mu.Lock()
+	pc.pending[key] = append(pc.pending[key], predPending{t0Ms: turn2T0, startMs: turn2T0, endMs: turn2End})
+	pc.mu.Unlock()
+
+	gotT0, gotEnd, ok := pc.prevThreadTiming(session, thread, turn2T0)
+	if !ok {
+		t.Fatal("prevThreadTiming = ok=false, want turn 1's timing from lastResolved (stashed by sessionEnded)")
+	}
+	if gotT0 != turn1T0 || gotEnd != turn1End {
+		t.Errorf("prevThreadTiming = (%d, %d), want turn 1's (%d, %d)", gotT0, gotEnd, turn1T0, turn1End)
+	}
+}
+
+// TestLastResolvedEvictedAfterTTL is round-3 review finding 2 (reviewer 2 / claude): lastResolved
+// must not grow for the life of a campaign. An entry is evicted predResolveTTL after it was
+// STASHED, not after the resolved request's own endMs.
+func TestLastResolvedEvictedAfterTTL(t *testing.T) {
+	pc := &predCampaign{pending: map[string][]predPending{}, lastResolved: map[string]lastResolvedEntry{}}
+	const key = "s\x00t"
+
+	stashAt := int64(1_000)
+	pc.stashResolvedLocked(key, predPending{t0Ms: 0, endMs: 500}, stashAt)
+	if _, ok := pc.lastResolved[key]; !ok {
+		t.Fatal("stashResolvedLocked did not write the entry")
+	}
+
+	// Just under the TTL since it was stashed: still present.
+	pc.sweepLastResolvedLocked(stashAt + predResolveTTL.Milliseconds() - 1)
+	if _, ok := pc.lastResolved[key]; !ok {
+		t.Fatal("entry evicted before its TTL (measured from when it was stashed) elapsed")
+	}
+
+	// Past the TTL since it was stashed: evicted.
+	pc.sweepLastResolvedLocked(stashAt + predResolveTTL.Milliseconds() + 1)
+	if _, ok := pc.lastResolved[key]; ok {
+		t.Fatal("entry was not evicted after its TTL elapsed")
+	}
+}
+
+// TestLastResolvedSurvivesTheSweepThatStashedIt: a thread swept for sitting idle past
+// predResolveTTL (its endMs is already "expired" by that same TTL) must still get a fresh grace
+// window once stashed -- the sweep that stashes it must not also be the sweep that evicts it.
+func TestLastResolvedSurvivesTheSweepThatStashedIt(t *testing.T) {
+	pc := &predCampaign{pending: map[string][]predPending{}, lastResolved: map[string]lastResolvedEntry{}}
+	const key = "s\x00t"
+	endMs := int64(1_000)
+	pc.pending[key] = []predPending{{t0Ms: 0, startMs: 0, endMs: endMs}}
+
+	sweepAt := endMs + predResolveTTL.Milliseconds() + 1 // old enough for sweepLocked to purge it
+	pc.sweepLocked(sweepAt)                              // stashes, then calls sweepLastResolvedLocked(sweepAt) itself
+
+	if _, ok := pc.lastResolved[key]; !ok {
+		t.Fatal("the entry sweepLocked just stashed was evicted in the same pass -- it never got a grace window")
 	}
 }

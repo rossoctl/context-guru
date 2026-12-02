@@ -165,17 +165,26 @@ type predCampaign struct {
 	mu      sync.Mutex
 	stats   shadowStats
 	pending map[string][]predPending // per thread, one entry per decided request: overlapping requests on a thread each keep their own
-	// lastResolved is, per thread, the newest entry arrive() has purged from pending (a response
-	// that had already ended by the time the next request arrived). On a normal, non-overlapping
-	// thread this is the ONLY place the previous request's §6.4 t0/end survive once the next
-	// request's own arrive() purges pending — see prevThreadTiming (events Sub-plan B, PR #1628
-	// round-2 review). Written in arrive(), never removed (a thread that goes quiet keeps its last
-	// resolved entry here indefinitely; this is bounded by the number of distinct threads, the same
-	// as pending itself).
-	lastResolved map[string]predPending
+	// lastResolved is, per thread, the newest entry that has left pending (via arrive, sweepLocked
+	// or sessionEnded — every removal site stashes here, via stashResolvedLocked). On a normal,
+	// non-overlapping thread this is the ONLY place the previous request's §6.4 t0/end survive once
+	// the next request's own arrive() purges pending — see prevThreadTiming (events Sub-plan B, PR
+	// #1628 rounds 2-3 review). Each entry remembers when it was stashed (stashedAtMs, NOT the
+	// resolved request's own endMs: a thread swept after sitting idle past predResolveTTL would
+	// otherwise be stashed already-expired and evicted on the very next sweep before any request
+	// could read it) and sweepLastResolvedLocked evicts it predResolveTTL after that, so this does
+	// not grow for the life of the campaign the way an earlier version of this code did.
+	lastResolved map[string]lastResolvedEntry
 	npend        int
 	calls        int
 	logf         *os.File
+}
+
+// lastResolvedEntry is a predPending plus when stashResolvedLocked wrote it — see
+// predCampaign.lastResolved.
+type lastResolvedEntry struct {
+	predPending
+	stashedAtMs int64
 }
 
 // predDecision is what record() needs back.
@@ -275,7 +284,7 @@ func (rt *predRuntime) load(id string) error {
 	if m.Mode == campaignModeOff {
 		return nil
 	}
-	pc := &predCampaign{meta: m, spec: spec, model: model, tr: predictive.NewTracker(), pending: map[string][]predPending{}, lastResolved: map[string]predPending{}}
+	pc := &predCampaign{meta: m, spec: spec, model: model, tr: predictive.NewTracker(), pending: map[string][]predPending{}, lastResolved: map[string]lastResolvedEntry{}}
 	if f, err := os.OpenFile(filepath.Join(rt.dir, id, "shadow.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		pc.logf = f
 	}
@@ -330,20 +339,7 @@ func (rt *predRuntime) arrive(tenantID, session, thread string, now time.Time) *
 		if p.endMs <= ms {
 			pc.npend--
 			pc.resolveLocked(p, float64(ms-p.endMs)/1000, true)
-			// Stash it before it's gone: this may be the only record of "the previous request's
-			// §6.4 t0/end" this thread will ever have once the current request appends its own
-			// entry (prevThreadTiming, events Sub-plan B). Entries purge in ascending t0Ms order
-			// (append order), so the last one purged in this loop is the newest.
-			if prev, ok := pc.lastResolved[key]; !ok || p.t0Ms >= prev.t0Ms {
-				if pc.lastResolved == nil {
-					// Defensive, not the normal path: the real constructor (newCampaign) makes
-					// this map up front. Some tests build a predCampaign literal directly without
-					// it; lazy-init here rather than require every such site to know about a map
-					// this method is the only writer of.
-					pc.lastResolved = map[string]predPending{}
-				}
-				pc.lastResolved[key] = p
-			}
+			pc.stashResolvedLocked(key, p, ms)
 		} else {
 			keep = append(keep, p)
 		}
@@ -354,6 +350,40 @@ func (rt *predRuntime) arrive(tenantID, session, thread string, now time.Time) *
 		pc.pending[key] = keep
 	}
 	return a
+}
+
+// stashResolvedLocked keeps p as thread key's "last resolved" entry, for prevThreadTiming's
+// fallback (events Sub-plan B, PR #1628), whenever p is newer than whatever is already stashed.
+// Call this at every place pc.pending loses an entry — arrive, sweepLocked, sessionEnded — not
+// only arrive: on a normal, non-overlapping thread, arrive is the only removal that ever has a
+// true "previous request" to offer (the entry is still fresh), but a thread that also goes
+// through sweepLocked or sessionEnded before its next request must still have ITS last entry
+// stashed, or prevThreadTiming's fallback returns an older, wrong request instead (round-3
+// review finding). Caller holds pc.mu.
+func (pc *predCampaign) stashResolvedLocked(key string, p predPending, nowMs int64) {
+	if prev, ok := pc.lastResolved[key]; ok && p.t0Ms < prev.t0Ms {
+		return
+	}
+	if pc.lastResolved == nil {
+		// Defensive, not the normal path: the real constructor (newCampaign) makes this map up
+		// front. Some tests build a predCampaign literal directly without it.
+		pc.lastResolved = map[string]lastResolvedEntry{}
+	}
+	pc.lastResolved[key] = lastResolvedEntry{predPending: p, stashedAtMs: nowMs}
+}
+
+// sweepLastResolvedLocked evicts a lastResolved entry predResolveTTL after it was WRITTEN (not
+// after the resolved request's own endMs — a thread that sweepLocked just purged for sitting idle
+// past predResolveTTL would otherwise be stashed already-expired and evicted on the very next
+// sweep, before any request had a chance to read it; this must give it a fresh grace window
+// instead). Without this, lastResolved grows for the life of the campaign, one entry per distinct
+// thread ever seen (round-3 review finding). Call this alongside sweepLocked, under pc.mu.
+func (pc *predCampaign) sweepLastResolvedLocked(nowMs int64) {
+	for key, e := range pc.lastResolved {
+		if nowMs-e.stashedAtMs > predResolveTTL.Milliseconds() {
+			delete(pc.lastResolved, key)
+		}
+	}
 }
 
 // resolveLocked scores one decision in closed form: ping j starts at j*x - u + late after the response end, fires if the conversation has not returned yet,
@@ -396,6 +426,7 @@ func (pc *predCampaign) sweepLocked(nowMs int64) {
 			if nowMs-p.endMs > predResolveTTL.Milliseconds() {
 				pc.npend--
 				pc.resolveLocked(p, 0, false)
+				pc.stashResolvedLocked(k, p, nowMs)
 			} else {
 				keep = append(keep, p)
 			}
@@ -406,6 +437,7 @@ func (pc *predCampaign) sweepLocked(nowMs int64) {
 			pc.pending[k] = keep
 		}
 	}
+	pc.sweepLastResolvedLocked(nowMs)
 }
 
 // decide runs the campaign for one finished response. ok=false means no campaign applies (the caller proceeds exactly as before).
@@ -621,6 +653,7 @@ func (rt *predRuntime) sessionEnded(tenantID, session string, now, cutoff time.T
 			}
 			pc.npend--
 			pc.resolveStopLocked(p, 0, false, float64(now.UnixMilli()-p.endMs)/1000)
+			pc.stashResolvedLocked(key, p, now.UnixMilli())
 		}
 		if len(keep) == 0 {
 			delete(pc.pending, key)
