@@ -1,7 +1,6 @@
 package keepalive
 
 import (
-	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -11,7 +10,6 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/apply"
-	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/store"
 	"github.com/tidwall/gjson"
 )
@@ -343,9 +341,6 @@ func TestNoOneHourPingOnAnyWait(t *testing.T) {
 			if n := k.Sweep(start.Add(480 * time.Second)); n < 1 && tc.name != "a person" {
 				t.Errorf("no second ping for %s (%d)", tc.name, n)
 			}
-			if got := k.Stats().SweepOneHour; got != 0 {
-				t.Errorf("SweepOneHour = %d, want 0", got)
-			}
 		})
 	}
 }
@@ -546,46 +541,6 @@ func TestAManualPressOnAThreadThatWroteAtOneHourKeepsTheHour(t *testing.T) {
 	if !apply.AllBreakpointsAskExtendedTTL(fd.sent[len(fd.sent)-1].Body) {
 		t.Errorf("the press carried 5-minute markers on a 1-hour entry: %s", fd.sent[len(fd.sent)-1].Body)
 	}
-}
-
-// The deprecated API stays callable and inert, so Cortex (pinned to v0.7.11) builds and runs against it.
-func TestDeprecatedOneHourAPIsAreInert(t *testing.T) {
-	k, _, clock := testKeeper(t)
-	if k.ReadSetsTTL(bschemas.Anthropic, "", "/v1/messages", "aws/claude-opus-5-5", true) {
-		t.Error("ReadSetsTTL returned true")
-	}
-	var nilK *Keeper
-	if nilK.ReadSetsTTL(bschemas.Anthropic, "", "/v1/messages", "m", true) {
-		t.Error("a nil keeper's ReadSetsTTL returned true")
-	}
-	if got := k.OneHourTouches("t1", true, "sess-1"); len(got) != 0 {
-		t.Errorf("OneHourTouches = %v, want none", got)
-	}
-	if k.OneHourTouchLive(sess1) {
-		t.Error("OneHourTouchLive returned true")
-	}
-	if _, ok := k.StoreOffPing("alias"); ok {
-		t.Error("StoreOffPing found a ping")
-	}
-	if got := ManualPingBlock(false, clock.now(), time.Hour, clock.now()); got != "" {
-		t.Errorf("ManualPingBlock = %q", got)
-	}
-	// Options.RouteStore is accepted and ignored: the keeper writes nothing to it.
-	st := store.NewMemory(store.Options{})
-	k2, _, _ := testKeeperWith(t, func(o *Options) { o.RouteStore = st })
-	start := clock.now()
-	recordWait(k2, onWaitPolicy(), sess1, start, "end_turn", nil)
-	k2.Sweep(start.Add(240 * time.Second))
-	if _, ok := store.PeekValue(st, store.RouteProofPrefix+oneHourKeyOf()); ok {
-		t.Error("the keeper wrote a route proof")
-	}
-	// The components API still works.
-	ctx, ask := components.WithOneHourMarkers(t.Context())
-	components.NoteOneHour(ctx, true)
-	if !ask.AllRelabelled() {
-		t.Error("WithOneHourMarkers and NoteOneHour no longer work together")
-	}
-	_ = errors.Is(ErrAtOneHour, ErrAtOneHour)
 }
 
 // waitKeeper is testKeeper with the host's open-task counts set.

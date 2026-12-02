@@ -316,11 +316,9 @@ facts:
   entry, and a cold-only cut made the provider write the whole prefix again.
 
 That value is the **only** record of the fact "the last touch of this thread was a 1-hour ping" (#1365).
-Since v0.7.12 the keeper sends no 1-hour ping on its own (the 1-hour-on-wait probe and its free ping are gone:
-the read switch keeps the entry on Haiku 5.5 but not on Opus 5.5). A ping whose body carries 1-hour markers still
-comes from a manual press on a thread that wrote at 1 hour. `apply.StandingOneHourPing` and
-`apply.LiveOneHourPing` read the record, and the cold check reads the same value. The keeper's index of
-thread to alias is empty and is removed in the release after v0.7.12. Each event writes the store record once:
+The keeper sends no 1-hour ping on its own (the read switch keeps the entry on Haiku 5.5 but not on Opus 5.5). A ping whose body carries 1-hour markers still
+comes from a manual press on a thread that wrote at 1 hour. `apply.StandingOneHourPing` reads the record, and the cold
+check reads the same value. Each event writes the store record once:
 
 | Event | Write |
 | --- | --- |

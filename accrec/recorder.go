@@ -331,15 +331,7 @@ type RecordIn struct {
 	HasParent        bool
 	Provider         bschemas.ModelProvider
 	Route            string
-	// Endpoint is ignored.
-	//
-	// Deprecated: since v0.7.12 nothing reads it. Removed in the release after v0.7.12 (N+1).
-	Endpoint string
-	// ReadSets is ignored: the recorder never sets Provider.ReadSetsTTL.
-	//
-	// Deprecated: removed in the release after v0.7.12 (N+1).
-	ReadSets func(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool
-	Pings    *PingStore
+	Pings            *PingStore
 }
 
 // RecordOut is what Record decided. NoResult is set only when the request books no figure (a deferral that
@@ -366,8 +358,6 @@ func (s *Recorder) Record(req *accountant.Request, in RecordIn) RecordOut {
 	out.NoResult = noResult
 	ops := append(append([]accountant.Operation(nil), in.Ops...), EnvelopeOpsFor(in.Client, billed, in.PreDefer)...)
 	facts := EntryFacts(in.Provider, in.Meta.Model, in.Forwarded, in.Pings, in.Meta.Session, t)
-	// Provider.ReadSetsTTL stays false: a 5-minute to 1-hour read does not keep the entry on every model (it
-	// does on Haiku 5.5, not on Opus 5.5), and the keeper sends no such ping any more.
 	out.Facts = facts
 	s.End(req, t, billed, ops, facts)
 	return out

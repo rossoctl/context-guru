@@ -211,9 +211,6 @@ type kaArrival struct {
 	// refreshedAt is when the provider's entry was last known refreshed: the previous real
 	// request's start, or the start of the last ping that READ or WROTE the cache. Zero when no entry.
 	refreshedAt time.Time
-	// refreshedOneHour: the last touch was a free 1-hour ping that still counts, so the entry is at the
-	// 1-hour tier whatever tier its last write was billed at (#1350). A fact the proxy passes on.
-	refreshedOneHour bool
 }
 
 // arriveAt is arrive plus the instant the provider's entry was last refreshed. The cache-miss
@@ -225,8 +222,7 @@ func (k *keeper) arriveAt(tenant, session, threadID string) kaArrival {
 	}
 	key := keepalive.Key{Tenant: tenant, Session: session, Thread: threadID}
 	pings, refreshed, tag, refreshedAt := k.Keeper.ArriveAt(key)
-	return kaArrival{pings: pings, refreshed: refreshed, strategyID: tag, refreshedAt: refreshedAt,
-		refreshedOneHour: k.Keeper.OneHourTouchLive(key)}
+	return kaArrival{pings: pings, refreshed: refreshed, strategyID: tag, refreshedAt: refreshedAt}
 }
 
 func (k *keeper) retireSession(tenant, session string) {
@@ -438,7 +434,7 @@ func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *T
 		Usage: keepalive.Usage{FreshInput: u.FreshInput, CacheRead: u.CacheRead,
 			CacheWrite: u.CacheWrite, Output: u.Output, CacheWrite1h: u.CacheWrite1h,
 			StopReason: u.StopReason},
-		UsageOK: usageOK, PrefixRewritten: u.PrefixRewritten, ToolUseNames: u.ToolUseNames, ToolUseIncomplete: u.ToolUseIncomplete, OpenTasks: open, Policy: pol, Tag: applied, Identity: cl, Preset: tn.Preset,
+		UsageOK: usageOK, ToolUseNames: u.ToolUseNames, ToolUseIncomplete: u.ToolUseIncomplete, OpenTasks: open, Policy: pol, Tag: applied, Identity: cl, Preset: tn.Preset,
 		Header: r.Header, Store: tn.Store, Emitter: tn.Pipe.Emitter(),
 		Hold: func() dispatch.Ref { return k.d.hold(key, up, r.Header) }}
 	plan := &keepalive.PlanInForce{}
@@ -562,20 +558,6 @@ func (h *Handler) KeepAlivePingStates(tenantID string, allTenants bool, session 
 	out := make(map[string]dash.PingState, len(in))
 	for th, s := range in {
 		out[th] = dash.PingState{Pingable: s.Pingable, Reason: s.Reason}
-	}
-	return out
-}
-
-// KeepAliveOneHourTouches is the keeper's per-thread "the last touch was a free 1-hour ping" facts for one
-// session (dash.API.SetOneHourTouches), so /api/cachestate can count the clock an hour from the ping (#1243).
-func (h *Handler) KeepAliveOneHourTouches(tenantID string, allTenants bool, session string) map[string]dash.OneHourTouch {
-	if h == nil || h.keeper == nil || session == "" {
-		return nil
-	}
-	in := h.keeper.Keeper.OneHourTouches(tenantID, allTenants, session)
-	out := make(map[string]dash.OneHourTouch, len(in))
-	for th, t := range in {
-		out[th] = dash.OneHourTouch{AtMS: t.At.UnixMilli(), Proven: t.Proven}
 	}
 	return out
 }

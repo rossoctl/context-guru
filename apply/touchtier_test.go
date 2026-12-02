@@ -286,24 +286,23 @@ func TestEntryLifetimeIsTheOneDecision(t *testing.T) {
 	}
 }
 
-// The miss attribution reads the lifetime through BilledLifetimeMs: the proxy passes two facts, the tier the last
-// write was billed at and whether the last touch was a live free 1-hour ping, and apply decides. Either one says 1
-// hour. A minimum (OpenAI GPT-5.6) is not an exact lifetime: 0 for all four.
-func TestBilledLifetimeMsDecidesFromTheTwoFacts(t *testing.T) {
+// The miss attribution reads the lifetime through BilledLifetimeMs: the proxy passes the tier the last write was
+// billed at, and apply decides. A minimum (OpenAI GPT-5.6) is not an exact lifetime: 0 for both.
+func TestBilledLifetimeMsDecidesFromTheBilledTier(t *testing.T) {
 	const m5, h1 = int64(300_000), int64(3_600_000)
 	for _, tc := range []struct {
 		provider bschemas.ModelProvider
 		model    string
-		want     [4]int64 // billed false/refreshed false, false/true, true/false, true/true
+		want     [2]int64 // billed false, billed true
 	}{
-		{bschemas.Anthropic, "claude-sonnet-5", [4]int64{m5, h1, h1, h1}},
-		{bschemas.Bedrock, "aws/claude-sonnet-5", [4]int64{m5, h1, h1, h1}},
-		{bschemas.OpenAI, "gpt-5.6", [4]int64{0, 0, 0, 0}},
+		{bschemas.Anthropic, "claude-sonnet-5", [2]int64{m5, h1}},
+		{bschemas.Bedrock, "aws/claude-sonnet-5", [2]int64{m5, h1}},
+		{bschemas.OpenAI, "gpt-5.6", [2]int64{0, 0}},
 	} {
 		for i, w := range tc.want {
-			billed, refreshed := i >= 2, i%2 == 1
-			if got := BilledLifetimeMs(tc.provider, tc.model, billed, refreshed); got != w {
-				t.Errorf("BilledLifetimeMs(%s, %s, billed=%v, refreshed=%v) = %d, want %d", tc.provider, tc.model, billed, refreshed, got, w)
+			billed := i == 1
+			if got := BilledLifetimeMs(tc.provider, tc.model, billed); got != w {
+				t.Errorf("BilledLifetimeMs(%s, %s, billed=%v) = %d, want %d", tc.provider, tc.model, billed, got, w)
 			}
 		}
 	}
@@ -386,22 +385,6 @@ func TestStandingOneHourPingReadsTheOneRecord(t *testing.T) {
 	}
 	if _, ok := StandingOneHourPing(st, ""); ok {
 		t.Error("an empty alias read as a ping")
-	}
-}
-
-// LiveOneHourPing asks the one lifetime function: an hour on Anthropic, and no longer.
-func TestLiveOneHourPingEndsWithTheHour(t *testing.T) {
-	st := store.NewMemory(store.Options{})
-	RecordCacheTouchAliasTier(st, "a", 1_000_000, true)
-	hour := time.Hour.Milliseconds()
-	for _, tc := range []struct {
-		now  int64
-		live bool
-	}{{1_000_000 + 1, true}, {1_000_000 + hour - 1, true}, {1_000_000 + hour, false}, {1_000_000 + 2*hour, false}} {
-		at, live := LiveOneHourPing(st, "a", bschemas.Anthropic, "claude-sonnet-5", tc.now)
-		if live != tc.live || (live && at != 1_000_000) {
-			t.Errorf("at +%d ms: live=%v at=%d, want live=%v", tc.now-1_000_000, live, at, tc.live)
-		}
 	}
 }
 
@@ -630,70 +613,5 @@ func TestTheShapesV078WritesReadTheSameAfterTheUpgrade(t *testing.T) {
 		if ok != wantPing || (ok && at != wantAt) {
 			t.Errorf("%s: StandingOneHourPing = %d, %v, want %d, %v", tc.shape, at, ok, wantAt, wantPing)
 		}
-	}
-}
-
-// #1350 with the store off. The host's FreePing is asked ONLY when the store keeps nothing: with a real store the
-// stored clock is the one record, and a host that answers anyway must not move the verdict. With no store it makes
-// a cold verdict warm inside the ping's hour, never past it, and a panic in it reads "no ping".
-func TestFreePingIsAskedOnlyWhenTheStoreKeepsNothing(t *testing.T) {
-	base := time.Unix(1_700_000_000, 0)
-	pingAt := base.Add(4 * time.Minute).UnixMilli()
-	run := func(st store.Store, hook func(alias string) (int64, bool), returnAt time.Duration) (cold bool) {
-		var seen []bool
-		pipe := components.NewPipeline([]components.Component{coldSpy{&seen}}, nil)
-		tr := modes.NewTracker(0)
-		do := func(at time.Duration) {
-			BodyOpts(context.Background(), pipe, st, Opts{Provider: bschemas.Anthropic, Body: touchTierBody, Tracker: tr,
-				Tenant: "t", Now: base.Add(at), FreePing: hook})
-		}
-		do(0)
-		seen = nil
-		do(returnAt)
-		return seen[len(seen)-1]
-	}
-	var calls int
-	wantAlias := TouchAliasFor("t", touchTierBody, bschemas.Anthropic)
-	hook := func(alias string) (int64, bool) {
-		if alias != wantAlias {
-			t.Errorf("the hook was asked for alias %q, want the request's own %q", alias, wantAlias)
-		}
-		calls++
-		return pingAt, true
-	}
-	m := time.Minute
-	// No store: warm 13 minutes after the first request, and cold again past the ping's hour and the margin.
-	for _, st := range []store.Store{store.Nop{}, nil} {
-		calls = 0
-		if run(st, hook, 13*m) {
-			t.Errorf("%T: a cold verdict inside the free ping's hour", st)
-		}
-		if calls == 0 {
-			t.Errorf("%T: the hook was never asked", st)
-		}
-		if !run(st, hook, 4*m+60*m+70*time.Second) {
-			t.Errorf("%T: warm past the ping's hour and the margin", st)
-		}
-		if !run(st, nil, 13*m) {
-			t.Errorf("%T: with no hook the verdict must stay cold (the old behavior)", st)
-		}
-		if !run(st, func(string) (int64, bool) { panic("hook") }, 13*m) {
-			t.Errorf("%T: a panicking hook must read as no ping", st)
-		}
-		if !run(st, func(string) (int64, bool) { return 0, false }, 13*m) {
-			t.Errorf("%T: a hook that says no ping must leave the verdict cold", st)
-		}
-		// A ping from the future of this request is no evidence.
-		if !run(st, func(string) (int64, bool) { return base.Add(time.Hour).UnixMilli(), true }, 13*m) {
-			t.Errorf("%T: a ping later than the request counted", st)
-		}
-	}
-	// A real store: never asked, and the verdict is the store's own (cold: nothing stored a ping).
-	calls = 0
-	if !run(store.NewMemory(store.Options{}), hook, 13*m) {
-		t.Error("a real store: the hook moved the verdict")
-	}
-	if calls != 0 {
-		t.Errorf("a real store: the hook was asked %d times", calls)
 	}
 }

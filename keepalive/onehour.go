@@ -38,16 +38,6 @@ type oneHourRouteState struct {
 	off bool
 }
 
-// ReadSetsTTL always returns false.
-//
-// Deprecated: since v0.7.12 nothing proves that a read sets the entry's TTL: the 5-minute to 1-hour read
-// switch is a read on Haiku 5.5 and a cold rebuild on Opus 5.5. The proxy no longer sets
-// Provider.ReadSetsTTL. The method stays so that a host (Cortex) that calls it still builds. It is removed in
-// the release after v0.7.12 (N+1). Nil-safe.
-func (k *Keeper) ReadSetsTTL(provider bschemas.ModelProvider, endpoint, route, model string, pinged bool) bool {
-	return false
-}
-
 // oneHourSwitchOff turns the route off for the life of the process, with one WARN.
 func (k *Keeper) oneHourSwitchOff(rk string, provider bschemas.ModelProvider, route, endpoint, model, why string, kv ...any) {
 	k.mu.Lock()
@@ -61,56 +51,11 @@ func (k *Keeper) oneHourSwitchOff(rk string, provider bschemas.ModelProvider, ro
 	}
 	first := !st.off
 	st.off = true
-	// The pings this route gave no longer count. The one record is the store's, so ending it there ends it for
-	// the cold check, the dashboard and the manual ping at once.
-	var ended []oneHourThread
-	for _, t := range k.oneHourThreads {
-		if t.route == rk {
-			ended = append(ended, t)
-		}
-	}
 	k.mu.Unlock()
-	for _, t := range ended {
-		apply.EndTouchTier(t.st, t.alias, apply.RouteTag(t.route))
-	}
 	if first {
 		slog.Warn("context-guru: no more 1-hour writes on this route; the threads fall back to the plain schedule: "+why,
 			append([]any{"provider", string(provider), "route", route, "endpoint", endpoint, "model", model}, kv...)...)
 	}
-}
-
-// oneHourThread is the index entry of a thread whose ping was a free 1-hour ping: WHERE the one record of the fact
-// lives (the store and the alias) and which route made the ping. It holds no tier and no time, so it cannot
-// disagree with the store: a reader asks the store (apply.LiveOneHourPing) and uses the entry only to find it.
-// Metadata only.
-type oneHourThread struct {
-	key   Key
-	route string
-	// provider and model give the lifetime (apply.EntryLifetime), so no duration is stored.
-	provider bschemas.ModelProvider
-	model    string
-	// st and alias are the record: cg:seen:<alias>, "<ms>:1h" or "<ms>^<pingMs>".
-	st    store.Store
-	alias string
-	// storeOffAt is the time of the ping, in milliseconds, ONLY when the store keeps nothing (store.Keeps is
-	// false: storage switched off, or a host with no store). Then there is no stored record to read, and the keeper
-	// answers as it did before the store was the one record: from this. With a real store it is always 0, and the
-	// store alone says the tier and the time (a test pins it). It is a fallback for a store that holds nothing,
-	// never a second opinion next to a store that does.
-	storeOffAt int64
-}
-
-// standing is the time of the live free 1-hour ping the store holds for this thread, asked of the one function.
-func (t oneHourThread) standing(now time.Time) (atMs int64, live bool) {
-	if !store.Keeps(t.st) {
-		// Storage is off: nothing was stored, so nothing can be read. The ping time kept at the ping stands for
-		// the hour, as before. The same lifetime function decides when it ends.
-		if t.storeOffAt <= 0 || now.UnixMilli() >= t.storeOffAt+apply.EntryLifetime(apply.CacheFacts{Provider: t.provider, Model: t.model, LastOneHour: true}).Milliseconds() {
-			return 0, false
-		}
-		return t.storeOffAt, true
-	}
-	return apply.LiveOneHourPing(t.st, t.alias, t.provider, t.model, now.UnixMilli())
 }
 
 // touchAliasOf is the cold clock's key for a job: the one the host handed in, else the one its body derives.
@@ -119,129 +64,6 @@ func touchAliasOf(j pingJob) string {
 		return j.touchAlias
 	}
 	return apply.TouchAliasFor(j.tenant, j.raw, j.provider)
-}
-
-// The keeper reads the store while it holds k.mu (here, in OneHourTouches). That
-// costs one map lookup on store.Memory. A slow store would hold the lock for each read, one per thread of the
-// asked session: such a host must give the keeper a store with a fast PeekValue.
-//
-// oneHourTouchLiveLocked reports whether the thread's last touch was a free 1-hour ping that still counts: the store
-// says a ping stands and is under an hour old (apply.LiveOneHourPing), on a route not switched off. The same test
-// as OneHourTouches. The caller holds k.mu.
-func (k *Keeper) oneHourTouchLiveLocked(id string, now time.Time) bool {
-	t, ok := k.oneHourThreads[id]
-	if !ok {
-		return false
-	}
-	if _, live := t.standing(now); !live {
-		return false
-	}
-	st := k.oneHourRoutes[t.route]
-	return st == nil || !st.off
-}
-
-// OneHourTouchLive reports whether key's thread is at 1 hour from a live free 1-hour ping. A host reads it to give
-// a refused press the right reason before its own gates. Nil-safe.
-//
-// Deprecated: since v0.7.12 the keeper sends no free 1-hour ping, so it always returns false. Removed in the
-// release after v0.7.12 (N+1).
-func (k *Keeper) OneHourTouchLive(key Key) bool {
-	if k == nil || key.Session == "" {
-		return false
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.oneHourTouchLiveLocked(key.id(), k.now())
-}
-
-// StoreOffPing is the keeper's record of the free 1-hour ping that was the last touch of a conversation, for a store
-// that keeps nothing (storeOffAt), found by the cold clock's alias. It is what the cold check reads then, so a
-// cold-only cut cannot fire inside the ping's hour at any storage level (#1350). It answers only for that case: with
-// a real store the stored clock is the one record and this says no. A route that is switched off gave no tier, so it
-// says no too. It is the latest time a ping started:
-// the caller decides how long it counts (EntryLifetime). Nil-safe.
-//
-// Deprecated: since v0.7.12 the keeper sends no free 1-hour ping, so nothing fills the index and it always
-// says no. Removed in the release after v0.7.12 (N+1).
-//
-// By alias, not by session id and thread: the stored clock is keyed by the alias, and one conversation may arrive
-// under two session ids (with and without the client's session header). It scans the index, which holds at most
-// MaxTurnKeys entries, and only a request with no store asks.
-func (k *Keeper) StoreOffPing(alias string) (atMs int64, ok bool) {
-	if k == nil || alias == "" {
-		return 0, false
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	for _, t := range k.oneHourThreads {
-		if t.alias != alias || store.Keeps(t.st) || t.storeOffAt <= 0 || t.storeOffAt <= atMs {
-			continue
-		}
-		if st := k.oneHourRoutes[t.route]; st != nil && st.off {
-			continue
-		}
-		atMs, ok = t.storeOffAt, true
-	}
-	return atMs, ok
-}
-
-// endStoreOffPings ends the free 1-hour pings whose record is the keeper's own (store.Keeps is false) for this alias:
-// the end of storeOffAt, as apply.ConfirmRealTouch is for the stored clock. It ends only a ping that started BEFORE
-// the request's clock step (atMs). A ping that started after it (the inflight guard is per thread key, so another
-// thread of the same conversation can ping while the request runs) is newer than the request's touch and stands.
-// A ping at the same millisecond stands too: that errs warm. A thread with a real store is left alone.
-func (k *Keeper) endStoreOffPings(alias string, atMs int64) {
-	if k == nil || alias == "" || atMs <= 0 {
-		return
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	for id, t := range k.oneHourThreads {
-		if t.alias == alias && !store.Keeps(t.st) && t.storeOffAt > 0 && t.storeOffAt < atMs {
-			delete(k.oneHourThreads, id)
-		}
-	}
-}
-
-// OneHourTouch is what the dashboard needs of it.
-//
-// Deprecated: since v0.7.12 no free 1-hour ping is sent, so OneHourTouches is always empty. Removed in the
-// release after v0.7.12 (N+1).
-type OneHourTouch struct {
-	At time.Time
-	// Proven is always false since v0.7.12.
-	Proven bool
-}
-
-// OneHourTouches lists, by thread id, the threads of one session whose last touch was a free 1-hour ping
-// that is under an hour old. A thread drops out at its next real request (Record), at the ping plus an
-// hour, or when its route is switched off: a route that does not grant never shows an hour. Nil-safe.
-//
-// Deprecated: since v0.7.12 the keeper sends no free 1-hour ping, so nothing fills the index and the result is
-// always empty. Removed in the release after v0.7.12 (N+1).
-func (k *Keeper) OneHourTouches(tenant string, all bool, session string) map[string]OneHourTouch {
-	if k == nil || session == "" {
-		return nil
-	}
-	now := k.now()
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	out := map[string]OneHourTouch{}
-	for _, t := range k.oneHourThreads {
-		if t.key.Session != session || (!all && t.key.Tenant != tenant) {
-			continue
-		}
-		at, live := t.standing(now)
-		if !live {
-			continue
-		}
-		st := k.oneHourRoutes[t.route]
-		if st != nil && st.off {
-			continue
-		}
-		out[t.key.Thread] = OneHourTouch{At: time.UnixMilli(at)}
-	}
-	return out
 }
 
 // WRITING AT 1 HOUR ON THE MAIN THREAD: D AND C (#1261).

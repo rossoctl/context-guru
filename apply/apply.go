@@ -705,31 +705,12 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 				tr.TouchAtMs, tr.TouchSeq = nowMs, seq // this request's own clock, as a confirm names it
 			}
 			aliasAt := seen.at
-			// A store that keeps nothing never held the ping's clock (#1350). The host's own record of the ping
-			// stands in for it, asked only then: with a real store the stored clock is the one record. It joins
-			// the clocks the way the carried ping does: it can only move prevAt later and only extend the lifetime
-			// to the ping's hour, so it makes a cold verdict warm and never the other way.
-			storeOffPingAt := int64(0)
-			if !store.Keeps(st) {
-				if at, ok := o.freePingFor(alias); ok && at <= nowMs {
-					storeOffPingAt = at
-				}
-			}
 			touchOneHour := lastTouchOneHour(seen.at, seen.oneHour, prevAt)
 			// The carried ping counts under the same guard: the alias clock must be the latest clock, or a
 			// request that wrote no alias clock (a bypassed one) has moved the entry since.
 			carriedAt := int64(0)
 			if seen.carriedAt > 0 && seen.at >= prevAt {
 				carriedAt = seen.carriedAt
-			}
-			if storeOffPingAt > 0 {
-				// Counted as a carried ping: a failed request after it touched nothing, so its hour runs on.
-				if carriedAt == 0 || storeOffPingAt > carriedAt {
-					carriedAt = storeOffPingAt
-				}
-				if storeOffPingAt > prevAt {
-					prevAt = storeOffPingAt
-				}
 			}
 			if aliasAt > prevAt {
 				prevAt = aliasAt
@@ -872,14 +853,13 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		ExistingBreakpoints: bps.Total(),
 		Mode:                mode,
 		PrefixAsk:           o.PrefixAsk,
-		CanSweepAtPing:      canSweepAtPingFor(sweepAtPingOf(o), sessionID, tr.Thread.ID),
+		CanSweepAtPing:      canSweepAtPingFor(o.CanSweepAtPing, sessionID, tr.Thread.ID),
 		CacheTTLMs:          ttlMs,
 		CacheTTLMinimum:     ttlMinimum,
 		ToolSchema:          toolSchema,
 		FilteredDecls:       filteredDecls,
 		Restored:            restore.restored(),
 	}
-	c.CanKeepAlive = c.CanSweepAtPing // the deprecated field, for a component that still reads it
 	c.PrevRatioTokens, c.PrevRatioBytes = prevRatioThread(st, sessionID, tr.Thread.ID)
 	tr.Session, tr.CacheAware, tr.MaxCachedIdx, tr.Messages = sessionID, cacheAware, maxCachedIdx, len(norm)
 	tr.Breakpoints = bps
@@ -1604,19 +1584,6 @@ func StandingOneHourPing(st store.Store, alias string) (atMs int64, ok bool) {
 		return v.at, true
 	}
 	return 0, false
-}
-
-// LiveOneHourPing is StandingOneHourPing that also asks the one lifetime function: the ping counts until
-// EntryLifetime of the 1-hour tier for this provider and model has passed since it started.
-func LiveOneHourPing(st store.Store, alias string, provider bschemas.ModelProvider, model string, nowMs int64) (atMs int64, live bool) {
-	at, ok := StandingOneHourPing(st, alias)
-	if !ok {
-		return 0, false
-	}
-	if nowMs >= at+EntryLifetime(CacheFacts{Provider: provider, Model: model, LastOneHour: true}).Milliseconds() {
-		return 0, false
-	}
-	return at, true
 }
 
 // RecordCacheTouchAliasTier is RecordCacheTouchAlias with the tier of the touch.
