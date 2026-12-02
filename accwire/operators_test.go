@@ -7,8 +7,8 @@ import (
 	"github.com/rossoctl/accountant"
 )
 
-// The library exports no constant for the keep-alive ping's operator, so read it from PingOps: a
-// rename in the library fails here, not in Prometheus as component="other".
+// OpKeeper is the library's PingOperator. Check that PingOps books exactly that operator: a change
+// in the library fails here, not in Prometheus as component="other".
 func TestOpKeeperIsThePingOperator(t *testing.T) {
 	ops, _ := accountant.PingOps(accountant.Ping{Session: "s", ThreadID: "main", Model: "m", At: time.Now()},
 		accountant.Billing{Mode: accountant.BillingAPI})
