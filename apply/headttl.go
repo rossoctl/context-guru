@@ -1,7 +1,6 @@
 package apply
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"strconv"
@@ -9,7 +8,6 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accwire"
-	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/tokens"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -251,29 +249,6 @@ func RelabelAllTTL1h(body []byte, provider bschemas.ModelProvider) (out []byte, 
 		return body, false
 	}
 	return next, true
-}
-
-// RelabelPrefixBodyForAsk is the host's half of the 1-hour sweep question (#1561). A host PrefixAsker calls it
-// on the stashed body before it appends the ask. When the caller asked for 1-hour markers
-// (components.WithOneHourMarkers) it relabels every marker, as the 1-hour ping does, and reports what it did
-// (components.NoteOneHour). The ask the host appends then copies a marker that is already at 1 hour. Without a
-// request, or on a provider with no explicit marker, it returns body as it is. It never changes body in place.
-// Deprecated: since v0.7.12 the keeper never asks for 1-hour markers on a prefix call, so this is inert. It
-// stays so that a host (Cortex) that calls it still builds. Removed in the release after v0.7.12 (N+1).
-//
-// It stays as it is (not a pass-through): it relabels only for a context made by components.WithOneHourMarkers,
-// and the keeper makes none, so it already returns its input unchanged. A host that still sets one keeps
-// a working relabel until N+1.
-func RelabelPrefixBodyForAsk(ctx context.Context, body []byte, provider bschemas.ModelProvider) []byte {
-	if !components.OneHourRequested(ctx) {
-		return body
-	}
-	out, relabelled := RelabelAllTTL1h(body, provider)
-	components.NoteOneHour(ctx, relabelled)
-	if relabelled {
-		return out
-	}
-	return body
 }
 
 // relabelOps reports the relabel of RelabelAllTTL1h on the MESSAGES section, one rewrite

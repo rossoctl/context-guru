@@ -122,14 +122,8 @@ func (h *Handler) manualPing(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The cold gate and the 1-hour touch conflict are keepalive.ManualPingBlock.
-	switch keepalive.ManualPingBlock(
-		h.keeper.Keeper.OneHourTouchLive(keepalive.Key{Tenant: tenantID, Session: scoped, Thread: thread}),
-		lastTouch, ttl, now) {
-	case keepalive.ManualBlockAtOneHour:
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "at one hour",
-			"detail": "the cache entry is at 1 hour after a free 1-hour ping; a manual ping would move it back to 5 minutes"})
-		return
+	// The cold gate is keepalive.ManualPingBlock.
+	switch keepalive.ManualPingBlock(lastTouch, ttl, now) {
 	case keepalive.ManualBlockCold:
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "cold"})
 		return
@@ -163,10 +157,6 @@ func (h *Handler) manualPing(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, keepalive.ErrTooCostly):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "over budget",
 			"detail": "one ping on this thread would cost more than the operator's per-ping cap, or more than the miss it protects"})
-		return
-	case errors.Is(err, keepalive.ErrAtOneHour):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "at one hour",
-			"detail": "the cache entry is at 1 hour after a free 1-hour ping; a manual ping would move it back to 5 minutes"})
 		return
 	case errors.Is(err, keepalive.ErrLimited):
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "no spare capacity", "retry_after_s": 5})
