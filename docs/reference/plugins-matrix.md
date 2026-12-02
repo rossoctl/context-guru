@@ -3,6 +3,7 @@
 This page lists what each plugin offers for each provider. Use it to see, at a glance, which
 cache strategy and which preset a user can pick. The cache-strategy tables are checked by a test
 (`config/pluginsmatrix_test.go`). The other tables are checked by hand.
+For all features per harness, see [What each harness supports](harness-support.md).
 
 ## The proxy's strategy table
 
