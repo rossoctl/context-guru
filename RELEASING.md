@@ -148,10 +148,11 @@ Run `scripts/release/check-ready.sh <pr>`. It reads GitHub and checks, at the cu
 - every CI check run passed (a check that reports only through the older commit-status API does not show; the script checks the DCO rule itself);
 - the head has a passing `CodeQL` check run from GitHub's code-scanning app, which the code-scanning rule reads. **A PR opened before the CodeQL workflow (#945) has none.** It needs a new push, or a close and reopen, before it can merge;
 - every commit has a `Signed-off-by:` line.
+- a PR that changes a non-test `.go` file under `components/` also changes a file under `docs/data-dependence/`, or its body or a comment holds the line `Data dependence: no feature change` (for a fix or refactor that changes no feature). Any row file counts; a feature outside `components/` is not detected.
 
 It does not check for a behavior change. Read the diff for that yourself.
 
-A PR owner sends a ready PR to the integrator as [CLAUDE.md](CLAUDE.md#hand-off-a-ready-pr) says.
+A PR owner sends a ready PR to the integrator as [CLAUDE.md](CLAUDE.md#hand-a-ready-pr-to-the-integrator) says.
 
 ### When the head moves after an approval
 

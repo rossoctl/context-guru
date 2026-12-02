@@ -97,6 +97,8 @@ done <<<"$runs"
 # a marker comment. The last marker decides. It must name the current head and say pass. A green heavy
 # CI run on this head (workflow_dispatch on the PR branch) is accepted instead.
 cbodies=$(api "the comments" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[].body')
+# The PR's files, renames under both names: the scope=none check and the data-dependence check use them.
+pfiles=$(api "the PR files" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)')
 waiver=$(printf '%s\n%s\n' "$(jq -r '.body // ""' <<<"$pj")" "$cbodies" | grep -ciE '^[[:space:]]*Local tests: waived \(owner rule\)[[:space:]]*$' || true)
 lt=$(printf '%s\n' "$cbodies" | grep -oE '<!-- local-tests sha=[0-9a-f]+ result=[a-z]+( tier=[0-9]+)?( scope=[a-z]+)? -->' | tail -1 || true)
 lsha=; [ -z "$lt" ] || lsha=$(sed -E 's/.*sha=([0-9a-f]+).*/\1/' <<<"$lt")
@@ -123,7 +125,6 @@ else
   elif [ -z "$lscope" ]; then no "the tier-2 local-tests marker has no scope= (run scripts/dev/local-tests.sh $pr again)"
   elif [ "$lscope" = none ]; then
     # scope=none claims the PR has no Go file. Check it against the PR's files (renames: both names).
-    pfiles=$(api "the PR files" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)')
     real=$(cd "$here" && ./../dev/tier2-steps.sh --classify <<<"$pfiles")
     if [ "$real" = none ]; then echo "local tests: pass at the head (tier 2, scope none)"
     else no "the local-tests marker says scope=none, but the PR changes files of scope $real (run scripts/dev/local-tests.sh $pr again)"; fi
@@ -151,10 +152,10 @@ unsigned=$(api "the commits" api --paginate "repos/$repo/pulls/$pr/commits" \
 
 # Data dependence: a PR that adds or changes a feature edits that feature's row file
 # (CLAUDE.md, "Metadata first"). Only component code is detected here; a fix or refactor that
-# changes no feature says so with the line "Data dependence: no feature change".
-dfiles=$(api "the PR files" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)')
-if grep -qE '^components/.*\.go$' <<<"$(grep -vE '_test\.go$' <<<"$dfiles")"; then
-  if grep -qE '^docs/data-dependence/' <<<"$dfiles"; then
+# changes no feature says so with the line "Data dependence: no feature change". Any file under
+# docs/data-dependence/ counts: the script does not check that it is the changed feature's own row.
+if grep -qE '^components/.*\.go$' <<<"$(grep -vE '_test\.go$' <<<"$pfiles")"; then
+  if grep -qE '^docs/data-dependence/' <<<"$pfiles"; then
     echo "data dependence: the PR changes component code and a row file"
   elif printf '%s\n%s\n' "$(jq -r '.body // ""' <<<"$pj")" "$cbodies" | grep -qiE '^[[:space:]]*Data dependence: no feature change[[:space:]]*$'; then
     echo "data dependence: the PR says it changes no feature"
