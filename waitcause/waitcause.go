@@ -297,7 +297,7 @@ type threadState struct {
 	anonOrder []string
 	// openTeammates maps a SendMessage's target (or an anonymous key when the call named no
 	// "to") to when this package first saw it open. Persistent for the same compaction reason.
-	openTeammates map[string]time.Time
+	openTeammates map[string]tmOpen
 	// appliedCloses records close SIGNALS this package has already acted on, so replaying the
 	// SAME historical close (every request resends the whole conversation, so a notification
 	// that closed something on turn 10 is still right there in the body on turn 11, 12, ...)
@@ -322,7 +322,7 @@ const (
 func newThreadState() *threadState {
 	return &threadState{
 		openBackground: map[string]*bgOpen{},
-		openTeammates:  map[string]time.Time{},
+		openTeammates:  map[string]tmOpen{},
 		appliedCloses:  map[string]bool{},
 	}
 }
@@ -551,12 +551,19 @@ func countBackgroundLocked(ts *threadState, now time.Time) (count int, expiryMs 
 	return count, expiryMs
 }
 
+// tmOpen is one open teammate wait: when this package first saw it open, and the tool-use id of the
+// SendMessage that opened it. A rescan of the same body meets the same send id and keeps the start time.
+type tmOpen struct {
+	first  time.Time
+	sendID string
+}
+
 // countTeammatesLocked is countBackgroundLocked for ts.openTeammates, capped at
 // teammateWaitCap. Caller holds t.mu.
 func countTeammatesLocked(ts *threadState, now time.Time) int {
 	count := 0
-	for name, firstSeen := range ts.openTeammates {
-		if now.Sub(firstSeen) >= teammateWaitCap {
+	for name, o := range ts.openTeammates {
+		if now.Sub(o.first) >= teammateWaitCap {
 			delete(ts.openTeammates, name)
 			continue
 		}
@@ -624,11 +631,22 @@ func blocksOf(m bschemas.ChatMessage) []block {
 // that script against real Claude Code transcripts rather than guessed. See that script's own
 // comments and scripts/analysis/README.md's "Technical notes" for the shapes that did NOT work
 // on the first try (a Monitor's own mid-watch notice looking like a finish; a background
-// Skill's id living only in a structured field no API body carries).
+// Skill's id living only in a structured field no API body carries). The exceptions are the cross-session
+// from= address, and the idle notice and its from id: those come from a real Claude Code lead
+// transcript (no version known), not from that script.
 var (
 	teammateMarkerRE   = regexp.MustCompile(`<teammate-message|<cross-session-message`)
 	teammateIDFinishRE = regexp.MustCompile(`<teammate-message\b[^>]*\bteammate_id="([^"]+)"`)
 	crossSessionNameRE = regexp.MustCompile(`<cross-session-message\b[^>]*\bfrom-name="([^"]+)"`)
+	// crossSessionFromRE reads the sender's address ("uds:/tmp/cc-socks/N.sock"). A SendMessage can name a peer by that address, and
+	// the answer carries the same address in from=. \s before from keeps from-name out.
+	crossSessionFromRE = regexp.MustCompile(`<cross-session-message\b[^>]*\sfrom="([^"]+)"`)
+	// idleNoticeRE reads a teammate's idle notice: only the type and the sender's id, never the rest of its
+	// text. The shape comes from a real Claude Code agent-team lead transcript (no Claude Code version
+	// known), not from scripts/analysis/wait_causes.py; docs/client-coverage.md names this marker family
+	// the same way. The two fields match in either order (idleNoticeRE, idleNoticeRevRE).
+	idleNoticeRE       = regexp.MustCompile(`"type"\s*:\s*"idle_notification"\s*,\s*"from"\s*:\s*"([^"]+)"`)
+	idleNoticeRevRE    = regexp.MustCompile(`"from"\s*:\s*"([^"]+)"\s*,\s*"type"\s*:\s*"idle_notification"`)
 	taskNotifMarkerRE  = regexp.MustCompile(`<task-notification>`)
 	taskNotifBlockRE   = regexp.MustCompile(`(?s)<task-notification>(.*?)</task-notification>`)
 	taskIDInBlockRE    = regexp.MustCompile(`<task-id>([^<]+)</task-id>`)
@@ -736,6 +754,26 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 		closeOldestAnon(sigPrefix + ":" + id)
 	}
 
+	// A request resends the whole body, so the same old answers and sends come back on every scan.
+	// The teammate closes therefore wait until the end of the pass. The pass records, per id, the
+	// LAST event in body order: a send (with its tool-use id) or a close marker. A close marker that a
+	// later send for the same id follows answered an earlier wait, not the current one. At the end a
+	// last close deletes the entry. A last send keeps the entry, with its stored start time when the
+	// entry holds that same send id, and opens it at now only when the send is new.
+	type tmEvent struct {
+		send   bool
+		sendID string
+	}
+	last := map[string]tmEvent{}
+	var lastOrder []string
+	note := func(id string, ev tmEvent) {
+		if _, ok := last[id]; !ok {
+			lastOrder = append(lastOrder, id)
+		}
+		last[id] = ev
+	}
+	closeTeammate := func(id string) { note(id, tmEvent{}) }
+
 	// calls keeps each call's name and arguments by id, for a result that must read its call (a Codex
 	// write_stdin exit names its process only in the call).
 	calls := map[string]block{}
@@ -755,15 +793,7 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 					if to == "" {
 						to = "anon:" + b.toolUseID
 					}
-					if _, exists := ts.openTeammates[to]; !exists {
-						if len(ts.openTeammates) >= maxTrackedKeys {
-							for k := range ts.openTeammates {
-								delete(ts.openTeammates, k)
-								break
-							}
-						}
-						ts.openTeammates[to] = now
-					}
+					note(to, tmEvent{send: true, sendID: b.toolUseID})
 				case "TaskStop":
 					if id := b.input.Get("task_id").String(); id != "" {
 						closeByID("taskstop", id)
@@ -794,12 +824,24 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 			case kindText:
 				text := b.text
 				for _, m := range teammateIDFinishRE.FindAllStringSubmatch(text, -1) {
-					delete(ts.openTeammates, m[1])
+					closeTeammate(m[1])
 				}
 				for _, m := range crossSessionNameRE.FindAllStringSubmatch(text, -1) {
-					delete(ts.openTeammates, m[1])
+					closeTeammate(m[1])
+				}
+				for _, m := range crossSessionFromRE.FindAllStringSubmatch(text, -1) {
+					closeTeammate(m[1])
+				}
+				for _, m := range idleNoticeRE.FindAllStringSubmatch(text, -1) {
+					closeTeammate(m[1])
+				}
+				for _, m := range idleNoticeRevRE.FindAllStringSubmatch(text, -1) {
+					closeTeammate(m[1])
 				}
 				for _, m := range agentMessageFromRE.FindAllStringSubmatch(text, -1) {
+					// A SendMessage to a background agent's id opens a teammate wait under that id. The
+					// agent's answer closes it. The background task closes the same way as before.
+					closeTeammate(m[1])
 					closeByID("agentmsg", m[1])
 				}
 				for _, blk := range taskNotifBlockRE.FindAllStringSubmatch(text, -1) {
@@ -823,6 +865,23 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 				}
 			}
 		}
+	}
+	for _, id := range lastOrder {
+		ev := last[id]
+		if !ev.send {
+			delete(ts.openTeammates, id)
+			continue
+		}
+		if o, ok := ts.openTeammates[id]; ok && o.sendID == ev.sendID {
+			continue
+		}
+		if _, ok := ts.openTeammates[id]; !ok && len(ts.openTeammates) >= maxTrackedKeys {
+			for k := range ts.openTeammates {
+				delete(ts.openTeammates, k)
+				break
+			}
+		}
+		ts.openTeammates[id] = tmOpen{first: now, sendID: ev.sendID}
 	}
 	return true
 }
