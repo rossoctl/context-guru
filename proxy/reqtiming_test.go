@@ -1,9 +1,12 @@
 package proxy
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/internal/inbandtest"
 )
 
@@ -96,4 +99,59 @@ func TestConnectRecorderResult(t *testing.T) {
 			t.Errorf("result() = (%v, %v), want (0, true)", d, reused)
 		}
 	})
+	// A mixed-round regression found on PR #1628 round-2 review: an earlier round reused a pooled
+	// connection, but a LATER round had to dial fresh. result() must report the real measured dial,
+	// not discard it just because `reused` was set by an earlier round on the same recorder (one
+	// recorder covers every round of a request).
+	t.Run("earlier round reused, later round dialed fresh", func(t *testing.T) {
+		r := &connectRecorder{}
+		r.got.Store(true)
+		r.reused.Store(true) // round 1: GotConn reported a reused connection
+		r.connectNs.Store(4_000_000)
+		r.tlsNs.Store(1_000_000) // round 2: a real, measured fresh dial
+		d, reused := r.result()
+		if reused || d != 5*time.Millisecond {
+			t.Errorf("result() = (%v, %v), want (5ms, false) -- a real measured dial must win over an earlier round's reused flag", d, reused)
+		}
+	})
+}
+
+// streamRecOnFirstToken runs streamRecOn against a test upstream serving body with the given
+// Content-Type, and returns whether firstToken ended up stamped.
+func streamRecOnFirstToken(t *testing.T, contentType, body string, isSSE bool) bool {
+	t.Helper()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.Write([]byte(body))
+	}))
+	defer up.Close()
+	resp, err := http.Get(up.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	tm := &reqTiming{}
+	h := &Handler{}
+	h.streamRecOn(rec, resp, nil, agent.Client{}, agent.Base{}, nil, tm, isSSE)
+	return !tm.firstToken.IsZero()
+}
+
+// TestStreamRecOnFirstTokenNotStampedOnBufferedJSON is the round-2 review's finding 2 (PR #1628):
+// a non-streaming OpenAI Chat body carries the literal text `"content":"<answer>"`, which
+// hasContentDelta's own Chat Completions check (added to fix round 1's finding) would otherwise
+// mistake for a content delta. isSSE must gate the scan so a buffered body never sets firstToken.
+func TestStreamRecOnFirstTokenNotStampedOnBufferedJSON(t *testing.T) {
+	body := `{"choices":[{"message":{"role":"assistant","content":"the answer is 4"}}]}`
+	if got := streamRecOnFirstToken(t, "application/json", body, false /* isSSE */); got {
+		t.Error("firstToken was stamped on a buffered (non-stream) JSON body, want it to stay zero")
+	}
+}
+
+// TestStreamRecOnFirstTokenStampedOnRealSSEStream: the positive case, so the isSSE gate is
+// actually exercised both ways, not just proven safe.
+func TestStreamRecOnFirstTokenStampedOnRealSSEStream(t *testing.T) {
+	body := inbandtest.CCText("1", "hi")
+	if got := streamRecOnFirstToken(t, "text/event-stream", body, true /* isSSE */); !got {
+		t.Error("firstToken was not stamped on a real SSE content delta")
+	}
 }

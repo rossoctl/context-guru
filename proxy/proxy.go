@@ -2077,7 +2077,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// is the only route to a recorded response, not an optimisation. Claude Code
 			// advertises neither expand nor adjudicate, so every turn of the session this
 			// feature exists to record arrives here.
-			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, h.thinkCollector(provider, resp), ac.tm())
+			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, h.thinkCollector(provider, resp), ac.tm(), isSSE)
 			if !sseBuffered {
 				sseFirstByte = first
 			}
@@ -2176,7 +2176,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// carry an empty response and NO reason why, which is the one thing
 			// Turn.Incomplete exists to prevent. Recording it and marking it no_body_on_path
 			// is the honest outcome; see record.TurnFromCall.
-			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, nil, ac.tm()) // no Anthropic stream here: nothing to collect
+			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, nil, ac.tm(), true) // isSSE: this whole case is the isSSE branch; no Anthropic stream here: nothing to collect
 			if !sseBuffered {
 				sseFirstByte = first
 			}
@@ -2443,7 +2443,7 @@ func setUpstreamAuth(dst http.Header, up upstream) {
 //
 // tee is nil when recording is off, which is the only state the shipped default has.
 func (h *Handler) streamRec(w http.ResponseWriter, resp *http.Response, tee *recTee) (firstByte time.Time, u Usage, why respfacts.Miss, ok bool) {
-	return h.streamRecOn(w, resp, tee, agent.Client{}, agent.Base{}, nil, nil)
+	return h.streamRecOn(w, resp, tee, agent.Client{}, agent.Base{}, nil, nil, false) // tm is nil: isSSE is moot
 }
 
 // thinkCollector is the Collector for a chat response the accountant prices, or nil. The thinking signatures
@@ -2460,7 +2460,12 @@ func (h *Handler) thinkCollector(provider bschemas.ModelProvider, resp *http.Res
 // streamRecOn is streamRec for a chat route. ag is the agent that owns the route: it may correct
 // the shared parser's usage reading (readAgentUsage). think, when not nil, is the thinking collector
 // (thinkCollector), and it reads every byte the client gets.
-func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *recTee, cl agent.Client, ag agent.Agent, think *thinkcount.Collector, tm *reqTiming) (firstByte time.Time, u Usage, why respfacts.Miss, ok bool) {
+// isSSE tells streamRecOn whether resp is an event-stream response, so the §6.4 first-token scan
+// (which reads SSE delta markers) runs only on an actual stream — a buffered JSON body is not a
+// stream and has no "first content delta" to time (PR #1628 round-2 review: an ordinary
+// non-streaming OpenAI Chat reply carries the literal text `"content":"<answer>"`, which the scan
+// would otherwise mistake for a delta).
+func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *recTee, cl agent.Client, ag agent.Agent, think *thinkcount.Collector, tm *reqTiming, isSSE bool) (firstByte time.Time, u Usage, why respfacts.Miss, ok bool) {
 	defer resp.Body.Close()
 	copyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
@@ -2477,9 +2482,11 @@ func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *r
 				firstByte = time.Now()
 			}
 			// §6.4 first_token_ms (reqtiming.go): stamp the first chunk that carries a content
-			// delta. The scan runs only until firstToken is set, so it costs one bytes.Contains per
-			// chunk until the first delta and nothing after. tm is nil on the non-chat path.
-			if tm != nil && tm.firstToken.IsZero() && hasContentDelta(buf[:n]) {
+			// delta. isSSE gates this: a buffered (non-stream) body is not a stream and has no
+			// first content delta to time, however much its JSON text happens to resemble one. The
+			// scan runs only until firstToken is set, so it costs one bytes.Contains per chunk
+			// until the first delta and nothing after. tm is nil on the non-chat path.
+			if isSSE && tm != nil && tm.firstToken.IsZero() && hasContentDelta(buf[:n]) {
 				tm.noteFirstToken(time.Now())
 			}
 			w.Write(buf[:n])

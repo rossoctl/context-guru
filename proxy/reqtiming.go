@@ -165,8 +165,12 @@ func hasContentDelta(p []byte) bool {
 type connectRecorder struct {
 	connectNs atomic.Int64 // TCP dial time, nanoseconds
 	tlsNs     atomic.Int64 // TLS handshake time, nanoseconds
-	reused    atomic.Bool  // the chosen connection was pooled: no dial happened
-	got       atomic.Bool  // a connection was obtained at all (a trace fired)
+	// reused and got are diagnostic only: result() does not branch on them (see its own comment
+	// for why — a d==0 case needs no distinction between "no trace fired" and "reused" once a
+	// measured duration is preferred whenever one exists). Kept for anyone reading the trace
+	// callbacks directly, or a future need to tell the two d==0 cases apart.
+	reused atomic.Bool // the chosen connection was pooled: no dial happened
+	got    atomic.Bool // a connection was obtained at all (a trace fired)
 }
 
 // trace returns a ClientTrace that fills r. One recorder covers the whole forward: a reused
@@ -208,17 +212,22 @@ func (r *connectRecorder) trace() *httptrace.ClientTrace {
 }
 
 // result returns the dial+TLS time and whether the connection was pooled. reused is true when
-// GotConn reported a reused connection, or no trace ever fired at all (got is false) — either way
-// no fresh dial happened, so §6.4 connect_ms is absent.
+// A real measured dial always wins over the sticky reused flag: one connectRecorder covers every
+// round of a request (attached once to r's context in serve), and `reused` is set the moment ANY
+// round's GotConn reports a reused connection and never cleared. If an earlier round reused a
+// pooled connection but a later round had to dial fresh (the pool was exhausted, or the connection
+// died), that later round's real connectNs/tlsNs must not be discarded just because an earlier
+// round set `reused` -- doing so was a regression found on PR #1628 round-2 review: checking
+// `reused` first hid a real connect cost whenever any earlier round had reused a connection.
+// `got` is used only to tell "no trace fired at all" apart from "a fresh dial that genuinely took
+// 0ns" -- it never overrides a real measured duration either.
 func (r *connectRecorder) result() (time.Duration, bool) {
-	if r.reused.Load() || !r.got.Load() {
-		return 0, true
+	if d := time.Duration(r.connectNs.Load() + r.tlsNs.Load()); d > 0 {
+		return d, false
 	}
-	d := time.Duration(r.connectNs.Load() + r.tlsNs.Load())
-	if d == 0 {
-		// GotConn reported a fresh connection, but no ConnectStart/ConnectDone pair was timed
-		// (a non-TCP dial, or a race with the trace). Treat as absent rather than claim 0ns.
-		return 0, true
-	}
-	return d, false
+	// No measured dial+TLS time: either no trace fired at all (!got), every round that fired one
+	// reused a pooled connection, or a trace fired and reported a fresh connection but no
+	// ConnectStart/ConnectDone pair was timed (a non-TCP dial, or a race with the trace). All three
+	// mean §6.4 connect_ms is absent.
+	return 0, true
 }

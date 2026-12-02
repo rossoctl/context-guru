@@ -3,6 +3,8 @@ package proxy
 import (
 	"testing"
 	"time"
+
+	"github.com/rossoctl/context-guru/predictive"
 )
 
 // TestPrevThreadTimingBeforeAppend covers the ordering an accounting hook sees when it runs
@@ -65,5 +67,82 @@ func TestPrevThreadTimingNilCampaign(t *testing.T) {
 func TestT0UnixMillis(t *testing.T) {
 	if got := t0UnixMillis(time.Time{}); got != 0 {
 		t.Errorf("t0UnixMillis(zero) = %d, want 0", got)
+	}
+}
+
+// newTestPredRuntime builds a predRuntime with one tenant's campaign already live, enough to run
+// arrive()/resolveLocked for real (round-2 review finding 1, PR #1628): a normal, non-overlapping
+// thread has its previous request's pending entry purged by arrive() before the current request
+// ever gets a chance to compare against it, so prevThreadTiming must fall back to lastResolved.
+func newTestPredRuntime(tenant string) (*predRuntime, *predCampaign) {
+	pc := &predCampaign{
+		tr:           predictive.NewTracker(),
+		pending:      map[string][]predPending{},
+		lastResolved: map[string]predPending{},
+	}
+	rt := &predRuntime{byTenant: map[string]*predCampaign{tenant: pc}}
+	return rt, pc
+}
+
+// TestPrevThreadTimingAfterArrivePurge is the exact sequence the round-2 review traced: turn 1
+// ends, its entry sits in pending; turn 2 arrives, and arrive()'s purge removes turn 1's entry
+// (its response already ended) before turn 2 appends its own. prevThreadTiming must still return
+// turn 1's t0/end, from lastResolved, not ok=false.
+func TestPrevThreadTimingAfterArrivePurge(t *testing.T) {
+	rt, pc := newTestPredRuntime("tenant")
+	const session, thread = "s", "t"
+	key := session + "\x00" + thread
+
+	turn1T0 := time.UnixMilli(1_000)
+	turn1End := time.UnixMilli(5_000)
+	pc.mu.Lock()
+	pc.pending[key] = []predPending{{t0Ms: turn1T0.UnixMilli(), startMs: turn1T0.UnixMilli(), endMs: turn1End.UnixMilli(), k: 1}}
+	pc.mu.Unlock()
+
+	// Turn 2 arrives after turn 1's response already ended: arrive() purges turn 1's entry.
+	turn2Arrive := time.UnixMilli(10_000)
+	if a := rt.arrive("tenant", session, thread, turn2Arrive); a == nil {
+		t.Fatal("arrive() returned nil for a live campaign")
+	}
+
+	pc.mu.Lock()
+	if n := len(pc.pending[key]); n != 0 {
+		t.Fatalf("pending still has %d entries after the purge, want 0", n)
+	}
+	pc.mu.Unlock()
+
+	// Turn 2 appends its own entry (recordTouch, after it decides).
+	turn2T0 := time.UnixMilli(10_000)
+	turn2End := time.UnixMilli(15_000)
+	pc.mu.Lock()
+	pc.pending[key] = append(pc.pending[key], predPending{t0Ms: turn2T0.UnixMilli(), startMs: turn2T0.UnixMilli(), endMs: turn2End.UnixMilli(), k: 1})
+	pc.mu.Unlock()
+
+	// An accounting hook for turn 2 reads the seam: it must get turn 1's timing, not ok=false and
+	// not turn 2's own.
+	gotT0, gotEnd, ok := pc.prevThreadTiming(session, thread, turn2T0.UnixMilli())
+	if !ok {
+		t.Fatal("prevThreadTiming = ok=false, want turn 1's timing from lastResolved")
+	}
+	if gotT0 != turn1T0.UnixMilli() || gotEnd != turn1End.UnixMilli() {
+		t.Errorf("prevThreadTiming = (%d, %d), want turn 1's (%d, %d)", gotT0, gotEnd, turn1T0.UnixMilli(), turn1End.UnixMilli())
+	}
+}
+
+// TestPrevThreadTimingFirstTurnOnThreadWithRuntime: a thread's very first turn has nothing to
+// purge and nothing in lastResolved, so the seam must report ok=false, not fabricate a value.
+func TestPrevThreadTimingFirstTurnOnThreadWithRuntime(t *testing.T) {
+	rt, pc := newTestPredRuntime("tenant")
+	const session, thread = "s", "t"
+
+	if a := rt.arrive("tenant", session, thread, time.UnixMilli(1_000)); a == nil {
+		t.Fatal("arrive() returned nil for a live campaign")
+	}
+	pc.mu.Lock()
+	pc.pending[session+"\x00"+thread] = append(pc.pending[session+"\x00"+thread], predPending{t0Ms: 1_000, startMs: 1_000, endMs: 5_000})
+	pc.mu.Unlock()
+
+	if _, _, ok := pc.prevThreadTiming(session, thread, 1_000); ok {
+		t.Fatal("a thread's first turn must report ok=false, not a fabricated previous request")
 	}
 }

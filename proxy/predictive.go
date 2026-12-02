@@ -110,36 +110,50 @@ func t0UnixMillis(t time.Time) int64 {
 }
 
 // prevThreadTiming is the SEAM Sub-plan C reads: the previous request's §6.4 t0 and response end
-// (unix millis) for one session+thread, from the per-thread predictive memory that recordTouch
-// fills. ok is false when the thread has no remembered request yet — which includes every tenant
-// with no live predictive campaign, because pc.pending exists only under one. Sub-plan B populates
-// the memory and exposes this reader; it does not compute or send the gap fields.
+// (unix millis) for one session+thread, from the per-thread predictive memory that recordTouch and
+// arrive fill. ok is false when the thread has no remembered request yet — which includes every
+// tenant with no live predictive campaign, because pc.pending exists only under one. Sub-plan B
+// populates the memory and exposes this reader; it does not compute or send the gap fields.
 //
-// currentT0Ms is the calling request's own §6.4 t0 (reqtiming.t0Ms). It exists because this
-// request's own entry may already be in pc.pending by the time an accounting hook calls this: the
-// append (recordTouch, during lifecycle.Finish's Touch step) can run before the hook that reads
-// this seam. When the newest entry IS the current request (its t0Ms matches), the previous request
-// is the one before it; otherwise the newest entry already is the previous request. This makes the
-// contract hold regardless of which side of the append the caller runs on.
+// currentT0Ms is the calling request's own §6.4 t0 (reqtiming.t0Ms). It exists for two reasons,
+// both found by review on PR #1628:
+//
+//  1. This request's own entry may already be in pc.pending by the time an accounting hook calls
+//     this: the append (recordTouch, during lifecycle.Finish's Touch step) can run before the hook
+//     that reads this seam. When the newest entry IS the current request (its t0Ms matches), the
+//     previous request is the one before it in pc.pending.
+//  2. On a normal, non-overlapping thread, the previous request's entry is gone from pc.pending
+//     well before (1) can even apply: arrive() (called near the very start of the CURRENT request,
+//     proxy.go's chat) purges any entry whose response already ended, which the previous request's
+//     always has. So by the time this request appends its own entry, pc.pending holds at most that
+//     one entry, never the true previous one. arrive() stashes the last entry it purges per thread
+//     in pc.lastResolved before discarding it from pending, specifically so this function has
+//     somewhere to fall back to.
 func (pc *predCampaign) prevThreadTiming(session, thread string, currentT0Ms int64) (t0Ms, endMs int64, ok bool) {
 	if pc == nil {
 		return 0, 0, false
 	}
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	ps := pc.pending[session+"\x00"+thread]
-	if len(ps) == 0 {
-		return 0, 0, false
+	key := session + "\x00" + thread
+	if ps := pc.pending[key]; len(ps) > 0 {
+		idx := len(ps) - 1
+		if currentT0Ms != 0 && ps[idx].t0Ms == currentT0Ms {
+			idx--
+		}
+		if idx >= 0 {
+			prev := ps[idx]
+			return prev.t0Ms, prev.endMs, true
+		}
 	}
-	idx := len(ps) - 1
-	if currentT0Ms != 0 && ps[idx].t0Ms == currentT0Ms {
-		idx--
+	// Nothing usable in pending (case 2 above): fall back to the last entry arrive() purged for
+	// this thread, unless that IS the current request's own entry (a request whose own arrive()
+	// purged its own still-pending entry from an earlier, since-resolved decision cannot happen —
+	// t0Ms values differ — but a defensive check costs nothing).
+	if last, ok := pc.lastResolved[key]; ok && (currentT0Ms == 0 || last.t0Ms != currentT0Ms) {
+		return last.t0Ms, last.endMs, true
 	}
-	if idx < 0 {
-		return 0, 0, false
-	}
-	prev := ps[idx]
-	return prev.t0Ms, prev.endMs, true
+	return 0, 0, false
 }
 
 type predCampaign struct {
@@ -151,9 +165,17 @@ type predCampaign struct {
 	mu      sync.Mutex
 	stats   shadowStats
 	pending map[string][]predPending // per thread, one entry per decided request: overlapping requests on a thread each keep their own
-	npend   int
-	calls   int
-	logf    *os.File
+	// lastResolved is, per thread, the newest entry arrive() has purged from pending (a response
+	// that had already ended by the time the next request arrived). On a normal, non-overlapping
+	// thread this is the ONLY place the previous request's §6.4 t0/end survive once the next
+	// request's own arrive() purges pending — see prevThreadTiming (events Sub-plan B, PR #1628
+	// round-2 review). Written in arrive(), never removed (a thread that goes quiet keeps its last
+	// resolved entry here indefinitely; this is bounded by the number of distinct threads, the same
+	// as pending itself).
+	lastResolved map[string]predPending
+	npend        int
+	calls        int
+	logf         *os.File
 }
 
 // predDecision is what record() needs back.
@@ -253,7 +275,7 @@ func (rt *predRuntime) load(id string) error {
 	if m.Mode == campaignModeOff {
 		return nil
 	}
-	pc := &predCampaign{meta: m, spec: spec, model: model, tr: predictive.NewTracker(), pending: map[string][]predPending{}}
+	pc := &predCampaign{meta: m, spec: spec, model: model, tr: predictive.NewTracker(), pending: map[string][]predPending{}, lastResolved: map[string]predPending{}}
 	if f, err := os.OpenFile(filepath.Join(rt.dir, id, "shadow.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		pc.logf = f
 	}
@@ -308,6 +330,20 @@ func (rt *predRuntime) arrive(tenantID, session, thread string, now time.Time) *
 		if p.endMs <= ms {
 			pc.npend--
 			pc.resolveLocked(p, float64(ms-p.endMs)/1000, true)
+			// Stash it before it's gone: this may be the only record of "the previous request's
+			// §6.4 t0/end" this thread will ever have once the current request appends its own
+			// entry (prevThreadTiming, events Sub-plan B). Entries purge in ascending t0Ms order
+			// (append order), so the last one purged in this loop is the newest.
+			if prev, ok := pc.lastResolved[key]; !ok || p.t0Ms >= prev.t0Ms {
+				if pc.lastResolved == nil {
+					// Defensive, not the normal path: the real constructor (newCampaign) makes
+					// this map up front. Some tests build a predCampaign literal directly without
+					// it; lazy-init here rather than require every such site to know about a map
+					// this method is the only writer of.
+					pc.lastResolved = map[string]predPending{}
+				}
+				pc.lastResolved[key] = p
+			}
 		} else {
 			keep = append(keep, p)
 		}
