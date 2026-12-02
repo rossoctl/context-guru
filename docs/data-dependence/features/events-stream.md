@@ -14,5 +14,5 @@ endpoint must use https (http only for a loopback test collector), the same rule
 uses (`config.CheckCollectorURL`). If the collector asks for a bearer token, it travels in a header
 and is never logged. The stream holds no retry queue: a failed export is counted
 (`stats.exportErrors`) and dropped, the same fail-open rule the metrics push follows. Decided by:
-pending review (this row documents Sub-plan A's scaffold; the project owner should confirm before
-this PR merges, the same way #974 confirmed the metrics-push row).
+David Boaz, rossoctl/context-guru#1623 (2026-12-02). He confirmed one `accountant.stats` record
+leaves the machine at clean shutdown once `events.enabled: true`, metadata only.
