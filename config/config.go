@@ -494,7 +494,7 @@ func (c EventsConfig) validate() error {
 func CheckCollectorURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("config: %q is not a collector URL", raw)
+		return fmt.Errorf("%q is not a collector URL", raw)
 	}
 	switch u.Scheme {
 	case "https":
@@ -504,7 +504,7 @@ func CheckCollectorURL(raw string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("config: the collector URL must use https (http only for a loopback host): %q", raw)
+	return fmt.Errorf("the collector URL must use https (http only for a loopback host): %q", raw)
 }
 
 // ObserveConfig is the `observe:` block.
