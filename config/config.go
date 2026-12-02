@@ -475,7 +475,7 @@ func (c EventsConfig) validate() error {
 		return fmt.Errorf("config: events: endpoint is required when events.enabled is true")
 	}
 	if err := CheckCollectorURL(c.Endpoint); err != nil {
-		return err
+		return fmt.Errorf("config: events: %w", err)
 	}
 	if strings.TrimSpace(c.HashKeyFile) == "" {
 		return fmt.Errorf("config: events: hash_key_file is required when events.enabled is true " +
