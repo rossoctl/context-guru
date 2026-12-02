@@ -1284,7 +1284,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		window, windowExact := h.resolveWindow(r.Context(), body)
 		// C beside the window, resolved once for both the enforced and the observed path.
 		cpoint := h.compactionPointFor(r, cl, body, window)
-		accWindow, accPoint := accrec.ClientLimits(window, windowExact, cpoint.Tokens(window))
+		accWindow, accPoint := accrec.ClientLimits(window, windowExact, cpoint)
 		bypassed := apply.Bypassed(r.Header)
 		// The agent's OWN compaction request (thread.IsAgentCompaction) is NOT bypassed. Only the
 		// header above bypasses. The request goes through the normal pipeline, like any other.
