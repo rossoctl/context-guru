@@ -7,6 +7,8 @@ This page says, for each client and each client-specific feature, what the code 
 - **fallback:** the code uses the generic result. A note says what it is.
 - **n/a:** the feature does not apply to this client.
 
+For what each harness supports in total, see [What each harness supports](reference/harness-support.md).
+
 Checked against main on 2026-11-25. The release check keeps this table current.
 
 ## By client
