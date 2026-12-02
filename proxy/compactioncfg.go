@@ -31,7 +31,7 @@ import (
 // Code session that started it. That is the env of ONE session: a later session with other values
 // does not change a running proxy. A proxy started by hand reads the env of that shell.
 //
-// WHICH FILES (the sources the client reads, verified on claude 2.1.319): the user settings file
+// WHICH FILES (the sources the client reads, user and legacy files verified on claude 2.1.319; managed files and order on the 2.1.334 bundle): the user settings file
 // ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json, and the legacy global config
 // ${CLAUDE_CONFIG_DIR:-~}/.claude.json for autoCompactEnabled, and the managed settings. Project and
 // local settings files need the client's working directory, which no request carries, so they are

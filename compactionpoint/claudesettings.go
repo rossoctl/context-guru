@@ -30,6 +30,10 @@ import (
 // them all. Each key merges on its own: a later file that sets only autoCompactEnabled does not
 // remove an earlier autoCompactWindow. Remote policy and the Windows registry are not read.
 //
+// THE MANAGED TIER IS APPROXIMATED. In the client, remote and MDM sources outrank the managed file,
+// and the Windows registry ranks with them. None of these is read here. Only the file and its
+// drop-in folder are. A user with such a source can see a different C than the client uses.
+//
 // FALLBACK. A file that is missing, too big or not JSON adds nothing. A host with no Open reads
 // no file, only env. No cwd gives no project or local file.
 
@@ -107,6 +111,7 @@ func dropIns(open Open, dir string) []string {
 	if !ok {
 		return nil
 	}
+	// At most 256 entries are listed. Any file past the 256th is not read (no host has so many).
 	ents, _ := d.ReadDir(256)
 	var names []string
 	for _, e := range ents {
@@ -194,6 +199,8 @@ func (r *ClaudeReader) Get(cwd string) ClaudeCode {
 		goos = runtime.GOOS
 	}
 	c := ReadClaudeIn(r.Getenv, r.Home, goos, cwd, r.Open)
+	// At maxReadCwds the whole cache is dropped, not one entry. No host passes a cwd yet, so only
+	// the "" entry exists today.
 	if r.cache == nil || len(r.cache) >= maxReadCwds {
 		r.cache = map[string]readEntry{}
 	}
