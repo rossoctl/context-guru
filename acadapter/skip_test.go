@@ -1,6 +1,7 @@
 package acadapter_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/rossoctl/accountant/host/skip"
@@ -54,14 +55,19 @@ func TestShouldComputeAgreesWithSkipReason(t *testing.T) {
 			UnplacedDeferral: c.noResult == accrec.DeferralUnplaced,
 		})
 		switch {
-		case compute && sr != "":
-			// accrec computes a multi-round request (it leaves the earlier reason and a later host
-			// step names the round count), whereas skip.Reason returns upstream_rounds=N. That one
-			// divergence is documented in cortex-wiring.md (record.Price keeps its own gate). Allow it.
-			if c.rounds > 1 {
-				continue
+		case c.rounds > 1:
+			// accrec.ShouldCompute returns compute=false, why="" for any multi-round request
+			// (rounds > 1 falls through to its noResult case, accrec/noresult.go) -- it leaves
+			// naming the round count to a later host step. skip.Reason names it directly,
+			// upstream_rounds=N. The two agree through different mechanisms, not the same string;
+			// this is the one documented divergence (cortex-wiring.md, record.Price keeps its own
+			// gate).
+			if compute || why != "" {
+				t.Errorf("%+v: accrec = (compute=%v, why=%q), want (false, \"\")", c, compute, why)
 			}
-			t.Errorf("%+v: accrec computes but skip says %q", c, sr)
+			if want := fmt.Sprintf("upstream_rounds=%d", c.rounds); sr != want {
+				t.Errorf("%+v: skip.Reason = %q, want %q", c, sr, want)
+			}
 		case !compute && c.status >= 200 && c.status <= 299 && c.rounds <= 1:
 			// A deferral-unplaced skip: both must name the same reason.
 			if why != sr {
@@ -71,6 +77,8 @@ func TestShouldComputeAgreesWithSkipReason(t *testing.T) {
 			if why != skip.ReasonRejectedStatus || sr != skip.ReasonRejectedStatus {
 				t.Errorf("%+v: accrec %q skip %q, want rejected_status", c, why, sr)
 			}
+		case compute && sr != "":
+			t.Errorf("%+v: accrec computes but skip says %q", c, sr)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package acadapter_test
 
 import (
 	"testing"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 
@@ -12,9 +13,14 @@ import (
 )
 
 // For must return the same EntryFacts (TTL and Lifetime) accrec.EntryFacts builds today, with no ping
-// folded in. accrec.EntryFacts is the real call path the proxy uses. If these agree, host/providerfacts
-// is a drop-in for the dialect part of context-guru's facts, and acadapter.Provider classifies the
-// bifrost provider the same way apply does.
+// folded in, FOR THE BODY SHAPES THIS TEST COVERS. apply.AllBreakpointsAskExtendedTTL reads marks
+// through 4 fixed gjson paths that reach only one level of "content" (apply/apply.go:1247-1252); it
+// never sees a cache_control mark nested inside a tool_result's own content array.
+// wire.AllMarksAsk1h recurses through "content" to depth 8 and does see it. So on a body with a
+// nested mark, acadapter.For and accrec.EntryFacts give DIFFERENT TTLs -- see
+// TestForDivergesFromAccrecOnNestedToolResultMark. Filed as context-guru#1631. Not fixed here:
+// this PR is the adapter library only, and the divergence is in context-guru's own apply package,
+// not in the adapter.
 func TestForMatchesAccrecEntryFacts(t *testing.T) {
 	const anthMsgs = `"messages":[{"role":"user","content":"hi"}]`
 	// Anthropic bodies: one 1h mark (all marks 1h), one 5m mark (default ttl), and no mark.
@@ -46,6 +52,51 @@ func TestForMatchesAccrecEntryFacts(t *testing.T) {
 			}
 			if got.TTL != want.TTL {
 				t.Errorf("TTL = %v, want %v (accrec)", got.TTL, want.TTL)
+			}
+		})
+	}
+}
+
+// This documents, instead of hiding, the real divergence: a cache_control mark nested inside a
+// tool_result's own content array is invisible to apply.AllBreakpointsAskExtendedTTL (4 fixed gjson
+// paths, one level of content) but visible to wire.AllMarksAsk1h (recurses to depth 8). Filed as
+// context-guru#1631. Not fixed here -- out of scope for an adapter-library-only PR, and the bug is
+// in context-guru's own apply package, not in acadapter or host/wire.
+func TestForDivergesFromAccrecOnNestedToolResultMark(t *testing.T) {
+	nestedMark := func(cc string) string {
+		return `"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"x",` +
+			`"content":[{"type":"text","text":"r","cache_control":` + cc + `}]}]}]`
+	}
+	mixed := []byte(`{"tools":[{"name":"a","input_schema":{},"cache_control":{"type":"ephemeral","ttl":"1h"}}],` +
+		nestedMark(`{"type":"ephemeral"}`) + `}`)
+	onlyNested1h := []byte(`{"tools":[{"name":"a","input_schema":{}}],` +
+		nestedMark(`{"type":"ephemeral","ttl":"1h"}`) + `}`)
+
+	cases := []struct {
+		name          string
+		body          []byte
+		wantAcadapter time.Duration
+		wantAccrec    time.Duration
+	}{
+		// A tools mark asking 1h, plus a 5m mark accrec never sees: accrec sees only the 1h mark
+		// (every mark it saw asked 1h) and gives 1h; acadapter sees both and gives 5m.
+		{"tools 1h plus nested 5m accrec cannot see", mixed, 5 * time.Minute, 1 * time.Hour},
+		// Only a nested 1h mark: accrec sees zero marks at all and gives 5m; acadapter sees the
+		// nested 1h mark and gives 1h.
+		{"only a nested 1h mark accrec cannot see", onlyNested1h, 1 * time.Hour, 5 * time.Minute},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := acadapter.For(bschemas.Anthropic, "claude-3-5-sonnet", c.body)
+			want := accrec.EntryFacts(bschemas.Anthropic, "claude-3-5-sonnet", c.body, nil, "", accountant.Thread{})
+			if got.TTL != c.wantAcadapter {
+				t.Fatalf("acadapter TTL = %v, want %v", got.TTL, c.wantAcadapter)
+			}
+			if want.TTL != c.wantAccrec {
+				t.Fatalf("accrec TTL = %v, want %v (if this changes, context-guru#1631 may be fixed; update or remove this test)", want.TTL, c.wantAccrec)
+			}
+			if got.TTL == want.TTL {
+				t.Fatalf("expected a documented divergence, got the same TTL on both sides: %v", got.TTL)
 			}
 		})
 	}

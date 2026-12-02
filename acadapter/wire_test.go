@@ -2,6 +2,7 @@ package acadapter_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/rossoctl/context-guru/acadapter"
@@ -34,10 +35,12 @@ func TestOwnerNamesTheInjectors(t *testing.T) {
 }
 
 // EnvelopeOps must produce the same operations as accwire.For(client).EnvelopeOps for the cases that
-// do not touch a system-block relabel. host/wire took the proxy's behavior for the top-level
-// cache_control relabel and the tools section, so those match byte for byte; only the SYSTEM-block
-// relabel ChangeID differs by design (headttl:<index>:<hash> vs accwire's bare headttl:<hash>, the
-// W6.4 fix for two identical system blocks), and no case here exercises it.
+// do not touch a system block. host/wire took the proxy's behavior for the top-level cache_control
+// relabel and the tools section, so those match byte for byte. A system-block edit's ChangeID
+// differs by design on BOTH its branches: the relabel (headttl:<index>:<hash> vs accwire's bare
+// headttl:<hash>) and the in-place rewrite (system-rewritten:<index>:<hash> vs accwire's bare
+// system-rewritten:<hash>) -- the same W6.4 fix for two identical system blocks touched both
+// branches of systemOps, not only the relabel one. See TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire.
 func TestEnvelopeOpsMatchAccwire(t *testing.T) {
 	const expandTool = `{"name":"` + expand.ToolName + `","description":"d","input_schema":{"type":"object"}}`
 	const adjTool = `{"name":"` + adjudicate.ToolName + `","description":"d","input_schema":{"type":"object"}}`
@@ -76,6 +79,36 @@ func TestEnvelopeOpsMatchAccwire(t *testing.T) {
 				t.Fatalf("EnvelopeOps mismatch\nadapter: %+v\naccwire: %+v", got, want)
 			}
 		})
+	}
+}
+
+// A system block rewritten in place (not a head-TTL relabel, e.g. a Responses declaration-filter
+// edit) gets a different ChangeID from acadapter than from accwire: host/wire's W6.4 fix keyed
+// EVERY system-block ChangeID by block index, not only the head-TTL relabel's. accwire still books
+// the bare hash. This documents the divergence instead of a silent deep-equal pass -- a live thread
+// that holds accwire's old ChangeID for a system rewrite fails the sum check and withholds its whole
+// figure until that change ends, so the wiring PR (phase 5 item 2) needs this named, not inherited.
+func TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire(t *testing.T) {
+	const sys = `"you are a bot"`
+	const sysRewritten = `"you are a rewritten bot"`
+	const msgs = `[{"role":"user","content":"hi"}]`
+	body := func(sys string) []byte {
+		return []byte(`{"tools":[],"system":` + sys + `,"messages":` + msgs + `}`)
+	}
+	client, forwarded := body(sys), body(sysRewritten)
+
+	want := accwire.For(client).EnvelopeOps(client, forwarded)
+	got := acadapter.EnvelopeOps(client, forwarded)
+	if len(want) != 1 || len(got) != 1 {
+		t.Fatalf("want 1 op on each side, got accwire=%+v acadapter=%+v", want, got)
+	}
+	if want[0].ChangeID == got[0].ChangeID {
+		t.Fatalf("expected the documented divergence (different ChangeIDs), got the same: %q", want[0].ChangeID)
+	}
+	wantHash := strings.TrimPrefix(want[0].ChangeID, "cg:toolfilter:system-rewritten:")
+	wantIndexed := "cg:toolfilter:system-rewritten:0:" + wantHash
+	if got[0].ChangeID != wantIndexed {
+		t.Errorf("acadapter ChangeID = %q, want the index-keyed form over accwire's hash suffix: %q", got[0].ChangeID, wantIndexed)
 	}
 }
 
