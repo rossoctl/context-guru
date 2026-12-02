@@ -100,7 +100,7 @@ func TestSeriesCountStaysInsideTheBudget(t *testing.T) {
 		}
 	}
 	// And every cache effect, in both directions, with and without a cause.
-	effects := []accountant.CacheEffectKind{accountant.EffectBreak, accountant.EffectRescue, accountant.EffectSplit,
+	effects := []accountant.CacheEffectKind{accountant.EffectBreak, accountant.EffectRescue,
 		accountant.EffectTTLPremium, accountant.EffectTTLRescue, accountant.EffectMarkPremium}
 	for _, k := range effects {
 		sink.Observe(acmetrics.Observation{

@@ -79,7 +79,11 @@ func TestReplayBooksTheSameFigures(t *testing.T) {
 	// Accountant #153 (rule R58, design 6.9) adds the field Result.BaselineCompaction, which is null here: the
 	// request set names no model, so no default window applies. All six digests changed again. With that one
 	// field cut out, the marshaled Results are the same as before, so no booked figure changed.
-	const want = "45e53f9b9e46c184 d705eaa7637ce4b0 a04264a08d03c403 bfdb68e633542bfa 43abea9f1f2bbadd 76dc124145c4ca9d"
+	// Accountant main (the phase 5 dependency bump, v0.16.0 -> the main pseudo-version) increments Result.Version
+	// from 1 to 2 (the accountant rules version, R46). That field is marshaled, so all six digests changed again.
+	// A field-level diff of the marshaled Results against v0.16.0 shows ONLY Result.Version differs (1 -> 2): no
+	// value changed, no field was added or removed, so no booked figure changed.
+	const want = "a577cb87de301d28 cf347c40dcaa190e 821a3edf83c84b14 ee12995603c763d0 d058d8af52582088 91f0a7fd31002f81"
 	if got != want {
 		t.Fatalf("booked figures changed:\n got  %s\n want %s", got, want)
 	}

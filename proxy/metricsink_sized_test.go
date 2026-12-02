@@ -125,7 +125,7 @@ func TestMetricsPricerPriceAt(t *testing.T) {
 		{"claude-sonnet-5-5", 900_000, acmetrics.TierInput, 1e-6}, // flat model
 		{"claude-haiku-5-5", 100_001, acmetrics.TierInput, 5e-6},
 	} {
-		got, est := p.PriceAt(tc.model, at, tc.tier, tc.n)
+		got, est := p.PriceAt(tc.model, at, tc.tier, accountant.RequestContext{PromptTokens: tc.n})
 		if !near(got, tc.want) || est {
 			t.Errorf("%s n=%d %v: got (%v, %v), want (%v, false)", tc.model, tc.n, tc.tier, got, est, tc.want)
 		}
@@ -134,10 +134,10 @@ func TestMetricsPricerPriceAt(t *testing.T) {
 		}
 	}
 	// Fail open: an unknown model is no money and estimated, as Price says.
-	if v, est := (modelinfo.ChainRates(unknownPricer{})).PriceAt("x", at, acmetrics.TierInput, 300_000); v != 0 || !est {
+	if v, est := (modelinfo.ChainRates(unknownPricer{})).PriceAt("x", at, acmetrics.TierInput, accountant.RequestContext{PromptTokens: 300_000}); v != 0 || !est {
 		t.Errorf("unknown model: got (%v, %v), want (0, true)", v, est)
 	}
-	if v, est := (modelinfo.ChainRates(nil)).PriceAt("gpt-5.6", at, acmetrics.TierInput, 300_000); v != 0 || !est {
+	if v, est := (modelinfo.ChainRates(nil)).PriceAt("gpt-5.6", at, acmetrics.TierInput, accountant.RequestContext{PromptTokens: 300_000}); v != 0 || !est {
 		t.Errorf("nil prices: got (%v, %v), want (0, true)", v, est)
 	}
 }

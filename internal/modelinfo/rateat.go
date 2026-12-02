@@ -41,8 +41,9 @@ type Rates struct {
 	Lookup func(model string) (Price, bool)
 }
 
-// PriceAt is accountant.SizedPricer. A promptTokens of 0 or less gives the base rate.
-func (r Rates) PriceAt(model string, _ time.Time, t accountant.Tier, promptTokens int64) (float64, bool) {
+// PriceAt is accountant.SizedPricer. A req.PromptTokens of 0 or less gives the base rate.
+// req.Endpoint is ignored: context-guru prices by model and size, not by endpoint (W7.5).
+func (r Rates) PriceAt(model string, _ time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
 	if r.Lookup == nil {
 		return 0, true
 	}
@@ -50,12 +51,12 @@ func (r Rates) PriceAt(model string, _ time.Time, t accountant.Tier, promptToken
 	if !ok {
 		return 0, true // unknown model: no money, marked estimated
 	}
-	return p.RateAt(model, t, promptTokens)
+	return p.RateAt(model, t, req.PromptTokens)
 }
 
 // Price is the base rate (the metrics sink's Pricer): the rate of a request of unknown size.
 func (r Rates) Price(model string, at time.Time, t accountant.Tier) (float64, bool) {
-	return r.PriceAt(model, at, t, 0)
+	return r.PriceAt(model, at, t, accountant.RequestContext{})
 }
 
 // OneModel is Rates for a host that knows the price of one model.
@@ -76,8 +77,8 @@ func ChainRates(p Pricer) Rates {
 // unknown and an estimate.
 type FlatRates struct{ Input, Output, CacheRead, Write5m, Write1h float64 }
 
-// PriceAt is accountant.SizedPricer.
-func (f FlatRates) PriceAt(_ string, _ time.Time, t accountant.Tier, _ int64) (float64, bool) {
+// PriceAt is accountant.SizedPricer. req (prompt size and endpoint) does not change a flat rate.
+func (f FlatRates) PriceAt(_ string, _ time.Time, t accountant.Tier, _ accountant.RequestContext) (float64, bool) {
 	var r float64
 	switch t {
 	case accountant.TierInput:
@@ -101,10 +102,10 @@ type OnePrice struct {
 	Price Price
 }
 
-// PriceAt is accountant.SizedPricer.
-func (o OnePrice) PriceAt(model string, _ time.Time, t accountant.Tier, promptTokens int64) (float64, bool) {
+// PriceAt is accountant.SizedPricer. req.Endpoint is ignored (W7.5); it prices by model and size.
+func (o OnePrice) PriceAt(model string, _ time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
 	if model != o.Model {
 		return 0, true
 	}
-	return o.Price.RateAt(model, t, promptTokens)
+	return o.Price.RateAt(model, t, req.PromptTokens)
 }
