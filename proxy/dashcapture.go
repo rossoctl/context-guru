@@ -233,7 +233,8 @@ type capture struct {
 	// timing holds the §6.4 request-timing points (reqtiming.go), populated along the request path
 	// for the accountant/events integration (Sub-plan B). It is the SEAM Sub-plan C reads to build
 	// events.TimingFacts; Sub-plan B does not wire it into any event. Allocated by newCapture and
-	// accCapture, so it is non-nil on every capture that reaches the accountant.
+	// accCapture. The accountant job's own private capture (accountant_wire.go, not accCapture's)
+	// does not allocate it and is not covered by this field.
 	timing *reqTiming
 }
 

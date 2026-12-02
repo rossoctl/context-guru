@@ -98,9 +98,11 @@ type predPending struct {
 	t0Ms int64
 }
 
-// t0Ms converts a §6.4 t0 to unix millis, returning 0 for the zero time so an absent t0 is 0 and
-// not a huge negative. Sub-plan B of the events integration.
-func t0Ms(t time.Time) int64 {
+// t0UnixMillis converts a §6.4 t0 to unix millis, returning 0 for the zero time so an absent t0 is
+// 0 and not a huge negative. Named apart from the predPending.t0Ms field and prevThreadTiming's
+// t0Ms named return, so the three don't read as the same thing. Sub-plan B of the events
+// integration.
+func t0UnixMillis(t time.Time) int64 {
 	if t.IsZero() {
 		return 0
 	}
@@ -112,7 +114,14 @@ func t0Ms(t time.Time) int64 {
 // fills. ok is false when the thread has no remembered request yet — which includes every tenant
 // with no live predictive campaign, because pc.pending exists only under one. Sub-plan B populates
 // the memory and exposes this reader; it does not compute or send the gap fields.
-func (pc *predCampaign) prevThreadTiming(session, thread string) (t0Ms, endMs int64, ok bool) {
+//
+// currentT0Ms is the calling request's own §6.4 t0 (reqtiming.t0Ms). It exists because this
+// request's own entry may already be in pc.pending by the time an accounting hook calls this: the
+// append (recordTouch, during lifecycle.Finish's Touch step) can run before the hook that reads
+// this seam. When the newest entry IS the current request (its t0Ms matches), the previous request
+// is the one before it; otherwise the newest entry already is the previous request. This makes the
+// contract hold regardless of which side of the append the caller runs on.
+func (pc *predCampaign) prevThreadTiming(session, thread string, currentT0Ms int64) (t0Ms, endMs int64, ok bool) {
 	if pc == nil {
 		return 0, 0, false
 	}
@@ -122,8 +131,15 @@ func (pc *predCampaign) prevThreadTiming(session, thread string) (t0Ms, endMs in
 	if len(ps) == 0 {
 		return 0, 0, false
 	}
-	last := ps[len(ps)-1]
-	return last.t0Ms, last.endMs, true
+	idx := len(ps) - 1
+	if currentT0Ms != 0 && ps[idx].t0Ms == currentT0Ms {
+		idx--
+	}
+	if idx < 0 {
+		return 0, 0, false
+	}
+	prev := ps[idx]
+	return prev.t0Ms, prev.endMs, true
 }
 
 type predCampaign struct {
@@ -456,7 +472,7 @@ func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, ten
 	if pc.npend < predPendingMax {
 		pc.npend++
 		tk := session + "\x00" + thread
-		pc.pending[tk] = append(pc.pending[tk], predPending{endMs: resp.EndMs, startMs: startedAt.UnixMilli(), k: kk, x: idle, stake: dp.Stake, ping: pingCost, t0Ms: t0Ms(reqT0)})
+		pc.pending[tk] = append(pc.pending[tk], predPending{endMs: resp.EndMs, startMs: startedAt.UnixMilli(), k: kk, x: idle, stake: dp.Stake, ping: pingCost, t0Ms: t0UnixMillis(reqT0)})
 	}
 	return predDecision{campaign: pc, k: kk, idleS: idle, active: pc.meta.Mode == campaignModeActive && !optedOut}, true
 }

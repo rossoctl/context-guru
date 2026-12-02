@@ -118,26 +118,44 @@ func (t *reqTiming) noteFirstToken(at time.Time) {
 	t.firstToken = at
 }
 
-// contentDeltaMarkers are the SSE markers whose first appearance in a response stream is the first
-// content delta of §6.4 first_token_ms, for the providers context-guru forwards: Anthropic
-// (content_block_delta), OpenAI Responses (output_text.delta) and OpenAI Chat Completions (a
-// choices[].delta chunk). The scan is a cheap bytes.Contains and runs only until firstToken is set.
+// contentDeltaMarkers are SSE markers whose mere presence means a chunk carries a real content
+// delta, for the providers context-guru forwards: Anthropic (content_block_delta) and OpenAI
+// Responses (output_text.delta). Both names are specific to a text/thinking delta event, so a bare
+// substring match is safe. OpenAI Chat Completions has no such specific marker — every chunk of
+// that dialect (the role-only opener, a tool-call delta, the empty finish chunk) contains the key
+// "delta", so it needs hasNonEmptyChatContent's narrower check instead.
 var contentDeltaMarkers = [][]byte{
 	[]byte("content_block_delta"), // Anthropic
 	[]byte("output_text.delta"),   // OpenAI Responses
-	[]byte(`"delta"`),             // OpenAI Chat Completions chunk
+}
+
+// chatContentKey is the OpenAI Chat Completions delta's content field, as raw JSON text:
+// `"content":"`. hasNonEmptyChatContent looks for this then checks the value is not immediately
+// closed, so the role-only opener (`"content":""`) and a tool-call delta (no "content" key at all)
+// do not count as the first content delta, only a chunk that actually carries text does.
+var chatContentKey = []byte(`"content":"`)
+
+// hasNonEmptyChatContent reports whether p's OpenAI Chat Completions chunk carries a non-empty
+// "content" string in its delta object.
+func hasNonEmptyChatContent(p []byte) bool {
+	i := bytes.Index(p, chatContentKey)
+	if i < 0 {
+		return false
+	}
+	rest := p[i+len(chatContentKey):]
+	return len(rest) > 0 && rest[0] != '"'
 }
 
 // hasContentDelta reports whether a streamed chunk carries the first content delta. It is only
 // consulted while firstToken is still zero, so the cost on the hot path is one bytes.Contains per
-// chunk until the first delta, then nothing.
+// chunk (plus one bytes.Index for the Chat Completions case) until the first delta, then nothing.
 func hasContentDelta(p []byte) bool {
 	for _, m := range contentDeltaMarkers {
 		if bytes.Contains(p, m) {
 			return true
 		}
 	}
-	return false
+	return hasNonEmptyChatContent(p)
 }
 
 // connectRecorder accumulates the dial+TLS time of a forward from httptrace.ClientTrace callbacks.
@@ -189,14 +207,17 @@ func (r *connectRecorder) trace() *httptrace.ClientTrace {
 	}
 }
 
-// result returns the dial+TLS time and whether the connection was pooled. reused is true when a
-// pooled connection was used (connect absent, §6.4), which is also the state when no fresh dial was
-// seen.
+// result returns the dial+TLS time and whether the connection was pooled. reused is true when
+// GotConn reported a reused connection, or no trace ever fired at all (got is false) — either way
+// no fresh dial happened, so §6.4 connect_ms is absent.
 func (r *connectRecorder) result() (time.Duration, bool) {
+	if r.reused.Load() || !r.got.Load() {
+		return 0, true
+	}
 	d := time.Duration(r.connectNs.Load() + r.tlsNs.Load())
 	if d == 0 {
-		// No fresh dial was timed: the connection was pooled (or no trace fired at all). Either
-		// way §6.4 connect_ms is absent, which reused=true signals to Sub-plan C.
+		// GotConn reported a fresh connection, but no ConnectStart/ConnectDone pair was timed
+		// (a non-TCP dial, or a race with the trace). Treat as absent rather than claim 0ns.
 		return 0, true
 	}
 	return d, false

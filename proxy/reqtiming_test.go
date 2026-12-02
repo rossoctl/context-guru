@@ -1,0 +1,99 @@
+package proxy
+
+import (
+	"testing"
+	"time"
+
+	"github.com/rossoctl/context-guru/internal/inbandtest"
+)
+
+// TestHasContentDeltaAnthropic: content_block_delta is a specific marker, always a real delta.
+func TestHasContentDeltaAnthropic(t *testing.T) {
+	chunk := []byte(`event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}
+
+`)
+	if !hasContentDelta(chunk) {
+		t.Fatal("content_block_delta must count as a content delta")
+	}
+}
+
+// TestHasContentDeltaOpenAIResponses: output_text.delta is a specific marker, always a real delta.
+func TestHasContentDeltaOpenAIResponses(t *testing.T) {
+	chunk := []byte(inbandtest.RSEv("response.output_text.delta", `"delta":"hi"`))
+	if !hasContentDelta(chunk) {
+		t.Fatal("output_text.delta must count as a content delta")
+	}
+}
+
+// TestHasContentDeltaOpenAIChat covers the dialect with no specific marker: every chunk shares the
+// "delta" key, so only a non-empty "content" value may count (round-trip of the GLM/Claude review
+// finding: the role-only opener and the empty finish chunk must NOT match).
+func TestHasContentDeltaOpenAIChat(t *testing.T) {
+	cases := []struct {
+		name  string
+		chunk string
+		want  bool
+	}{
+		{"role-only opener", inbandtest.CCRole("1"), false},
+		{"empty finish chunk", inbandtest.CCFinish("1", "stop"), false},
+		{"tool-call start", inbandtest.CCCallStart("1", 0, "call_1", "f"), false},
+		{"tool-call args", inbandtest.CCCallArgs("1", 0, `{"x":1}`), false},
+		{"real content", inbandtest.CCText("1", "hi"), true},
+		{"reasoning content, no content key", inbandtest.CCReason("1", "thinking"), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := hasContentDelta([]byte(c.chunk)); got != c.want {
+				t.Errorf("hasContentDelta(%q) = %v, want %v", c.chunk, got, c.want)
+			}
+		})
+	}
+}
+
+func TestNoteFirstTokenOnce(t *testing.T) {
+	tm := &reqTiming{}
+	first := time.Now()
+	tm.noteFirstToken(first)
+	tm.noteFirstToken(first.Add(time.Second))
+	if !tm.firstToken.Equal(first) {
+		t.Fatalf("firstToken = %v, want the first call's time %v (later calls must not move it)", tm.firstToken, first)
+	}
+}
+
+func TestNoteFirstTokenNilSafe(t *testing.T) {
+	var tm *reqTiming
+	tm.noteFirstToken(time.Now()) // must not panic
+}
+
+func TestConnectRecorderResult(t *testing.T) {
+	t.Run("fresh dial", func(t *testing.T) {
+		r := &connectRecorder{}
+		r.got.Store(true)
+		r.connectNs.Store(1_000_000)
+		r.tlsNs.Store(2_000_000)
+		d, reused := r.result()
+		if reused {
+			t.Error("a fresh dial must not report reused")
+		}
+		if d != 3*time.Millisecond {
+			t.Errorf("d = %v, want 3ms", d)
+		}
+	})
+	t.Run("pooled connection", func(t *testing.T) {
+		r := &connectRecorder{}
+		r.got.Store(true)
+		r.reused.Store(true)
+		d, reused := r.result()
+		if !reused || d != 0 {
+			t.Errorf("result() = (%v, %v), want (0, true)", d, reused)
+		}
+	})
+	t.Run("no trace fired", func(t *testing.T) {
+		r := &connectRecorder{}
+		d, reused := r.result()
+		if !reused || d != 0 {
+			t.Errorf("result() = (%v, %v), want (0, true)", d, reused)
+		}
+	})
+}
