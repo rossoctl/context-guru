@@ -107,7 +107,7 @@ lsha=; [ -z "$lt" ] || lsha=$(sed -E 's/.*sha=([0-9a-f]+).*/\1/' <<<"$lt")
 if [ "${waiver:-0}" -gt 0 ] && [ "$lsha" != "$sha" ]; then
   echo "local tests: waived (owner rule)"
 elif [ -z "$lt" ]; then
-  heavy=$(printf '%s\n' "$runs" | awk -F'\t' '$3=="build-test" && $1=="completed" && $2=="success"{print "ok"; exit}')
+  heavy=$(awk -F'\t' '$3=="build-test" && $1=="completed" && $2=="success"{print "ok"; exit}' <<<"$runs")
   if [ "$heavy" = ok ]; then echo "local tests: none, but the heavy CI job passed on the head"
   else no "no local-tests comment (run scripts/dev/local-tests.sh $pr in the PR worktree)"; fi
 else
@@ -136,7 +136,7 @@ fi
 # name. A missing run means no scan of this head reached the rule. It exists only on a PR to main,
 # where the workflow runs. There is no check of the alert list: the list for the merge ref includes
 # the alerts of main itself, and it is empty, not an error, for a merge ref with no analysis yet.
-cq=$(printf '%s\n' "$runs" | awk -F'\t' '$3=="CodeQL" && $4=="github-advanced-security"{print $1"/"$2; exit}')
+cq=$(awk -F'\t' '$3=="CodeQL" && $4=="github-advanced-security"{print $1"/"$2; exit}' <<<"$runs")
 case "$cq" in
   completed/success) echo "code scanning: CodeQL check run passed on the head" ;;
   "") no "no CodeQL check run on the head (the PR must target main; then push again, or close and reopen it, so the CodeQL workflow scans it)" ;;
@@ -157,7 +157,9 @@ unsigned=$(api "the commits" api --paginate "repos/$repo/pulls/$pr/commits" \
 if grep -qE '^components/.*\.go$' <<<"$(grep -vE '_test\.go$' <<<"$pfiles")"; then
   if grep -qE '^docs/data-dependence/' <<<"$pfiles"; then
     echo "data dependence: the PR changes component code and a row file"
-  elif printf '%s\n%s\n' "$(jq -r '.body // ""' <<<"$pj")" "$cbodies" | grep -qiE '^[[:space:]]*Data dependence: no feature change[[:space:]]*$'; then
+  # A here-string, not a pipe: grep -q stops at the first match, the writer then dies of SIGPIPE, and
+  # pipefail turns that into "no line" exactly when the line is there (#1635).
+  elif grep -qiE '^[[:space:]]*Data dependence: no feature change[[:space:]]*$' <<<"$(printf '%s\n%s\n' "$(jq -r '.body // ""' <<<"$pj")" "$cbodies")"; then
     echo "data dependence: the PR says it changes no feature"
   else
     no "the PR changes component code but no row file under docs/data-dependence/ (edit the feature's row, or add the line 'Data dependence: no feature change' for a fix or refactor)"
