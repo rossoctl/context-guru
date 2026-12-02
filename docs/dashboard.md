@@ -374,7 +374,7 @@ and no `since`/`until` is answered by the full handler. `GET /api/cachestate?ses
 session's live cache state per thread (`threads[]`, `a:<agent id>` for a sub-agent), and its money
 in one read: `money.main` for the main thread and `money.others` summed over every other thread,
 each `saved_usd` of `baseline_usd`. `baseline_usd` is what those requests would have cost without
-context-guru (the uncompacted baseline plus the cache-split and keep-alive savings); `saved_usd` is
+context-guru (the uncompacted baseline plus the keep-alive savings); `saved_usd` is
 that minus what was paid, context-guru's own model calls and pings included, so it never exceeds
 `baseline_usd`. Each listed thread carries its own pair. A thread the
 keep-alive still plans to ping also carries `pings_left`, `held_until_ms` and `next_ping_ms`: when its

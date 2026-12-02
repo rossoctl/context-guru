@@ -87,7 +87,7 @@ Limits:
 1. **Pull only.** A central Prometheus must reach the proxy. A laptop behind NAT or a firewall cannot be reached.
 2. **Two families do not agree.** `cg_*` is per process and resets at restart. `cg_tenant_*` is per tenant and month to date. A panel that mixes them is wrong. The HELP text says so.
 3. **Month-to-date gauges.** `rate()` and `increase()` read a fall as a counter reset. No shipped panel uses them on these series.
-4. **Savings are single figures.** `cg_saved_usd` and `cg_net_saved_usd` are gauges. There is no `saved` and `added` pair. There is no split by operation kind, by tier, or by cache effect (break, rescue, split, TTL).
+4. **Savings are single figures.** `cg_saved_usd` and `cg_net_saved_usd` are gauges. There is no `saved` and `added` pair. There is no split by operation kind, by tier, or by cache effect (break, rescue, TTL).
 5. **No keep-alive or cache-miss series by cause.** The data is in the store. It is not exported.
 6. **Label set is small.** Labels in use: `tenant`, `tier` (billed tokens only), `component` (component series only), `reason`, `gate` and `event`. There is no `model` or `provider` label, so a cost or a saving cannot be split by model.
 7. **Service-wide view.** It carries every tenant's spend. It is open on loopback only, or with `METRICS_TOKEN`. The deploy keeps Prometheus and Grafana on loopback.
@@ -282,7 +282,7 @@ Labels in this section:
 | `kind` | `rewrite`, `spend`, `setting` | The type of change, from the `accountant`'s `Operation.Kind`. `rewrite`: an edit to the prompt body, such as `mask` or `dedup`. `spend`: the component's own LLM call, such as compaction (R45). `setting`: a changed request parameter that the body does not show but that changes the cost or the cache, such as the model or the cache TTL. |
 | `tier` | Same values as 5.1 (R34) | The price class of the tokens saved or added. |
 | `component` | The operator name without the host prefix, such as `mask`, `dedup`, `headttl`. About 30 values. | Which operator made the change. One component can report more than one `kind`. |
-| `effect` | `break`, `rescue`, `split`, `ttl_premium`, `ttl_rescue`, `mark_premium`, `mark_payback` | The cache effect of a change. `break`: a change moved the prefix and the cache missed. `rescue`: a change or a ping kept a cache that would have expired. `split`: a change split one cached prefix into two. `ttl_premium`: extra cost of a longer cache TTL. `ttl_rescue`: saving from a longer TTL. `mark_premium`: extra cost of a cache mark the host added: the provider writes tokens that the client body bills as input. `mark_payback`: saving when the next request reads what that mark wrote. |
+| `effect` | `break`, `rescue`, `ttl_premium`, `ttl_rescue`, `mark_premium`, `mark_payback` | The cache effect of a change. `break`: a change moved the prefix and the cache missed. `rescue`: a change or a ping kept a cache that would have expired. The library no longer books a `split` effect (accountant v0.17.0, #145), so no series has `effect="split"`. `ttl_premium`: extra cost of a longer cache TTL. `ttl_rescue`: saving from a longer TTL. `mark_premium`: extra cost of a cache mark the host added: the provider writes tokens that the client body bills as input. `mark_payback`: saving when the next request reads what that mark wrote. |
 | `cause` | `model_changed`, `ended_change`, `none` | Why the effect happened. `model_changed`: the model changed. `ended_change`: a change that was active before stopped. `none`: no single cause. |
 | `direction` | `saved`, `added` | Whether the cache effect lowered or raised the bill. |
 | `model` | As in 5.1 | The model of the baseline cost. |
@@ -297,7 +297,7 @@ Labels in this section:
 | `llm_savings_added_tokens_total` | counter | 1 | `kind`, `tier`, `component` | Tokens the provider billed because of a change. |
 | `llm_savings_saved_usd_total` | counter | none | `kind`, `tier`, `component` | `tokens_saved` priced at the tier rate at request time. When the host's `Pricer` also has `PriceAt`, each side is priced at its own prompt size: the full bill difference, with the tokens that stay and the output re-rated. Context-guru has `PriceAt`. It uses the same tier rule as the dashboard (`Price.At`). |
 | `llm_savings_added_usd_total` | counter | none | `kind`, `tier`, `component` | `tokens_added` priced the same way. |
-| `llm_savings_cache_effect_usd_total` | counter | none | `effect`, `cause`, `direction` | Cache effects: `effect` is `break`, `rescue`, `split`, `ttl_premium`, `ttl_rescue`, `mark_premium`, `mark_payback`. `direction` is `saved` or `added`. `cause` is `model_changed`, `ended_change` or `none`. |
+| `llm_savings_cache_effect_usd_total` | counter | none | `effect`, `cause`, `direction` | Cache effects: `effect` is `break`, `rescue`, `ttl_premium`, `ttl_rescue`, `mark_premium`, `mark_payback`. `direction` is `saved` or `added`. `cause` is `model_changed`, `ended_change` or `none`. |
 | `llm_savings_interaction_usd_total` | counter | none | `direction` | The tokens no operation owns on a rescued request (`Result.Interaction` minus `InteractionCaused`), and the re-rate no operation owns. `direction` is `saved` or `added`. **Not** in `saved` or `added`: add it to them for the net saving. The dashboard books the interaction on its `interaction` row. |
 | `llm_savings_baseline_usd_total` | counter | none | `model` | What the traffic would have cost with no change. |
 | `llm_savings_requests_total` | counter | 1 | `result` | `result` is `priced`, `unpriced`, `withheld`, `skipped`. |
@@ -476,7 +476,7 @@ The left column ranks components. The table at the bottom right is the one to re
 | Net by component | bar gauge, sorted | top 15 components |
 | Components with negative net | table | `component` where saved - added < 0 |
 | Saving by tier | pie or stacked | which tier the saved tokens belong to |
-| Cache effects | stacked bars | `break`, `rescue`, `split`, `ttl_premium`, `ttl_rescue`, `mark_premium`, `mark_payback` |
+| Cache effects | stacked bars | `break`, `rescue`, `ttl_premium`, `ttl_rescue`, `mark_premium`, `mark_payback` |
 | Break cost by cause | bar | `effect="break"` by `cause` |
 | Estimated share | stat | `estimated_total / priced_total` |
 | Unpriced requests | time series | by `reason` |
