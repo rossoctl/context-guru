@@ -60,7 +60,7 @@ How to read a cell:
 2. Bob: macOS only. Setup edits your shell startup file and `~/.bob/settings/settings.json` after a yes. Source: `bob-plugin/context-guru/README.md`.
 3. Bob presets: `off`, `lossless` and `bob-ultrahigh` (the default). Source: the Bob plugin README, section Presets.
 4. Manual ping: the proxy holds the request for the button when the request carries `x-context-guru-ping: 1`. The Claude Code plugin sets it. See [Dashboard](../dashboard.md). No other plugin sets it. A client that sends it by hand gets the same result.
-5. Bypass: `x-context-guru-bypass: true` (or `1`) skips the pipeline for one request. The proxy reads it for every client (`apply.BypassHeader`). See [When your agent compacts](../how-to/agent-compaction.md). Cortex does not honor it.
+5. Bypass: `x-context-guru-bypass: true` (or `1`) skips the pipeline for one request. The proxy reads it for every client (`apply.BypassHeader`). See [When your agent compacts](../how-to/agent-compaction.md). Cortex honors it too (rossoctl/cortex#2249).
 6. Bob status bar: run `make bob-statusbar` before setup. Without the `.vsix` setup skips it.
 7. The proxy serves the dashboard at `http://127.0.0.1:<port>/dashboard/`. See [Dashboard](../dashboard.md).
 8. Codex: a routed session cannot update or remove its own proxy. The skill plans the step and points to a standalone command. Run it in an ordinary shell.
