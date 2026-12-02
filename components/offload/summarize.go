@@ -131,8 +131,24 @@ type summarizeConfig struct {
 	// un-summarized tail since the last checkpoint grows past this many tokens,
 	// then roll the checkpoint forward with a fresh summary. 0 = re-summarize
 	// every eligible turn (old behavior).
-	ResummarizeTokens int  `yaml:"resummarize_tokens"`
-	IncludeToolCalls  bool `yaml:"include_tool_calls"`
+	ResummarizeTokens int `yaml:"resummarize_tokens"`
+	// IncludeToolCalls: true (the default) sends each tool output in the span to the summary
+	// call. false replaces each one with <masked_tool_output>. The name says "calls", but it
+	// controls the tool OUTPUTS only: the tool calls themselves (the command and its arguments)
+	// are never in the transcript, because trajectoryString reads message text only.
+	//
+	// ⛔ A REASONING MODEL CAN SPEND THE WHOLE REPLY ALLOWANCE ON REASONING. This holds for
+	// every summarizer, not only this one: the larger the transcript, the longer a model that
+	// reasons by default (GLM-5.3 behind a vLLM gateway, for example) reasons before it writes,
+	// and when the reasoning fills the reply allowance the reply holds no text. The summary is
+	// then empty, and it is dropped without a counter. Tool outputs make the transcript several
+	// times larger, so this default makes the case more frequent here, where the call gets
+	// cheapmodel.DefaultMaxTokens (4,096). cache_aware_summarizer meets it less often only
+	// because its call gets PrefixAskMaxTokens (16,000); a long enough reasoning reaches that
+	// too. Measured on Terminal-Bench with GLM-5.3: unmasked summaries came back empty on about
+	// 90% of calls at 4,096, and on 2 of 6 rebuilt calls even at 16,000. With reasoning turned
+	// off (thinking: disabled), 24 of 24 rebuilt calls finished in 2,111 tokens or fewer.
+	IncludeToolCalls bool `yaml:"include_tool_calls"`
 	// CustomPrompt is a deployment-specific instruction appended LAST to the summarizer prompt,
 	// inside a frame that says whose instruction it is and what precedence it has. The frame
 	// matters: a bare instruction pasted after a long trajectory reads to the model as more
@@ -150,7 +166,8 @@ type summarizeConfig struct {
 }
 
 func newSummarize(raw []byte) (components.Component, error) {
-	cfg := summarizeConfig{SummaryLevel: "regular", KeepFirst: 1, KeepLast: 3, StartFrom: 6, MinTokens: 500, ResummarizeTokens: 6000}
+	cfg := summarizeConfig{SummaryLevel: "regular", KeepFirst: 1, KeepLast: 3, StartFrom: 6, MinTokens: 500,
+		ResummarizeTokens: 6000, IncludeToolCalls: true}
 	if err := decodeWithModelHint("summarize", raw, &cfg); err != nil {
 		return nil, err
 	}
