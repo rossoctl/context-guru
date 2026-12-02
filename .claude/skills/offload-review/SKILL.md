@@ -120,7 +120,10 @@ The next round starts that reviewer fresh, and does not resume the session that 
    limit, what gets cached, offloaded or shown). If there is none, tell the user that the PR is
    ready to merge. Fix the non-blocking comment notes first (see "Comments after the approval"). If there is one, tell the user that the PR is approved but needs a human
    developer's yes before it merges, and name the old and the new behavior. See RELEASING.md,
-   "Behavior changes need a human's permission". Then stop.
+   "Behavior changes need a human's permission". Then hand the PR off: follow "Hand off a ready
+   PR" in `CLAUDE.md`. It runs `scripts/release/check-ready.sh`, checks the data-dependence row,
+   posts the handoff comment, and tells the user that the PR is ready for the integrator. The
+   reviews go out with the user's own login, so GitHub notifies no one: say it in words.
 5. **Fix the findings** in your own worktree. Check each finding first: fix the real ones; for
    one you reject, reply on the PR and say why. Commit with `git commit -s`, then push.
 6. **Run step 2 again** for round 2. Each reviewer checks its own earlier findings.

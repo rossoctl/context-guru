@@ -151,7 +151,7 @@ Run `scripts/release/check-ready.sh <pr>`. It reads GitHub and checks, at the cu
 
 It does not check for a behavior change. Read the diff for that yourself.
 
-A PR owner sends a ready PR to the integrator as [CLAUDE.md](CLAUDE.md#working-on-a-task) says.
+A PR owner sends a ready PR to the integrator as [CLAUDE.md](CLAUDE.md#hand-off-a-ready-pr) says.
 
 ### When the head moves after an approval
 

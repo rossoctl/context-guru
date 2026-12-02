@@ -211,6 +211,26 @@ The integrator holder can change, so no rule here names the person. The team kno
   and branch, as in [Branches, worktrees and force-push](#branches-worktrees-and-force-push).
 - **The main session runs `offload-review`.** See [Review process](#review-process).
 
+### Hand off a ready PR
+
+When both reviewers approve at the head, the session that ran `offload-review` hands the PR off.
+It does not stop at the approvals.
+
+1. **Run `scripts/release/check-ready.sh <pr>`** from a worktree at `origin/main`. Fix each
+   `NOT READY` line that the owner can fix, for example the waiver line below or a missing
+   data-dependence row.
+2. **Check the data-dependence row.** A PR that adds or changes a feature edits that feature's row
+   file, as [Metadata first](#hard-boundaries) says. `check-ready.sh` checks this for component
+   code only. A change outside `components/` is for you to judge.
+3. **Post one handoff comment on the PR.** It names the head, both verdicts, the behavior change
+   (old, new, how to turn it off), the data dependence, and what is still open. While the interim
+   rule below is in force, it holds the line `Local tests: waived (owner rule)`.
+4. **Tell the user in words that the PR is ready for the integrator,** and what is still open: a
+   human developer's yes for a behavior change, a "Decided by" confirm for a row change.
+   - **GitHub notifies no one for you.** `offload-review` and `gh` post with the user's own login,
+     so GitHub does not notify the user, and it notifies others only when they watch the PR.
+   - **The user, or the team, tells the integrator.**
+
 ### Interim rule (in force until the 3-tier test plan lands)
 
 Until the 3-tier plan lands, heavy tests do not run on the shared laptop. The integrator runs all tests

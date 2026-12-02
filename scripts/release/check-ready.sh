@@ -20,7 +20,11 @@
 #     request"). A PR opened before the CodeQL workflow existed (#945) has none; it needs a new
 #     push before it can merge. Without this check, an --admin merge bypasses the code-scanning
 #     rule with no sign (#943, #937, #944);
-#   - every commit on the PR has a Signed-off-by line (the DCO check needs it).
+#   - every commit on the PR has a Signed-off-by line (the DCO check needs it);
+#   - a PR that changes component code (a non-test .go file under components/) also changes a row
+#     file under docs/data-dependence/ ("Metadata first" in CLAUDE.md), or its body or a comment
+#     holds the line "Data dependence: no feature change" (any case), for a fix or refactor that
+#     changes no feature. A feature outside components/ is not detected: the owner judges it.
 # It does NOT check for a behavior change. The integrator reads the diff for that, and needs a
 # human developer's yes in words (RELEASING.md, step 2).
 #
@@ -144,6 +148,20 @@ esac
 unsigned=$(api "the commits" api --paginate "repos/$repo/pulls/$pr/commits" \
   --jq '.[] | select(.commit.message | test("Signed-off-by: ") | not) | .sha[0:12]')
 [ -z "$unsigned" ] || no "commits with no Signed-off-by: $(tr '\n' ' ' <<<"$unsigned")"
+
+# Data dependence: a PR that adds or changes a feature edits that feature's row file
+# (CLAUDE.md, "Metadata first"). Only component code is detected here; a fix or refactor that
+# changes no feature says so with the line "Data dependence: no feature change".
+dfiles=$(api "the PR files" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)')
+if grep -qE '^components/.*\.go$' <<<"$(grep -vE '_test\.go$' <<<"$dfiles")"; then
+  if grep -qE '^docs/data-dependence/' <<<"$dfiles"; then
+    echo "data dependence: the PR changes component code and a row file"
+  elif printf '%s\n%s\n' "$(jq -r '.body // ""' <<<"$pj")" "$cbodies" | grep -qiE '^[[:space:]]*Data dependence: no feature change[[:space:]]*$'; then
+    echo "data dependence: the PR says it changes no feature"
+  else
+    no "the PR changes component code but no row file under docs/data-dependence/ (edit the feature's row, or add the line 'Data dependence: no feature change' for a fix or refactor)"
+  fi
+fi
 
 if [ "$fail" = 0 ]; then echo "READY (now read the diff for a behavior change)"; fi
 exit "$fail"
