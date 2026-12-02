@@ -504,6 +504,7 @@ func normalizeResponses(body []byte) (out []bschemas.ChatMessage, slots []respon
 func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o Opts) Result {
 	res := Result{Body: o.Body}
 	res.Bypassed = o.Bypass
+	res.Limits = limitsOf(o)
 	client := o.Body // before the envelope rewrites; see BodyOpts
 	// Envelope transforms must run before normalization: tools and instructions
 	// are outside the component message view, and later text write-back uses

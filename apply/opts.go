@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
@@ -176,6 +177,12 @@ type Result struct {
 	// Changed is false when Body is the untouched input.
 	Changed bool
 	Trace
+}
+
+// limitsOf is the request's window and C as Trace.Limits.
+func limitsOf(o Opts) compactionpoint.Limits {
+	src := compactionpoint.Source(o.CompactionPointSource)
+	return compactionpoint.LimitsOf(o.Window, o.WindowExact, o.CompactionPoint, src, src.AbsoluteSource())
 }
 
 // nowMs is the request's wall clock in unix milliseconds.
