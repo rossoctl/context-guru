@@ -88,6 +88,42 @@ type predPending struct {
 	k              int
 	x              float64
 	stake, ping    float64
+	// t0Ms is the request's §6.4 t0 in unix millis (reqtiming.go), kept per thread so the NEXT
+	// request on the same thread can read the previous request's t0 for the §6.4 gap fields
+	// (gap_prev_start_ms, gap_prev_end_ms). endMs is the previous request's response end, so
+	// (t0Ms, endMs) are the two gap inputs. This EXTENDS the existing per-thread memory rather
+	// than adding a second one (Sub-plan B). Zero when no capture timing was in hand (the test
+	// shim, or a request the dashboard and accountant both skipped). Sub-plan C reads these via
+	// prevThreadTiming; Sub-plan B does not send them.
+	t0Ms int64
+}
+
+// t0Ms converts a §6.4 t0 to unix millis, returning 0 for the zero time so an absent t0 is 0 and
+// not a huge negative. Sub-plan B of the events integration.
+func t0Ms(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+// prevThreadTiming is the SEAM Sub-plan C reads: the previous request's §6.4 t0 and response end
+// (unix millis) for one session+thread, from the per-thread predictive memory that recordTouch
+// fills. ok is false when the thread has no remembered request yet — which includes every tenant
+// with no live predictive campaign, because pc.pending exists only under one. Sub-plan B populates
+// the memory and exposes this reader; it does not compute or send the gap fields.
+func (pc *predCampaign) prevThreadTiming(session, thread string) (t0Ms, endMs int64, ok bool) {
+	if pc == nil {
+		return 0, 0, false
+	}
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	ps := pc.pending[session+"\x00"+thread]
+	if len(ps) == 0 {
+		return 0, 0, false
+	}
+	last := ps[len(ps)-1]
+	return last.t0Ms, last.endMs, true
 }
 
 type predCampaign struct {
@@ -321,7 +357,7 @@ func (pc *predCampaign) sweepLocked(nowMs int64) {
 }
 
 // decide runs the campaign for one finished response. ok=false means no campaign applies (the caller proceeds exactly as before).
-func (k *keeper) predictiveDecide(a *predictive.Arrival, optedOut bool, tenantID, session, thread, provider string, startedAt time.Time, body []byte, cl agent.Client, u Usage) (d predDecision, ok bool) {
+func (k *keeper) predictiveDecide(a *predictive.Arrival, optedOut bool, tenantID, session, thread, provider string, startedAt, reqT0 time.Time, body []byte, cl agent.Client, u Usage) (d predDecision, ok bool) {
 	// A campaign must never change what the keeper does by failing: any panic in the model or the tracker means "no campaign applies" for this response.
 	defer func() {
 		if r := recover(); r != nil {
@@ -329,10 +365,10 @@ func (k *keeper) predictiveDecide(a *predictive.Arrival, optedOut bool, tenantID
 			d, ok = predDecision{}, false
 		}
 	}()
-	return k.predictiveDecideInner(a, optedOut, tenantID, session, thread, provider, startedAt, body, cl, u)
+	return k.predictiveDecideInner(a, optedOut, tenantID, session, thread, provider, startedAt, reqT0, body, cl, u)
 }
 
-func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, tenantID, session, thread, provider string, startedAt time.Time, body []byte, cl agent.Client, u Usage) (predDecision, bool) {
+func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, tenantID, session, thread, provider string, startedAt, reqT0 time.Time, body []byte, cl agent.Client, u Usage) (predDecision, bool) {
 	pc := k.pred.forTenant(tenantID)
 	if pc == nil || u.CacheRead+u.CacheWrite <= 0 {
 		return predDecision{}, false
@@ -420,7 +456,7 @@ func (k *keeper) predictiveDecideInner(a *predictive.Arrival, optedOut bool, ten
 	if pc.npend < predPendingMax {
 		pc.npend++
 		tk := session + "\x00" + thread
-		pc.pending[tk] = append(pc.pending[tk], predPending{endMs: resp.EndMs, startMs: startedAt.UnixMilli(), k: kk, x: idle, stake: dp.Stake, ping: pingCost})
+		pc.pending[tk] = append(pc.pending[tk], predPending{endMs: resp.EndMs, startMs: startedAt.UnixMilli(), k: kk, x: idle, stake: dp.Stake, ping: pingCost, t0Ms: t0Ms(reqT0)})
 	}
 	return predDecision{campaign: pc, k: kk, idleS: idle, active: pc.meta.Mode == campaignModeActive && !optedOut}, true
 }
