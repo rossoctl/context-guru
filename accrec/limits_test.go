@@ -24,6 +24,7 @@ func TestClientLimits(t *testing.T) {
 		{"point above the window is dropped", 200000, true, abs(250000), 200000, 0},
 		{"guessed window, fraction point", 200000, false, frac(0.5), 0, 0},
 		{"guessed window, absolute point", 200000, false, abs(150000), 0, 150000},
+		{"guessed window, absolute point above it", 200000, false, abs(250000), 0, 250000},
 		{"unknown window, absolute point", 0, false, abs(150000), 0, 150000},
 		{"nothing resolved", 0, false, compactionpoint.Point{}, 0, 0},
 	} {
