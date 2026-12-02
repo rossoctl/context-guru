@@ -172,6 +172,24 @@ done
 printf 'docs/b.md\nold/a.go\n' > "$d/files.txt"
 mkgh "b" $'<!-- local-tests sha=abc123 result=pass tier=2 scope=none -->\n'; run
 chk scope-none-refused-on-rename 1 "says scope=none"
+# ---- check-ready.sh: the data-dependence check (CLAUDE.md, "Metadata first") ------------------
+# The waiver line in the body settles the local-tests point, so only the data-dependence check decides.
+w=$'Local tests: waived (owner rule)\n'
+printf 'components/x/a.go\n' > "$d/files.txt"; mkgh "$w" ""; run
+chk datadep-component-without-row 1 "no row file under docs/data-dependence/"
+printf 'components/x/a.go\ndocs/data-dependence/components/x.md\n' > "$d/files.txt"; mkgh "$w" ""; run
+chk datadep-component-with-row 0 "changes component code and a row file"
+printf 'components/x/a.go\n' > "$d/files.txt"; mkgh "$w"$'data dependence: NO FEATURE CHANGE\n' ""; run
+chk datadep-no-feature-change-in-body 0 "says it changes no feature"
+mkgh "$w" $'  Data dependence: no feature change  \n'; run
+chk datadep-no-feature-change-in-comment 0 "says it changes no feature"
+mkgh "$w"$'Data dependence: no feature change, I think\n' ""; run
+chk datadep-line-with-more-text-refused 1 "no row file under docs/data-dependence/"
+printf 'components/x/a_test.go\nREADME.md\n' > "$d/files.txt"; mkgh "$w" ""; run
+if [ "$rc" = 0 ] && ! grep -q "data dependence" <<<"$out"; then echo "ok   datadep-test-file-only"; else echo "FAIL datadep-test-file-only (rc=$rc)"; echo "$out" | tail -3; fails=1; fi
+# A component file renamed out of components/ still counts, under its old name.
+printf 'lib/a.go\ncomponents/x/a.go\n' > "$d/files.txt"; mkgh "$w" ""; run
+chk datadep-component-rename 1 "no row file under docs/data-dependence/"
 : > "$d/files.txt"
 # The old marker (no tier): valid up to the cut-off date, refused after it.
 cutoff=$(sed -n 's/^OLD_MARKER_VALID_UNTIL=//p' scripts/release/check-ready.sh)

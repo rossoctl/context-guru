@@ -291,8 +291,21 @@ For the details, see [Check that a PR is ready](RELEASING.md#check-that-a-pr-is-
 
 ### Hand a ready PR to the integrator
 
-1. Find the session named `integrator` with `ListAgents`.
-2. Send one message to it with `SendMessage`. Use this block:
+When both reviewers approve at the head, the session that ran `offload-review` hands the PR off.
+It does not stop at the approvals.
+
+1. **Put the lines `check-ready.sh` reads in the PR body**, so its first run can pass:
+   - while the interim rule above is in force: `Local tests: waived (owner rule)`;
+   - for a PR that changes component code but no feature (a fix, a refactor):
+     `Data dependence: no feature change`.
+2. **Check the data-dependence row.** A PR that adds or changes a feature edits that feature's row
+   file, as [Metadata first](#hard-boundaries) says. `check-ready.sh` checks only that a PR which
+   changes a non-test `.go` file under `components/` also changes a file under
+   `docs/data-dependence/`. A feature outside `components/` is for you to judge.
+3. **Run `scripts/release/check-ready.sh <pr>`** from a worktree at `origin/main`. Fix each
+   `NOT READY` line that you can fix.
+4. **Find the session named `integrator` with `ListAgents`, and send it one message with
+   `SendMessage`.** Use this block, and post the same block as a comment on the PR:
 
    ```text
    PR: <link>
@@ -300,14 +313,18 @@ For the details, see [Check that a PR is ready](RELEASING.md#check-that-a-pr-is-
    Approvals: round <n>, backend <name>, head <sha> (one line for each reviewer)
    CI: <result>
    Behavior change: <none, or the change and where the human's yes is recorded>
-   Data dependence: <none, or the row and what changed>
+   Data dependence: <the row file and what changed, or: no feature change>
    Binaries: <none>
    Squash notes: keep the Signed-off-by lines
    ```
 
-3. If no session named `integrator` is listed, do not merge the PR yourself. Tell the human:
+5. **If no session named `integrator` is listed,** do not merge the PR yourself. Tell the human:
    "PR #N is ready. Please ask the integrator holder on Slack to review and merge it." Add the
    same block.
+6. **In both cases, tell the user in words that the PR is ready for the integrator,** and what is
+   still open: a human developer's yes for a behavior change, a "Decided by" confirm for a row
+   change. `offload-review` and `gh` post with the user's own login, so GitHub does not notify the
+   user, and it notifies others only when they watch the PR.
 
 ### After the hand-off
 
