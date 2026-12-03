@@ -316,25 +316,18 @@ facts:
   entry, and a cold-only cut made the provider write the whole prefix again.
 
 That value is the **only** record of the fact "the last touch of this thread was a 1-hour ping" (#1365).
-Since v0.7.12 the keeper sends no 1-hour ping on its own (the 1-hour-on-wait probe and its free ping are gone:
-the read switch keeps the entry on Haiku 5.5 but not on Opus 5.5). A ping whose body carries 1-hour markers still
-comes from a manual press on a thread that wrote at 1 hour. `apply.StandingOneHourPing` and
-`apply.LiveOneHourPing` read the record, and the cold check reads the same value. The keeper's index of
-thread to alias is empty and is removed in the release after v0.7.12. Each event writes the store record once:
+The keeper sends no 1-hour ping on its own (the read switch keeps the entry on Haiku 5.5 but not on Opus 5.5). A ping whose body carries 1-hour markers still
+comes from a manual press on a thread that wrote at 1 hour. The cold check reads the record. Each event writes the store record once:
 
 | Event | Write |
 | --- | --- |
-| a 1-hour ping | `<ms>:1h:<tag>` (`<tag>` is a hash of the route that made it) |
-| a real request (before the forward) | `<ms>` or, over a standing ping, `<ms>^<pingMs>#<seq>:<tag>` (the carry; `<seq>` numbers the request) |
+| a 1-hour ping | `<ms>:1h` (an older version also wrote `:<tag>`, a hash of the route; the reader ignores it) |
+| a real request (before the forward) | `<ms>` or, over a standing ping, `<ms>^<pingMs>#<seq>` (the carry; `<seq>` numbers the request) |
 | an accepted real request | the carry that request wrote ends: `<ms>` (`apply.ConfirmRealTouch`, by the request's own clock time) |
 | a failed real request | nothing: the carry stays, the ping's hour runs on |
 | a 5-minute touch, a manual press | `<ms>` |
-| a route switch-off | the tier of a ping stamped with that route's tag ends, the time stays (`apply.EndTouchTier`). A later ping of another route stays. |
-| the index's capacity bound | nothing: only the index loses a thread, the record expires by `EntryLifetime` |
 
 Reads do not slide the store's TTL (`store.PeekValue`): asking is not a touch.
-
-The one exception is a store that keeps nothing (`store.Keeps` is false: storage switched off, or no store). There is no record to read, so the keeper's index also holds the ping time (`storeOffAt`) and the cache clock and the manual-ping refusal answer from it, as before #1365. The cold check reads it too: apply asks the host's `Opts.FreePing`, and only when `store.Keeps` is false, so no cold-only cut applies inside the ping's hour at any storage level (#1350). It counts as a carried ping: it can only make a cold verdict warm, inside `EntryLifetime` of the ping. With a real store that field is always 0 and the hook is never asked.
 
 ## Identify the client
 

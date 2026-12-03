@@ -20,8 +20,6 @@ package apply
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"github.com/rossoctl/context-guru/compactionpoint"
@@ -711,31 +709,12 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 				tr.TouchAtMs, tr.TouchSeq = nowMs, seq // this request's own clock, as a confirm names it
 			}
 			aliasAt := seen.at
-			// A store that keeps nothing never held the ping's clock (#1350). The host's own record of the ping
-			// stands in for it, asked only then: with a real store the stored clock is the one record. It joins
-			// the clocks the way the carried ping does: it can only move prevAt later and only extend the lifetime
-			// to the ping's hour, so it makes a cold verdict warm and never the other way.
-			storeOffPingAt := int64(0)
-			if !store.Keeps(st) {
-				if at, ok := o.freePingFor(alias); ok && at <= nowMs {
-					storeOffPingAt = at
-				}
-			}
 			touchOneHour := lastTouchOneHour(seen.at, seen.oneHour, prevAt)
 			// The carried ping counts under the same guard: the alias clock must be the latest clock, or a
 			// request that wrote no alias clock (a bypassed one) has moved the entry since.
 			carriedAt := int64(0)
 			if seen.carriedAt > 0 && seen.at >= prevAt {
 				carriedAt = seen.carriedAt
-			}
-			if storeOffPingAt > 0 {
-				// Counted as a carried ping: a failed request after it touched nothing, so its hour runs on.
-				if carriedAt == 0 || storeOffPingAt > carriedAt {
-					carriedAt = storeOffPingAt
-				}
-				if storeOffPingAt > prevAt {
-					prevAt = storeOffPingAt
-				}
 			}
 			if aliasAt > prevAt {
 				prevAt = aliasAt
@@ -878,14 +857,13 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		ExistingBreakpoints: bps.Total(),
 		Mode:                mode,
 		PrefixAsk:           o.PrefixAsk,
-		CanSweepAtPing:      canSweepAtPingFor(sweepAtPingOf(o), sessionID, tr.Thread.ID),
+		CanSweepAtPing:      canSweepAtPingFor(o.CanSweepAtPing, sessionID, tr.Thread.ID),
 		CacheTTLMs:          ttlMs,
 		CacheTTLMinimum:     ttlMinimum,
 		ToolSchema:          toolSchema,
 		FilteredDecls:       filteredDecls,
 		Restored:            restore.restored(),
 	}
-	c.CanKeepAlive = c.CanSweepAtPing // the deprecated field, for a component that still reads it
 	c.PrevRatioTokens, c.PrevRatioBytes = prevRatioThread(st, sessionID, tr.Thread.ID)
 	tr.Session, tr.CacheAware, tr.MaxCachedIdx, tr.Messages = sessionID, cacheAware, maxCachedIdx, len(norm)
 	tr.Breakpoints = bps
@@ -1331,9 +1309,6 @@ type seenState struct {
 	// carriedAt is the time of a free 1-hour ping that still stands under a real request nobody has confirmed
 	// (ConfirmRealTouch). 0 = none.
 	carriedAt int64
-	// tag names the route that made the 1-hour ping ("" = not named). A route switch-off ends only a ping that
-	// carries its own tag (EndTouchTier), so it can never end a later ping another route made.
-	tag string
 	// seq names the request that wrote a carry (touchSeq, one per request of this process). A confirm ends only a
 	// carry with its own time AND its own seq, so two requests that wrote in the same millisecond cannot end
 	// each other's carry. 0 = none.
@@ -1381,9 +1356,9 @@ func aliasSeenWrite(st store.Store, alias string, nowMs int64) (prev seenState, 
 	v := strconv.FormatInt(nowMs, 10)
 	switch {
 	case prev.oneHour:
-		v += seenCarrySep + strconv.FormatInt(prev.at, 10) + seqSuffix(seq) + tagSuffix(prev.tag)
+		v += seenCarrySep + strconv.FormatInt(prev.at, 10) + seqSuffix(seq)
 	case prev.carriedAt > 0:
-		v += seenCarrySep + strconv.FormatInt(prev.carriedAt, 10) + seqSuffix(seq) + tagSuffix(prev.tag)
+		v += seenCarrySep + strconv.FormatInt(prev.carriedAt, 10) + seqSuffix(seq)
 	}
 	st.Put(k, []byte(v))
 	return prev, seq
@@ -1425,15 +1400,16 @@ func parseSeen(b []byte) (ms int64, oneHour bool) {
 	return v.at, v.oneHour
 }
 
-// parseSeenState reads all the shapes of a value: "<ms>", "<ms>:1h", "<ms>:1h:<tag>", "<ms>^<pingMs>" and
-// "<ms>^<pingMs>:<tag>". One it cannot read is the zero state, which is never cold. An older reader fails to
+// parseSeenState reads all the shapes of a value: "<ms>", "<ms>:1h", "<ms>^<pingMs>" and "<ms>^<pingMs>#<seq>", and
+// the same with a route tag that an older version wrote (":<tag>"), which it ignores. One it cannot read is the zero state, which is never cold. An older reader fails to
 // parse any suffixed shape and reads 0, which is never cold either.
 func parseSeenState(b []byte) (v seenState) {
 	str := string(b)
 	if i := strings.Index(str, seenCarrySep); i >= 0 {
 		rest := str[i+1:]
+		// An older version stamped the ping with a route tag ":<tag>". Nothing reads it now: drop it.
 		if j := strings.Index(rest, ":"); j >= 0 {
-			v.tag, rest = rest[j+1:], rest[:j]
+			rest = rest[:j]
 		}
 		if j := strings.Index(rest, seenSeqSep); j >= 0 {
 			q, err := strconv.ParseInt(rest[j+1:], 10, 64)
@@ -1448,7 +1424,7 @@ func parseSeenState(b []byte) (v seenState) {
 		}
 		v.carriedAt, str = c, str[:i]
 	} else if i := strings.Index(str, seenOneHourSuffix); i >= 0 {
-		v.oneHour, v.tag = true, strings.TrimPrefix(str[i+len(seenOneHourSuffix):], ":")
+		v.oneHour = true // a tag after ":1h" (an older version wrote one) is ignored
 		str = str[:i]
 	}
 	ms, err := strconv.ParseInt(str, 10, 64)
@@ -1467,21 +1443,6 @@ func seqSuffix(seq int64) string {
 		return ""
 	}
 	return seenSeqSep + strconv.FormatInt(seq, 10)
-}
-
-// tagSuffix is the written form of a route tag: ":<tag>", or nothing when there is none.
-func tagSuffix(tag string) string {
-	if tag == "" {
-		return ""
-	}
-	return ":" + tag
-}
-
-// RouteTag is the short name of a route a 1-hour ping is stamped with. It is a hash, so the store value holds no
-// provider, endpoint or model text.
-func RouteTag(route string) string {
-	h := sha256.Sum256([]byte(route))
-	return hex.EncodeToString(h[:4])
 }
 
 // RecordCacheTouch records that something refreshed this prefix's provider cache entry at nowMs,
@@ -1569,62 +1530,6 @@ func RecordCacheTouchTier(st store.Store, tenant string, body []byte, provider b
 	RecordCacheTouchAliasTier(st, TouchAliasFor(tenant, body, provider), nowMs, oneHour)
 }
 
-// EndTouchTier ends the free 1-hour ping that stands under the alias's clock, keeping the clock's time: the plain
-// value stays. It ends a plain `:1h` and a carried ping alike, and only one stamped with tag, the route that made
-// it (RouteTag). A later ping of another route, a ping with no tag and a plain value stay. The keeper calls it
-// when the route that gave the tier is switched off, so the cold check never keeps an hour for a tier
-// no route granted, and never loses one a different route granted. It is the only way the keeper ends a tier: the store record is the one record of the fact.
-func EndTouchTier(st store.Store, alias, tag string) {
-	if st == nil || alias == "" || tag == "" {
-		return
-	}
-	k := store.SeenPrefix + alias
-	if b, ok := st.Get(k); ok {
-		if v := parseSeenState(b); (v.oneHour || v.carriedAt > 0) && v.tag == tag {
-			st.Put(k, []byte(strconv.FormatInt(v.at, 10)))
-		}
-	}
-}
-
-// StandingOneHourPing reads the one record of the fact "the last touch of this entry was a free 1-hour ping":
-// the time that ping started, and whether one stands. It is the `:1h` value (the ping is the last touch) or the
-// carry under a real request nobody has confirmed (the request touched nothing yet). A plain value, a value it
-// cannot read and a missing value all say no: an unreadable record never reads as a tier. It does not slide the
-// store's TTL (store.PeekValue): asking is not a touch.
-//
-// Every reader asks this, not a copy of the fact: the dashboard's cache clock, the manual-ping refusal and the
-// probe. The cold check reads the same value through aliasSeenState, where it also writes its own clock.
-func StandingOneHourPing(st store.Store, alias string) (atMs int64, ok bool) {
-	if st == nil || alias == "" {
-		return 0, false
-	}
-	b, got := store.PeekValue(st, store.SeenPrefix+alias)
-	if !got {
-		return 0, false
-	}
-	v := parseSeenState(b)
-	switch {
-	case v.carriedAt > 0:
-		return v.carriedAt, true
-	case v.oneHour && v.at > 0:
-		return v.at, true
-	}
-	return 0, false
-}
-
-// LiveOneHourPing is StandingOneHourPing that also asks the one lifetime function: the ping counts until
-// EntryLifetime of the 1-hour tier for this provider and model has passed since it started.
-func LiveOneHourPing(st store.Store, alias string, provider bschemas.ModelProvider, model string, nowMs int64) (atMs int64, live bool) {
-	at, ok := StandingOneHourPing(st, alias)
-	if !ok {
-		return 0, false
-	}
-	if nowMs >= at+EntryLifetime(CacheFacts{Provider: provider, Model: model, LastOneHour: true}).Milliseconds() {
-		return 0, false
-	}
-	return at, true
-}
-
 // RecordCacheTouchAliasTier is RecordCacheTouchAlias with the tier of the touch.
 //
 // oneHour says the touch left the provider's entry at the 1-hour tier: a free 1-hour keep-alive ping
@@ -1636,13 +1541,6 @@ func LiveOneHourPing(st store.Store, alias string, provider bschemas.ModelProvid
 // A touch with oneHour false is the new LAST touch and ends the tier: a manual 5-minute ping moves a
 // 1-hour entry back to 5 minutes (#1258). The clock stays monotone: an older touch changes nothing.
 func RecordCacheTouchAliasTier(st store.Store, alias string, nowMs int64, oneHour bool) {
-	RecordCacheTouchAliasRoute(st, alias, nowMs, oneHour, "")
-}
-
-// RecordCacheTouchAliasRoute is RecordCacheTouchAliasTier that also stamps a 1-hour touch with the tag of the
-// route that made it (RouteTag), so a switch-off of that route can end it and no other. The tag is ignored for
-// a 5-minute touch. tag must come from RouteTag (hex): a tag with "^", "#" or ":" would break the value's shape.
-func RecordCacheTouchAliasRoute(st store.Store, alias string, nowMs int64, oneHour bool, tag string) {
 	if st == nil || nowMs <= 0 || alias == "" {
 		return
 	}
@@ -1657,7 +1555,7 @@ func RecordCacheTouchAliasRoute(st store.Store, alias string, nowMs int64, oneHo
 	}
 	v := strconv.FormatInt(nowMs, 10)
 	if oneHour {
-		v += seenOneHourSuffix + tagSuffix(tag)
+		v += seenOneHourSuffix
 	}
 	st.Put(k, []byte(v))
 }

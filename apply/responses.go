@@ -619,11 +619,10 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 		CompactionPointSource: o.CompactionPointSource, ModelName: gjson.GetBytes(o.Body, "model").String(),
 		Mode: mode, CacheAware: cacheAware, MaxCachedIdx: maxCachedIdx, IdleMs: idleMs,
 		PrefixAsk:      o.PrefixAsk,
-		CanSweepAtPing: canSweepAtPingFor(sweepAtPingOf(o), res.Session, res.Thread.ID),
+		CanSweepAtPing: canSweepAtPingFor(o.CanSweepAtPing, res.Session, res.Thread.ID),
 		CacheTTLMs:     ttl.Milliseconds(), CacheTTLMinimum: ttlKind == CacheLifetimeMinimum,
 		PrevBilledInput: prevBilledInput(st, res.Session), PrevBilledInputThread: prevBilledInputThread(st, res.Session, res.Thread.ID), SelfRates: o.SelfRates, RatesFor: o.RatesFor,
 		Restored: restore.restored()}
-	c.CanKeepAlive = c.CanSweepAtPing // the deprecated field, for a component that still reads it
 	c.PrevRatioTokens, c.PrevRatioBytes = prevRatioThread(st, res.Session, res.Thread.ID)
 	res.Run = pipe.Run(chat, c)
 	start := 0

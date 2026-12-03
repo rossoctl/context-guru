@@ -35,13 +35,6 @@ var (
 	// ErrTooCostly means one ping on this thread would cost more than the policy's per-ping
 	// ceiling, the same guard the scheduled path applies (Policy.Ceiling).
 	ErrTooCostly = errors.New("keepalive: a ping on this thread costs more than the per-ping ceiling")
-	// ErrAtOneHour means the thread's entry is at 1 hour after a free 1-hour ping. A press sends 5-minute
-	// markers, and a read at 5 minutes moves the entry back to 5 minutes, so the press would shorten it (#1259).
-	//
-	// Deprecated: since v0.7.12 the keeper sends no free 1-hour ping, so a press never gets this error. A press
-	// on a thread that WROTE at 1 hour (D, 1-hour-always) sends the held body with its own 1-hour markers, so
-	// it keeps the entry at 1 hour. Removed in the release after v0.7.12 (N+1).
-	ErrAtOneHour = errors.New("keepalive: this thread's entry is at 1 hour from a free 1-hour ping; a manual ping would shorten it to 5 minutes")
 )
 
 // TooSoonError is the per-thread rate limit: the thread was manually pinged less than MinGap ago.
@@ -111,11 +104,6 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 		k.mu.Unlock()
 		return ManualResult{}, ErrTooCostly
 	}
-	// A live free 1-hour ping is refused before anything is claimed or cleared: the press changes nothing (#1259).
-	if k.oneHourTouchLiveLocked(id, now) {
-		k.mu.Unlock()
-		return ManualResult{}, ErrAtOneHour
-	}
 	// Claimed under the lock, so two presses racing each other send one ping, not two.
 	k.noteManualLocked(id, now, r.MinGap)
 	// Copied out under the lock for the reason pingJob is: the entry may be retired, its body and
@@ -147,12 +135,7 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 		return ManualResult{}, ErrNotHeld
 	}
 	// The press now really dispatches. It sends the held body with its own markers: 5-minute ones, or 1-hour ones on a
-	// thread that writes at 1 hour. A read at 5 minutes moves a 1-hour entry back to 5 minutes. The press is the thread's new last touch and is not a free
-	// 1-hour ping, so any stale touch (an hour old, or on a route switched off) ends here, as at a real request
-	// (#1258). A refused or failed-early press never reaches this line.
-	k.mu.Lock()
-	delete(k.oneHourThreads, id)
-	k.mu.Unlock()
+	// thread that writes at 1 hour. A refused or failed-early press never reaches this line.
 	job.sentOneHour = apply.AllBreakpointsAskExtendedTTL(body)
 	start := k.now()
 	ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
@@ -187,7 +170,7 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 		// A ping that read the entry refreshed it; one that wrote re-created it and started a fresh
 		// lifetime (#580). The same rule record1 applies, and the same two clocks it moves. The
 		// switch above returns on 429, 5xx, 4xx and on no usage, so in practice only a 2xx reaches here.
-		job.touch(job.provider, start.UnixMilli(), job.sentOneHour, oneHourRoute(job.provider, endpoint, job.route, job.model))
+		job.touch(job.provider, start.UnixMilli(), job.sentOneHour)
 		k.mu.Lock()
 		e.refreshedAt = start
 		// An automatic entry's schedule restarts from a ping that read the cache. A write does not
@@ -257,25 +240,12 @@ const ManualPingMinGap = 30 * time.Second
 
 // Why a manual ping is refused before the keeper is asked, from the host's view of the thread's cache.
 const (
-	// ManualBlockAtOneHour is never returned since v0.7.12 (no free 1-hour ping).
-	//
-	// Deprecated: removed in the release after v0.7.12 (N+1).
-	ManualBlockAtOneHour = "at one hour"
-	ManualBlockCold      = "cold"
+	ManualBlockCold = "cold"
 )
 
 // ManualPingBlock is the cold gate of the Ping button. It reports why a press must not be sent, or ""
-// when it may be.
-//
-// A live free 1-hour ping comes first: the billed tier is 5 minutes, so the cold gate would give a
-// press 5 to 60 minutes after the ping the wrong reason ("cold") for an entry that is still warm
-// (#1259), and a press would move the entry back to 5 minutes. Then the cold gate: the entry is cold
-// when its last touch (lastTouch) plus the TTL it was written at has passed. oneHourLive is
-// Keeper.OneHourTouchLive.
-func ManualPingBlock(oneHourLive bool, lastTouch time.Time, ttl time.Duration, now time.Time) string {
-	if oneHourLive {
-		return ManualBlockAtOneHour
-	}
+// when it may be. The entry is cold when its last touch (lastTouch) plus the TTL it was written at has passed.
+func ManualPingBlock(lastTouch time.Time, ttl time.Duration, now time.Time) string {
 	if !now.Before(lastTouch.Add(ttl)) {
 		return ManualBlockCold
 	}
