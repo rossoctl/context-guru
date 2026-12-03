@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -108,6 +109,9 @@ type Learner struct {
 var learnMu sync.Mutex
 
 var learnedDisagreements atomic.Int64
+
+// loggedDisagree holds the disagreements already logged. It is bounded by the keys (client, model, route).
+var loggedDisagree sync.Map
 
 // LearnedDisagreements is the number of times a learned value differed from the user's setting by more
 // than 10% (the setting won). It is for /stats and the metrics.
@@ -225,6 +229,11 @@ func (l Learner) NoteDisagreement(st KV, k LearnKey, setting Point) {
 		return
 	}
 	learnedDisagreements.Add(1)
+	// Log once for each (key, learned value, setting): the counter counts every request.
+	logKey := k.storeKey() + "|" + strconv.Itoa(v) + "|" + strconv.Itoa(setting.Abs)
+	if _, seen := loggedDisagree.LoadOrStore(logKey, struct{}{}); seen {
+		return
+	}
 	slog.Info("context-guru: the client compacts at another point than its setting says; the setting is used",
 		"client", string(k.Client), "model", k.Model, "setting_tokens", setting.Abs, "learned_tokens", v)
 }

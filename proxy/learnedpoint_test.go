@@ -1,0 +1,93 @@
+package proxy
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/compactionpoint"
+	"github.com/rossoctl/context-guru/dash"
+	"github.com/rossoctl/context-guru/internal/testutil"
+)
+
+const learnCompactPrompt = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n" +
+	"Your task is to create a detailed summary of the conversation so far, paying close attention to the user's requests."
+
+// Three Claude Code compactions through the handler teach the point. The next request then carries a
+// point whose source is "learned" on its dashboard row (#1629). The compaction flag comes from chat's
+// own pristine-body detection: serve must not work it out again on the final body.
+func TestThreeClientCompactionsTeachTheLearnedPoint(t *testing.T) {
+	var n atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],
+		  "stop_reason":"end_turn","usage":{"input_tokens":%d,"output_tokens":3,
+		  "cache_read_input_tokens":0,"cache_creation_input_tokens":0}}`, 300_000+n.Add(1))
+	}))
+	defer up.Close()
+	h, rec := dashHandler(t, up.URL, dash.Options{})
+	h.tracker.SetStartedAt(time.Now().Add(-2 * time.Hour).UnixMilli())
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+
+	send := func(session string, msgs ...map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"model": "claude-opus-5", "max_tokens": 64, "messages": msgs})
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/anthropic/v1/messages", strings.NewReader(string(b)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "claude-cli/2.1.334 (external, cli)")
+		req.Header.Set("x-context-guru-session", session)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+	}
+	tn, err := h.tenancyFor(httptest.NewRequest("POST", "/anthropic/v1/messages", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := func(s string) map[string]any { return map[string]any{"role": "user", "content": s} }
+	asst := map[string]any{"role": "assistant", "content": "ok"}
+	for i := 0; i < 3; i++ {
+		session := fmt.Sprintf("sess-learn-%d", i)
+		send(session, user("start "+session))
+		want := 300_000 + n.Load()
+		testutil.WaitForState(t, "the turn's billed input is kept", func() bool {
+			return int64(apply.LastBilledInput(tn.Store, sessionOfRow(t, rec, session), "")) == want
+		}, func() string { return fmt.Sprintf("want %d", want) })
+		send(session, user("start "+session), asst, user(learnCompactPrompt))
+		want = 300_000 + n.Load()
+		testutil.WaitForState(t, "the compaction's billed input is kept", func() bool {
+			return int64(apply.LastBilledInput(tn.Store, sessionOfRow(t, rec, session), "")) == want
+		}, func() string { return fmt.Sprintf("want %d", want) })
+	}
+	send("sess-learn-final", user("one more turn"))
+	testutil.WaitForState(t, "the final row is stored", func() bool {
+		page, err := rec.DB().Requests(dash.Filter{}, 0, 50)
+		if err != nil {
+			return false
+		}
+		for _, e := range page.Requests {
+			if e.SessionID == "sess-learn-final" {
+				return e.CompactionPointSource == string(compactionpoint.Learned) && e.CompactionPoint > 300_000
+			}
+		}
+		return false
+	}, func() string { return "no learned row yet" })
+}
+
+// sessionOfRow gives the id apply derived for a client session name. The header names the session, so it is
+// the same string.
+func sessionOfRow(t *testing.T, _ *dash.Recorder, session string) string { t.Helper(); return session }

@@ -6,6 +6,7 @@ import (
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
+	"github.com/rossoctl/context-guru/schema"
 )
 
 // ResolveWindow is a model's context window and whether the figure is published for that model
@@ -74,4 +75,11 @@ func (s CompactionSource) For(ctx context.Context, cl agent.Client, model string
 		return p
 	}
 	return ResolveCompactionPoint(ctx, s.Operator, model, window)
+}
+
+// LearnRoute is the route part of a learned point's key: the provider and the wire of the upstream path.
+// The read (CompactionSource.Route) and the write (Fin.Learn) both take it from here, so the two keys
+// cannot differ.
+func LearnRoute(provider, upstreamPath string) string {
+	return compactionpoint.RouteOf(provider, schema.WireFor(provider, upstreamPath))
 }
