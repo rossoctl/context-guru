@@ -3,9 +3,9 @@ package compactionpoint
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -55,12 +55,15 @@ func ClientOf(cl agent.Client) Client {
 	return ClientNone
 }
 
-// Settings holds each client's own settings, read once at start-up in local mode. The zero value
+// Settings holds each client's own settings, read in local mode. The zero value
 // changes nothing.
 type Settings struct {
 	Claude ClaudeCode
-	Bob    Bob
-	Codex  Codex
+	// ClaudeReader, when set, gives the Claude settings and replaces Claude. It re-reads at most
+	// once in RereadAfter (#1629).
+	ClaudeReader *ClaudeReader
+	Bob          Bob
+	Codex        Codex
 }
 
 // Pick is C for a request from this client, from the user's own setting for that client, when
@@ -70,6 +73,10 @@ type Settings struct {
 func (s Settings) Pick(client Client, model string, window int, bobWindow func(model string) int) (Point, bool) {
 	switch client {
 	case ClientClaude:
+		if s.ClaudeReader != nil {
+			// No host gives a working directory yet, so no project or local file is read.
+			return s.ClaudeReader.Get("").Resolve(model, window)
+		}
 		return s.Claude.Resolve(model, window)
 	case ClientBob:
 		bw := 0
@@ -134,65 +141,11 @@ func readSmall(open Open, path string) []byte {
 	return raw
 }
 
-// ReadClaude reads Claude Code's auto-compact settings from env and the user's settings files (#948).
-// getenv, home and open are injected. It never fails: an unreadable or odd file is skipped (fail
-// open). Project settings files depend on the directory the client runs in, so they are not read.
+// ReadClaude reads Claude Code's auto-compact settings from env and the settings files (#948,
+// #1629): user, managed, and no project files (no directory is given). It is ReadClaudeIn with an
+// empty cwd and this host's OS. getenv, home and open are injected. It never fails.
 func ReadClaude(getenv func(string) string, home string, open Open) ClaudeCode {
-	if readOff(getenv) {
-		return ClaudeCode{}
-	}
-	c := ClaudeCode{
-		EnvWindow:      short(getenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW")),
-		EnvPct:         short(getenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")),
-		EnvDisableAuto: short(getenv("DISABLE_AUTO_COMPACT")),
-		EnvDisable:     short(getenv("DISABLE_COMPACT")),
-	}
-	dir := strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))
-	if dir == "" && home == "" {
-		return c // env only: with no home, a relative path would name a project file
-	}
-	if dir != "" && !filepath.IsAbs(dir) {
-		return c // a relative CLAUDE_CONFIG_DIR depends on the working directory: not read
-	}
-	globalCfg := filepath.Join(home, ".claude.json")
-	settings := filepath.Join(home, ".claude", "settings.json")
-	if dir != "" {
-		globalCfg = filepath.Join(dir, ".claude.json")
-		settings = filepath.Join(dir, "settings.json")
-	}
-	// ~/.claude.json first, then settings.json: the settings file wins (the client's own order puts
-	// userSettings above the legacy global config).
-	if b := readSmall(open, globalCfg); b != nil {
-		if v := gjson.GetBytes(b, "autoCompactEnabled"); v.Type == gjson.True || v.Type == gjson.False {
-			c.SettingsEnabled = fmt.Sprint(v.Bool())
-		}
-	}
-	if b := readSmall(open, settings); b != nil {
-		if v := gjson.GetBytes(b, "autoCompactWindow"); v.Type == gjson.Number || v.Type == gjson.String {
-			c.SettingsWindow = short(v.String())
-		}
-		if v := gjson.GetBytes(b, "autoCompactEnabled"); v.Type == gjson.True || v.Type == gjson.False {
-			c.SettingsEnabled = fmt.Sprint(v.Bool())
-		}
-		if ms := gjson.GetBytes(b, "modelSettings"); ms.IsObject() {
-			n := 0
-			ms.ForEach(func(name, val gjson.Result) bool {
-				if n >= 16 {
-					return false
-				}
-				w := val.Get("autoCompactWindow")
-				if len(name.String()) <= 64 && (w.Type == gjson.Number || w.Type == gjson.String) {
-					if c.ModelWindows == nil {
-						c.ModelWindows = map[string]string{}
-					}
-					c.ModelWindows[name.String()] = short(w.String())
-					n++
-				}
-				return true
-			})
-		}
-	}
-	return c
+	return ReadClaudeIn(getenv, home, runtime.GOOS, "", open)
 }
 
 // ReadBob reads Bob Shell's model.compressionThreshold (#963) from the user settings file

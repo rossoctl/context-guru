@@ -3,6 +3,7 @@ package lifecycle
 import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/modes"
 )
@@ -24,6 +25,8 @@ type Request struct {
 	WindowExact           bool
 	CompactionPoint       int
 	CompactionPointSource string
+	// CompactionPointKind is Point.Kind().
+	CompactionPointKind compactionpoint.Kind
 	// CacheMode is "auto" | "on" | "off".
 	CacheMode string
 	Tracker   *modes.Tracker
@@ -36,6 +39,7 @@ func (q Request) Opts() apply.Opts {
 		Provider: q.Provider, API: q.API, Body: q.Body, Session: q.Session, Tenant: q.Tenant,
 		Models: q.Models, Window: q.Window, WindowExact: q.WindowExact, CacheMode: q.CacheMode,
 		CompactionPoint: q.CompactionPoint, CompactionPointSource: q.CompactionPointSource,
-		Tracker: q.Tracker,
+		CompactionPointKind: q.CompactionPointKind,
+		Tracker:             q.Tracker,
 	}
 }

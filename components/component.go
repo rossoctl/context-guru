@@ -767,11 +767,6 @@ type Ctx struct {
 	// with no keep-alive leaves it unset. (extract_llm_sweep with warm on keeps a copy for its warm
 	// question alone, only while that question is due; no ping reads it.)
 	CanSweepAtPing func() bool
-	// CanKeepAlive is the old name of CanSweepAtPing, with the same meaning. It is used only when
-	// CanSweepAtPing is nil.
-	//
-	// Deprecated: use CanSweepAtPing.
-	CanKeepAlive func() bool
 	// CacheTTLMs is a known cache lifetime in milliseconds: Anthropic's explicit
 	// expiry tier or GPT-5.6+'s documented 30-minute minimum. The latter has
 	// CacheTTLMinimum set, because OpenAI may retain the entry longer. 0 means unknown.

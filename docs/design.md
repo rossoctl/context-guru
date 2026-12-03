@@ -18,6 +18,7 @@ infrastructure the components sit on.
 | `schema/` | helpers over bifrost's schema: token counting, deep-clone, `MessageText`/`SetMessageText`, `Rewritable`, `ToolCalls` (pairs a tool result with the call that produced it), `ValidateShapeFor`/`ValidateShape` (static message-shape validation), the prompt-cache breakpoint rule (`MaxBreakpoints`, `CountBreakpoints`, `CountBreakpointsEscaped`, `ElemMarks`, `MayHoldBreakpoint`, `HasBlockBreakpoint`), the SSE reader (`SSEData`: framing, `[DONE]`, multi-line data), the streamed-call rebuild (`CallStream`, `StreamCalls`) and the tool stop reasons (`ToolStopReasonList`, `IsToolStopReason`) |
 | `accwire/` | the accountant's reader for each wire (Anthropic Messages and Chat Completions, Responses): hashed body positions, cache-mark breakpoints, envelope operations, slot path to wire position. Chosen once per body by `accwire.For` |
 | `accrec/` | the accountant's glue rules, shared by every host: the billed body of a tool deferral, entry facts and the billed-tier TTL, the sibling warm store, ping pricing, the rules for which request books no figure, `HeldFloorUSD` (the floor of a held figure), the `Recorder` (`Begin`/`End`/`Record`/`LowerTTL`/`Price`: the per-thread state and the finish-time pricing), the `PingStore`, and the state-file format (`SnapshotState`/`RestoreState`) |
+| `acadapter/` | the context-guru glue for `github.com/rossoctl/accountant/host` (accountant#150, phase 5 item 1): the injector `Owner` callback and envelope op binding for `host/wire`, the primary-thread mapping for `host/record`, a usage-struct field copy for `host/usage`, and the bifrost-provider classifier for `host/providerfacts`. Library only; nothing imports it yet (phase 5 item 2 wires the proxy) |
 | `apply/` | the one place the pipeline meets a raw wire body: extract `messages` → run → byte-lossless splice |
 | `expand/` | reversibility: `<<cg:HASH>>` marker, the `context_guru_expand` tool def, response parsing + continuation |
 | `inband/` | the in-band loop: answers our own tool calls (expand, adjudicate, tool search), the follow-up body, the retry without deferral, and the SSE splicers that hide our call from the client. Its test helpers are in `internal/inbandtest` |
@@ -316,25 +317,18 @@ facts:
   entry, and a cold-only cut made the provider write the whole prefix again.
 
 That value is the **only** record of the fact "the last touch of this thread was a 1-hour ping" (#1365).
-Since v0.7.12 the keeper sends no 1-hour ping on its own (the 1-hour-on-wait probe and its free ping are gone:
-the read switch keeps the entry on Haiku 5.5 but not on Opus 5.5). A ping whose body carries 1-hour markers still
-comes from a manual press on a thread that wrote at 1 hour. `apply.StandingOneHourPing` and
-`apply.LiveOneHourPing` read the record, and the cold check reads the same value. The keeper's index of
-thread to alias is empty and is removed in the release after v0.7.12. Each event writes the store record once:
+The keeper sends no 1-hour ping on its own (the read switch keeps the entry on Haiku 5.5 but not on Opus 5.5). A ping whose body carries 1-hour markers still
+comes from a manual press on a thread that wrote at 1 hour. The cold check reads the record. Each event writes the store record once:
 
 | Event | Write |
 | --- | --- |
-| a 1-hour ping | `<ms>:1h:<tag>` (`<tag>` is a hash of the route that made it) |
-| a real request (before the forward) | `<ms>` or, over a standing ping, `<ms>^<pingMs>#<seq>:<tag>` (the carry; `<seq>` numbers the request) |
+| a 1-hour ping | `<ms>:1h` (an older version also wrote `:<tag>`, a hash of the route; the reader ignores it) |
+| a real request (before the forward) | `<ms>` or, over a standing ping, `<ms>^<pingMs>#<seq>` (the carry; `<seq>` numbers the request) |
 | an accepted real request | the carry that request wrote ends: `<ms>` (`apply.ConfirmRealTouch`, by the request's own clock time) |
 | a failed real request | nothing: the carry stays, the ping's hour runs on |
 | a 5-minute touch, a manual press | `<ms>` |
-| a route switch-off | the tier of a ping stamped with that route's tag ends, the time stays (`apply.EndTouchTier`). A later ping of another route stays. |
-| the index's capacity bound | nothing: only the index loses a thread, the record expires by `EntryLifetime` |
 
 Reads do not slide the store's TTL (`store.PeekValue`): asking is not a touch.
-
-The one exception is a store that keeps nothing (`store.Keeps` is false: storage switched off, or no store). There is no record to read, so the keeper's index also holds the ping time (`storeOffAt`) and the cache clock and the manual-ping refusal answer from it, as before #1365. The cold check reads it too: apply asks the host's `Opts.FreePing`, and only when `store.Keeps` is false, so no cold-only cut applies inside the ping's hour at any storage level (#1350). It counts as a carried ping: it can only make a cold verdict warm, inside `EntryLifetime` of the ping. With a real store that field is always 0 and the hook is never asked.
 
 ## Identify the client
 
@@ -345,7 +339,7 @@ The one exception is a store that keeps nothing (`store.Keeps` is false: storage
 - **Which field to read.** Take `Label` when the harness matters (the dashboard). The prediction model's agent feature reads `Client.ModelAgent(provider)` (`agent.ModelAgentOf(label, provider)`) on live requests, and `agent.ModelAgentOf` on stored rows, (`proxy/dashcapture.go`, `proxy/predictive.go`, `campaign/replay.go`), so the two values are equal for one request. Never pass the raw User-Agent to the model.
 - **Proxy.** It calls `agent.Identify(r.Header)` once per request (`identify` in `proxy/clientid.go`) and uses the `Client`. It holds no client rules.
 - **Bifrost adapter.** The transport must pass the request headers to `Identify`. A host that cannot pass them gets the generic client.
-- **Cortex.** Call `agent.Identify(pctx.Headers)`. When `Client.SessionID` is empty, use the host's own session id (`pctx.SessionID`) as the gap filler.
+- **Cortex.** Call `apply.ExplicitSessionFor(pctx.Headers, nil, cl, body)`, where `cl` is `agent.Identify(pctx.Headers)`. It runs the full session-id order for you (see [Session keying](#session-keying)). Pass `route=nil` because Cortex has no route agent. When `pctx.SessionID` is set, pass it as the `apply.SessionHeader` value: the header wins over every other id (the body's `user_id`/`taskId`, a route agent id, and the client's own id), so Cortex's own session id takes precedence over, for example, a Codex `session-id` header on the same request. This is a precedence change from the order Cortex used before this doc update, where the client's own id won and `pctx.SessionID` only filled the gap when no other id was present — get a human developer's yes before shipping it, since it changes the session key a request with both ids resolves to. Do not reimplement the order by hand.
 - **Library code** (`thread`, the compaction point, `waitcause`) takes the `Client` as a parameter, not a raw User-Agent.
 
 ### Readers of the client label
@@ -375,6 +369,18 @@ model route only, the Bob IDE's `X-Task-Id` header (`agent/bob`, through `agent.
 plugin's `pctx.Session`; eval-containers stamps it in the gateway. The bifrost adapter uses
 `session.ExplicitStrict`: it takes `user_id` only in Claude Code's JSON form, because a plain
 `user_id` may name a user, not a conversation.
+
+A host with the request headers does not hand-roll this order. Call
+`apply.ExplicitSessionFor(headers, route, cl, body)` and pass its return value into `apply` as
+`Opts.Session`. If a route agent id or the client's own id is present, the function reads the body's
+`user_id`/`taskId` itself (through `ExplicitSession`) before falling to that id, so it already runs
+the full order. If neither is present, it returns the header as-is without touching the body; `apply`
+reads the body on the host's behalf later, the same way for every host, once it has `Opts.Session`
+(`sessionIDFrom`). Either way the end-to-end order every host gets is the full one above. `cl` is
+`agent.Identify(headers)`. A host with no route agent (for example Cortex) passes `route=nil`. The
+bifrost adapter is the one exception: it keeps calling `session.ExplicitStrict` by hand instead,
+because `ExplicitSessionFor` takes a plain `user_id` as a conversation id and the adapter must not
+(see above).
 
 ## Metrics
 
@@ -582,7 +588,8 @@ own settings and the request to two library entry points, then sets the result o
    - `Operator`: the `modelinfo.Resolver` with the operator's `compaction_point`, or `nil`.
    - `For(ctx, cl, model, window) compactionpoint.Point`: `cl` is `agent.Identify(headers)`. The order is the
      user's setting for that client, then the operator's value, then the built-in table.
-   - Set `Opts.CompactionPoint = p.Tokens(window)` and `Opts.CompactionPointSource = string(p.Source)`.
+   - Set `Opts.CompactionPoint = p.Tokens(window)` and `Opts.CompactionPointSource = string(p.Source)` and `Opts.CompactionPointKind = p.Kind()`.
+   After the run, `Trace.Limits.ForAccountant()` gives the `RequestMeta.Window` and `RequestMeta.CompactionPoint` for the accountant. Copy both and add no rule.
 2. **Rates.** Call `self, byModel := lifecycle.RequestRates(selfCtx, forCtx, pricer, model)`. Set
    `Opts.SelfRates = self` and `Opts.RatesFor = byModel`. They come from the pricer the bill uses.
    `selfCtx` prices the request's model now. `byModel` keeps `forCtx` for later lookups. A host with one

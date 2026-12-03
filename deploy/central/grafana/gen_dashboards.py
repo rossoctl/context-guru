@@ -50,15 +50,29 @@ def rate(metric, by="", extra=""):
     return f'sum{g}(rate({metric}{{{FILTER}{extra}}}[$__rate_interval]))'
 
 
-def net(by="", fn="inc"):
-    """saved - added, per label value. PromQL drops a label value that is on one side only, and a
-    component that only ever ADDS cost (a compaction call, say) is exactly the one this must show.
-    So each side is padded with the other side's label values times zero."""
-    side = (lambda m: inc(m, by)) if fn == "inc" else (lambda m: rate(m, by))
-    s, a = side("llm_savings_saved_usd_total"), side("llm_savings_added_usd_total")
-    if not by:
-        return f"({s} - {a})"
-    return f"((({s}) or ({a}) * 0) - (({a}) or ({s}) * 0))"
+def net(by="", fn="inc", interaction=True):
+    """saved - added, per label value, plus the interaction counter's own saved/added net (issue
+    #1467). PromQL drops a label value that is on one side only, and a component that only ever
+    ADDS cost (a compaction call, say) is exactly the one this must show. So each side is padded
+    with the other side's label values times zero.
+    The interaction counter carries only a direction label: pass interaction=False for a `by` it
+    does not have (component, kind). It would still group under the empty label value for that
+    `by`, which the outer `+` would then silently drop from the per-label-value total."""
+    side = (lambda m, extra="": inc(m, by, extra=extra)) if fn == "inc" else (lambda m, extra="": rate(m, by, extra=extra))
+
+    def pair(s, a):
+        # Padded even with no `by`: a window with samples in only one direction (a saved-only
+        # interaction, say) makes the other side's sum() an empty vector, not a zero one, and an
+        # unpadded subtraction would drop out entirely instead of reading as the one-sided value.
+        return f"((({s}) or ({a}) * 0) - (({a}) or ({s}) * 0))"
+
+    total = pair(side("llm_savings_saved_usd_total"), side("llm_savings_added_usd_total"))
+    if not interaction:
+        return total
+    inter = pair(side("llm_savings_interaction_usd_total", DIR_SAVED), side("llm_savings_interaction_usd_total", DIR_ADDED))
+    # A proxy with no interaction in the range has no series at all for `inter`, not a zero one, and
+    # PromQL drops a `+` side with no match. Pad with the total's own label values times zero.
+    return f"({total} + ({inter} or {total} * 0))"
 
 
 def color(c):
@@ -160,7 +174,7 @@ def fleet():
     P = []
     # Money first (spec 6.0, rule 1). The tiles cover the selected time range (default: 7 days).
     P.append(stat(1, "NET SAVED", net(), 0, 0, w=7, h=5, unit=USD, decimals=2, c=GREEN, big=True,
-                  desc="Saved minus added over the selected range. This is the number that says whether the proxy pays. Cache effects are a breakdown and are not added."))
+                  desc="Saved minus added over the selected range, plus the interaction counter's own net (tokens no operation owns on a rescued request). This is the number that says whether the proxy pays. Cache effects are a breakdown and are not added."))
     P.append(stat(13, "Saving rate", f'{net()} / clamp_min({inc("llm_inference_cost_usd_total")} + {net()}, 1e-9)', 7, 0, w=4, h=5,
                   unit="percentunit", decimals=1, c=GREEN, big=True,
                   desc="Net saved as a share of what the traffic would have cost without the proxy. The baseline is spend plus net saved, which is what you would have paid. The exact baseline counter (llm_savings_baseline_usd_total) is not built yet."))
@@ -202,12 +216,14 @@ def fleet():
 def savings():
     f = FILTER
     P = []
-    P.append(series(1, "Net by component (USD, selected range)", [(net("component"), "{{component}}")],
+    P.append(series(1, "Net by component (USD, selected range)", [(net("component", interaction=False), "{{component}}")],
                     0, 0, 9, 9, unit=USD, kind="bargauge", instant=True,
-                    desc="Saved minus added for each component. A red bar is a component that costs more than it saves."))
-    P.append(series(2, "Net by kind (USD per hour)", [(f'{net("kind", fn="rate")} * 3600', "{{kind}}")],
+                    desc="Saved minus added for each component. A red bar is a component that costs more than it saves. "
+                         "The interaction counter (tokens no operation owns) has no component label, so it is not here: see Fleet overview for the fleet-wide net."))
+    P.append(series(2, "Net by kind (USD per hour)", [(f'{net("kind", fn="rate", interaction=False)} * 3600', "{{kind}}")],
                     9, 0, 15, 9, unit=USD, stack=True,
-                    desc="rewrite, spend and setting. A spend is a component's own model call and is always a cost."))
+                    desc="rewrite, spend and setting. A spend is a component's own model call and is always a cost. "
+                         "The interaction counter has no kind label, so it is not here."))
     P.append(series(3, "Saved tokens by tier (selected range)", [(inc("llm_savings_saved_tokens_total", "tier"), "{{tier}}")],
                     0, 9, 7, 8, kind="bargauge", vertical=True, instant=True,
                     desc="Tokens the provider did not bill. The tier decides the price of each token."))

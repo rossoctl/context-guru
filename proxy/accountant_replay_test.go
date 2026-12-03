@@ -83,6 +83,9 @@ func TestReplayBooksTheSameFigures(t *testing.T) {
 	// All six digests changed again. Each case was dumped as JSON before and after the bump and compared field by
 	// field: the only difference in all six is Version, 1 to 2. Every token count, every PricedOp and every
 	// cache effect is the same, so no booked figure changed. No case here carries a cg:cachesplit: op.
+	// Accountant v0.18.0 (#177, the pricer request-context change) does not touch RulesVersion or any field this
+	// test marshals: PriceAt's new RequestContext argument has no effect when a host passes no Endpoint, which is
+	// every case here. The digests are unchanged from v0.17.0.
 	const want = "a577cb87de301d28 cf347c40dcaa190e 821a3edf83c84b14 ee12995603c763d0 d058d8af52582088 91f0a7fd31002f81"
 	if got != want {
 		t.Fatalf("booked figures changed:\n got  %s\n want %s", got, want)

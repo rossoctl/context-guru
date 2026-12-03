@@ -21,7 +21,6 @@ func TestOnlyTheChangeIDHelpersHashContent(t *testing.T) {
 	}
 	allowed := map[string]string{
 		"accwire/changeid.go": "the helpers themselves",
-		"apply/apply.go":      "sha256 of the route path, a session fallback, not a ChangeID",
 	}
 	seen := map[string]bool{}
 	files := 0

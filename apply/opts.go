@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
@@ -90,6 +91,8 @@ type Opts struct {
 	CompactionPoint int
 	// CompactionPointSource is "measured" | "assumed" | "configured" | "client_default" | "operator" | "window_fallback".
 	CompactionPointSource string
+	// CompactionPointKind is Point.Kind() of the point the two fields above came from. "" reads as fractional.
+	CompactionPointKind compactionpoint.Kind
 	// CacheMode is "auto" (default) | "on" | "off" — see resolveCacheAware.
 	CacheMode string
 	// Now is the clock, injected so idle-time reasoning is testable. Zero means time.Now().
@@ -139,23 +142,6 @@ type Opts struct {
 	// thread": the sweep's question is Anthropic only, so it is false for every OpenAI thread, which the
 	// keeper does ping. See components.Ctx.CanSweepAtPing. nil => it cannot.
 	CanSweepAtPing func(session, thread string) bool
-	// CanKeepAlive is the old name of CanSweepAtPing, with the same meaning. It is used only when
-	// CanSweepAtPing is nil.
-	//
-	// Deprecated: use CanSweepAtPing.
-	CanKeepAlive func(session, thread string) bool
-	// FreePing asks the host for the free 1-hour ping that was the last touch of a conversation: its start time in
-	// milliseconds, and whether one stands. It is the host's fact for ONE case: the store keeps nothing
-	// (store.Keeps is false: storage off, or no store), so the ping's clock was never written and the cold check
-	// has nothing to read (#1350). apply asks it ONLY then. With a real store the stored clock stays the one record
-	// and this is never called. It can only make a cold verdict warm, and only inside the entry lifetime of the
-	// ping (EntryLifetime). nil asks for nothing, and so does a panic (fail open, as CanSweepAtPing).
-	//
-	// It is asked by the cold clock's ALIAS (Trace.TouchAlias, from the body), not by session id and thread: the
-	// stored clock is keyed by the alias, and the same conversation may arrive under two session ids (with and
-	// without the client's session header). Asking by alias makes the store-off answer as id-independent as the
-	// stored one.
-	FreePing func(alias string) (atMs int64, ok bool)
 	// Tracker, when set, owns the per-session cached-prefix boundary. Supplying it also
 	// removes the concurrent-turn race in the legacy read-then-deferred-write of prevLen.
 	// nil => the legacy store-backed path, unchanged for library callers and /compact.
@@ -178,20 +164,18 @@ type Result struct {
 	Trace
 }
 
+// limitsOf is the request's window and C as Trace.Limits.
+func limitsOf(o Opts) compactionpoint.Limits {
+	return compactionpoint.LimitsOf(o.Window, o.WindowExact, o.CompactionPoint,
+		compactionpoint.Source(o.CompactionPointSource), o.CompactionPointKind)
+}
+
 // nowMs is the request's wall clock in unix milliseconds.
 func (o Opts) nowMs() int64 {
 	if o.Now.IsZero() {
 		return time.Now().UnixMilli()
 	}
 	return o.Now.UnixMilli()
-}
-
-// sweepAtPingOf is the host's check: CanSweepAtPing, else the deprecated CanKeepAlive.
-func sweepAtPingOf(o Opts) func(session, thread string) bool {
-	if o.CanSweepAtPing != nil {
-		return o.CanSweepAtPing
-	}
-	return o.CanKeepAlive
 }
 
 // canSweepAtPingFor binds the host's check to one request's session and thread. nil in, nil
@@ -209,21 +193,6 @@ func canSweepAtPingFor(f func(session, thread string) bool, session, thread stri
 		}()
 		return f(session, thread)
 	}
-}
-
-// freePingFor asks the host's FreePing hook for one request's alias. nil in, nothing out. A panic in the hook reads
-// "no ping" (fail open: the cold check then decides without it, as before).
-func (o Opts) freePingFor(alias string) (atMs int64, ok bool) {
-	if o.FreePing == nil {
-		return 0, false
-	}
-	defer func() {
-		if recover() != nil {
-			atMs, ok = 0, false
-		}
-	}()
-	atMs, ok = o.FreePing(alias)
-	return atMs, ok && atMs > 0
 }
 
 // resolveThread runs ThreadOf once for the resolved session id. Fails open: a panic in the hook

@@ -504,6 +504,7 @@ func normalizeResponses(body []byte) (out []bschemas.ChatMessage, slots []respon
 func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o Opts) Result {
 	res := Result{Body: o.Body}
 	res.Bypassed = o.Bypass
+	res.Limits = limitsOf(o)
 	client := o.Body // before the envelope rewrites; see BodyOpts
 	// Envelope transforms must run before normalization: tools and instructions
 	// are outside the component message view, and later text write-back uses
@@ -618,11 +619,10 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 		CompactionPointSource: o.CompactionPointSource, ModelName: gjson.GetBytes(o.Body, "model").String(),
 		Mode: mode, CacheAware: cacheAware, MaxCachedIdx: maxCachedIdx, IdleMs: idleMs,
 		PrefixAsk:      o.PrefixAsk,
-		CanSweepAtPing: canSweepAtPingFor(sweepAtPingOf(o), res.Session, res.Thread.ID),
+		CanSweepAtPing: canSweepAtPingFor(o.CanSweepAtPing, res.Session, res.Thread.ID),
 		CacheTTLMs:     ttl.Milliseconds(), CacheTTLMinimum: ttlKind == CacheLifetimeMinimum,
 		PrevBilledInput: prevBilledInput(st, res.Session), PrevBilledInputThread: prevBilledInputThread(st, res.Session, res.Thread.ID), SelfRates: o.SelfRates, RatesFor: o.RatesFor,
 		Restored: restore.restored()}
-	c.CanKeepAlive = c.CanSweepAtPing // the deprecated field, for a component that still reads it
 	c.PrevRatioTokens, c.PrevRatioBytes = prevRatioThread(st, res.Session, res.Thread.ID)
 	res.Run = pipe.Run(chat, c)
 	start := 0

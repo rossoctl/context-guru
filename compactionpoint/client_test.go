@@ -75,6 +75,7 @@ func TestReadClaude(t *testing.T) {
 	if c := ReadClaude(envOf(map[string]string{"CLAUDE_CONFIG_DIR": "cfg"}), "/home/u", mapOpen(fsys, nil)); c.SettingsWindow != "" {
 		t.Errorf("relative dir must not be read: %+v", c)
 	}
+	// No home: the user files are not read. Managed files still are, but this tree holds none.
 	if c := ReadClaude(envOf(map[string]string{"DISABLE_AUTO_COMPACT": "1"}), "", mapOpen(fsys, nil)); c.EnvDisableAuto != "1" || c.SettingsWindow != "" {
 		t.Errorf("no home reads env only: %+v", c)
 	}

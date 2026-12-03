@@ -785,12 +785,12 @@ func Main(hooks Hooks) {
 		BuildConfig:   buildTenantConfig,
 		AdaptOverride: adaptOverride,
 		Tenants:       tenants, // nil => single-tenant, unchanged behaviour
-		// The user's own Claude Code compaction setting, read once now (local mode only; #948).
-		ClaudeCompact: claudeCompactAtStart(tenants == nil),
-		BobCompact:    bobCompactAtStart(tenants == nil),
-		CodexCompact:  codexCompactAtStart(tenants == nil),
-		Upstreams:     upstreams, // the allow-list; a tenant picks a name, never a URL
-		MetricsToken:  *metricsToken,
+		// The user's own Claude Code compaction setting, re-read at most every 5 minutes (local mode only; #948, #1629).
+		ClaudeReader: claudeReader(tenants == nil),
+		BobCompact:   bobCompactAtStart(tenants == nil),
+		CodexCompact: codexCompactAtStart(tenants == nil),
+		Upstreams:    upstreams, // the allow-list; a tenant picks a name, never a URL
+		MetricsToken: *metricsToken,
 		// Both come from the dashboard's store, so both are nil when the dashboard is
 		// off — with no request rows there is nothing to price a cap against and nothing
 		// to roll up per tenant.
@@ -880,7 +880,6 @@ func Main(hooks Hooks) {
 		h.API().SetWindows(windows)
 		// The keeper's ping plan, so /api/cachestate can say how long a cache is held warm.
 		h.API().SetKeepAlivePlans(h.KeepAlivePlans)
-		h.API().SetOneHourTouches(h.KeepAliveOneHourTouches)
 		// The account's per-wait plan settings, so the calculator replays the policy that runs (#868).
 		h.API().SetWaitPolicy(h.DashWaitPolicy())
 		h.API().SetPingStates(h.KeepAlivePingStates)
