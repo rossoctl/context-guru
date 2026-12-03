@@ -217,7 +217,7 @@ type capRow struct {
 	// a verdict closes the epoch by it alone. A row without one keeps the drop detector.
 	Verdict    string
 	HasVerdict bool
-	// CPoint and CPointSource are the user's own C on this row (#948); 0 and "" when the table set it.
+	// CPoint and CPointSource are an absolute client-side C on this row (#948); 0 and "" when the table set it.
 	CPoint       int
 	CPointSource string
 	Credits      []compCredit

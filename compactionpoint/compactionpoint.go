@@ -237,8 +237,8 @@ func For(model string) Point {
 
 // Recorded rebuilds the Point a request row carries: the absolute C in billed tokens and the
 // source it had when the row was written (#948, #963). A row with no recorded client value gets the
-// table's answer for its model, so an old row reads as before. Only a Configured or ClientDefault
-// row has an absolute C; the table value scales with the window and is better re-read from the table.
+// table's answer for its model, so an old row reads as before. Only a Configured, ClientDefault,
+// ClaudeAssumed or ClaudeRaised row has an absolute C; the table value scales with the window and is better re-read from the table.
 func Recorded(model string, abs int, src string) Point {
 	switch Source(src) {
 	case Configured:
