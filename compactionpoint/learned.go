@@ -110,7 +110,8 @@ var learnMu sync.Mutex
 
 var learnedDisagreements atomic.Int64
 
-// loggedDisagree holds the disagreements already logged. It is bounded by the keys (client, model, route).
+// loggedDisagree holds the disagreements already logged. It grows with each distinct (key, learned value,
+// setting) triple, not only with the keys. A learned value or a setting that changes adds one entry.
 var loggedDisagree sync.Map
 
 // LearnedDisagreements is the number of times a learned value differed from the user's setting by more
