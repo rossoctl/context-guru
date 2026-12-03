@@ -509,7 +509,8 @@ type Event struct {
 	DeferSearches        int `json:"defer_searches,omitempty"`
 	DeferDroppedSearches int `json:"defer_dropped_searches,omitempty"`
 	// CompactionPoint and CompactionPointSource are C in billed tokens and its source, written
-	// ONLY when the client set it: the user's own setting, the client's own default, the point learned from the client's compactions, or the assumed Claude Code point (#948, #963, #1629; compactionpoint.IsClientSource). 0 and ""
+	// only for a source compactionpoint.IsClientSource accepts (the client's setting or default, a learned
+	// point, or the assumed Claude Code point; #948, #963, #1629). 0 and ""
 	// on every other row: the table value is read back from the table. A number from a config
 	// file, never content.
 	CompactionPoint       int     `json:"compaction_point,omitempty"`
