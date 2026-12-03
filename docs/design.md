@@ -377,11 +377,16 @@ plugin's `pctx.Session`; eval-containers stamps it in the gateway. The bifrost a
 `user_id` may name a user, not a conversation.
 
 A host with the request headers does not hand-roll this order. Call
-`apply.ExplicitSessionFor(headers, route, cl, body)`: it reads the header, the body's `user_id`/`taskId`,
-the route agent id and the client id, in that order, and gives every host the same answer. `cl` is
+`apply.ExplicitSessionFor(headers, route, cl, body)` and pass its return value into `apply` as
+`Opts.Session`. If a route agent id or the client's own id is present, the function reads the body's
+`user_id`/`taskId` itself (through `ExplicitSession`) before falling to that id, so it already runs
+the full order. If neither is present, it returns the header as-is without touching the body; `apply`
+reads the body on the host's behalf later, the same way for every host, once it has `Opts.Session`
+(`sessionIDFrom`). Either way the end-to-end order every host gets is the full one above. `cl` is
 `agent.Identify(headers)`. A host with no route agent (for example Cortex) passes `route=nil`. The
-bifrost adapter is the one exception: it keeps calling `session.ExplicitStrict` by hand instead, because
-`ExplicitSessionFor` takes a plain `user_id` as a conversation id and the adapter must not (see above).
+bifrost adapter is the one exception: it keeps calling `session.ExplicitStrict` by hand instead,
+because `ExplicitSessionFor` takes a plain `user_id` as a conversation id and the adapter must not
+(see above).
 
 ## Metrics
 
