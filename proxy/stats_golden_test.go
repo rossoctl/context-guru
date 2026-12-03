@@ -59,6 +59,7 @@ var statsGoldenTopLevel = []string{
 	"cache_aware_summarizer_async_committed",
 	"cache_aware_summarizer_no_prefix",
 	"prefix_stash_oversized",
+	"compaction_learned_disagree",
 	"cache_anchor_written",
 	"cache_anchor_no_slot",
 	"cache_anchor_not_found",
