@@ -119,6 +119,10 @@ const (
 	// used (see Bob, #963). Like Configured it is an absolute number in billed tokens and it is
 	// stored on the request row.
 	ClientDefault Source = "client_default"
+	// ClaudeAssumed: the user changed nothing, and the library assumes Claude Code 2.1.334's cap of a
+	// native 1M window (N, 400,000 by default). It is an absolute number in billed tokens, and it is
+	// stored on the request row like Configured. It is a guess, not a measurement (assumed.go).
+	ClaudeAssumed Source = "claude_assumed"
 	// Operator: the operator stated it per model in the MODEL_PRICES table (compaction_point, billed
 	// tokens). It beats the bootstrap table. It is a statement, not an observation: the operator owns it.
 	Operator Source = "operator"
@@ -161,7 +165,7 @@ func (p Point) FromClient() bool {
 // IsClientSource is the ONE rule for "this source carries an absolute C that a row stores". The
 // request-row writer and the dash walks use it.
 func IsClientSource(src string) bool {
-	return Source(src) == Configured || Source(src) == ClientDefault
+	return Source(src) == Configured || Source(src) == ClientDefault || Source(src) == ClaudeAssumed
 }
 
 // table is matched by SUBSTRING against the normalized model id, LONGEST pattern first, so
@@ -242,6 +246,11 @@ func Recorded(model string, abs int, src string) Point {
 		if abs > 0 {
 			return Point{Abs: abs, Source: ClientDefault,
 				Note: "the client's own default auto-compact threshold, recorded on the request row"}
+		}
+	case ClaudeAssumed:
+		if abs > 0 {
+			return Point{Abs: abs, Source: ClaudeAssumed,
+				Note: "the assumed Claude Code threshold for a native 1M window, recorded on the request row"}
 		}
 	}
 	return For(model)

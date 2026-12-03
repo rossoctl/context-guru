@@ -90,6 +90,19 @@ func (s Settings) Pick(client Client, model string, window int, bobWindow func(m
 	return Point{}, false
 }
 
+// Assume is C when the user changed nothing and the library can still tell what the client does
+// (assumed.go). ok is false when it cannot: the caller then uses the old table. It is the last
+// step before the table, after the user's setting (Pick), any learned value and the operator.
+func (s Settings) Assume(client Client, model string, window int) (Point, bool) {
+	if client != ClientClaude {
+		return Point{}, false
+	}
+	if s.ClaudeReader != nil {
+		return s.ClaudeReader.Get("").Assume(model, window)
+	}
+	return s.Claude.Assume(model, window)
+}
+
 // CleanBobWindows returns the catalog to store, or nil when nothing should be stored. An empty
 // catalog, or one over max entries, stores nothing. The host passes the agent's own cap
 // (bob.MaxModelWindows), so the cap has one definition. A window <= 0 is dropped. The result

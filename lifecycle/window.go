@@ -60,5 +60,15 @@ func (s CompactionSource) For(ctx context.Context, cl agent.Client, model string
 			return p
 		}
 	}
+	// The operator's own statement beats a guess.
+	if n, found := modelinfo.OperatorCompactionPoint(s.Operator, ctx, model); found && n > 0 {
+		return ResolveCompactionPoint(ctx, s.Operator, model, window)
+	}
+	// Assumption (#1629): a Claude Code model with a native 1M window, no setting, nothing learned.
+	if s.UserSettings {
+		if p, ok := s.Settings.Assume(compactionpoint.ClientOf(cl), model, window); ok {
+			return p
+		}
+	}
 	return ResolveCompactionPoint(ctx, s.Operator, model, window)
 }
