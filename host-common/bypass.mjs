@@ -7,7 +7,7 @@
 // are checked in and must be byte-identical (host-common/common_test.go checks it).
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
 const LOCK_WAIT_MS = 2000;
 const LOCK_STALE_MS = 10_000;
@@ -39,11 +39,20 @@ export function readBypass(file) {
   }
 }
 
+// Resolve the nearest parent that exists, then add the rest. A folder that is deleted (or not made yet) still
+// gets the same real path as when it existed, so /tmp/x is /private/tmp/x on macOS either way.
 function resolveFolder(folder) {
-  try {
-    return realpathSync.native(folder);
-  } catch {
-    return resolve(folder);
+  let rest = "";
+  let cur = resolve(folder);
+  for (;;) {
+    try {
+      return join(realpathSync.native(cur), rest);
+    } catch {
+      const up = dirname(cur);
+      if (up === cur) return resolve(folder);
+      rest = rest ? join(basename(cur), rest) : basename(cur);
+      cur = up;
+    }
   }
 }
 
@@ -133,12 +142,15 @@ function withLock(file, fn) {
   }
 }
 
+// Tests replace renameSync here to make the write fail after the tmp file exists. Not part of the public types.
+export const __testHooks = { renameSync };
+
 function write(file, entries) {
   const tmp = `${file}.${process.pid}.tmp`;
   rmSync(tmp, { force: true }); // a leftover with a wider mode must not be reused
   try {
     writeFileSync(tmp, JSON.stringify(entries, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-    renameSync(tmp, file);
+    __testHooks.renameSync(tmp, file);
   } catch (err) {
     rmSync(tmp, { force: true });
     throw err;
@@ -164,11 +176,14 @@ export function addBypass(file, folder, now) {
 
 export function removeBypass(file, folder) {
   const path = trimSep(resolveFolder(folder));
-  // A deleted folder cannot be resolved, so the path as typed and the stored path also match.
   const names = new Set([path, trimSep(resolve(folder))]);
+  const isTarget = (e) => {
+    if (names.has(trimSep(e.path))) return true;
+    try { return names.has(trimSep(realpathSync.native(e.path))); } catch { return false; }
+  };
   return withLock(file, () => {
     const entries = readOrThrow(file);
-    const kept = entries.filter((e) => !names.has(trimSep(e.path)));
+    const kept = entries.filter((e) => !isTarget(e));
     if (kept.length < entries.length) {
       write(file, kept);
       return { result: "removed" };

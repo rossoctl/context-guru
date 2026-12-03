@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { addBypass, bypassPath, bypassedBy, readBypass, removeBypass } from "../bypass.mjs";
+import { __testHooks, addBypass, bypassPath, bypassedBy, readBypass, removeBypass } from "../bypass.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { cases } = JSON.parse(readFileSync(join(here, "..", "testdata", "bypass-cases.json"), "utf8"));
@@ -215,18 +215,38 @@ test("an old bypass.lock folder that is not empty also fails with a lock error",
   } finally { done(); }
 });
 
-test("removeBypass of a deleted folder works by the typed path and by the stored path", () => {
+test("a deleted folder under a symlinked parent can still be removed by the path the user typed", () => {
   const { tmp, file, done } = sandbox();
   try {
-    const proj = join(tmp, "proj");
-    mkdirSync(proj);
-    addBypass(file, proj, NOW);
-    rmSync(proj, { recursive: true });
-    assert.deepEqual(removeBypass(file, proj + "/"), { result: "removed" });
+    mkdirSync(join(tmp, "Real", "p"), { recursive: true });
+    symlinkSync(join(tmp, "Real"), join(tmp, "Link"));
+    assert.deepEqual(addBypass(file, join(tmp, "Link", "p"), NOW), { result: "added" });
+    assert.deepEqual(readBypass(file).entries.map((e) => e.path), [join(tmp, "Real", "p")]);
+    rmSync(join(tmp, "Real", "p"), { recursive: true });
+    assert.deepEqual(removeBypass(file, join(tmp, "Link", "p")), { result: "removed" });
     assert.deepEqual(readBypass(file), { entries: [] });
+  } finally { done(); }
+});
+
+test("addBypass of a folder that does not exist yet stores the real path of its parent", () => {
+  const { tmp, file, done } = sandbox();
+  try {
+    mkdirSync(join(tmp, "Real"));
+    symlinkSync(join(tmp, "Real"), join(tmp, "Link"));
+    addBypass(file, join(tmp, "Link", "new", "deep"), NOW);
+    assert.deepEqual(readBypass(file).entries.map((e) => e.path), [join(tmp, "Real", "new", "deep")]);
+  } finally { done(); }
+});
+
+test("removeBypass removes an entry that was stored as a symlink to the folder", () => {
+  const { tmp, file, done } = sandbox();
+  try {
+    mkdirSync(join(tmp, "Real", "p"), { recursive: true });
+    symlinkSync(join(tmp, "Real", "p"), join(tmp, "Link"));
     mkdirSync(join(tmp, "state"), { recursive: true });
-    writeFileSync(file, JSON.stringify([{ path: join(tmp, "gone", "x"), added: "2026-01-01T00:00:00.000Z" }]));
-    assert.deepEqual(removeBypass(file, join(tmp, "gone", "x")), { result: "removed" });
+    writeFileSync(file, JSON.stringify([{ path: join(tmp, "Link"), added: "2026-01-01T00:00:00.000Z" }]));
+    assert.deepEqual(removeBypass(file, join(tmp, "Real", "p")), { result: "removed" });
+    assert.deepEqual(readBypass(file), { entries: [] });
   } finally { done(); }
 });
 
@@ -251,11 +271,15 @@ test("a leftover tmp file with a wide mode is not reused", () => {
   } finally { done(); }
 });
 
-test("a failed write leaves no tmp file behind", () => {
+test("a failed rename throws its own error and leaves no tmp file and the old list", () => {
   const { tmp, file, done } = sandbox();
+  const real = __testHooks.renameSync;
   try {
-    mkdirSync(file, { recursive: true }); // rename onto a folder fails
-    assert.throws(() => addBypass(file, join(tmp, "proj"), NOW));
+    addBypass(file, join(tmp, "one"), NOW);
+    const before = readFileSync(file, "utf8");
+    __testHooks.renameSync = () => { throw Object.assign(new Error("rename boom"), { code: "EIO" }); };
+    assert.throws(() => addBypass(file, join(tmp, "two"), NOW), /rename boom/);
     assert.equal(existsSync(`${file}.${process.pid}.tmp`), false);
-  } finally { done(); }
+    assert.equal(readFileSync(file, "utf8"), before);
+  } finally { __testHooks.renameSync = real; done(); }
 });
