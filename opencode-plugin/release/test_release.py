@@ -74,7 +74,7 @@ class Packager(Release):
         with tarfile.open(self.tarball) as archive:
             names = archive.getnames()
         for wanted in ("opencode-plugin/index.js", "opencode-plugin/tui.js", "opencode-plugin/README.md",
-                       "opencode-plugin/scripts/install_opencode.py"):
+                       "opencode-plugin/scripts/install_opencode.py", "opencode-plugin/scripts/service.py"):
             self.assertIn(wanted, names)
         for name in names:
             self.assertNotIn("test", Path(name).name, name)

@@ -22,6 +22,9 @@ rm -rf "$stage/pi-package/release" "$stage/pi-package/tests" "$stage/pi-package/
 find "$stage/pi-package" \( -name '__pycache__' -o -name 'test_*.py' -o -name '*_test.go' -o -name '.DS_Store' \) \
   -prune -exec rm -rf {} +
 
+# The shared login-service module (host-common/service.py) goes next to the installer that imports it.
+cp "$package/../host-common/service.py" "$stage/pi-package/scripts/service.py"
+
 mkdir -p "$out"
 out=$(cd "$out" && pwd)  # tar runs in the stage folder, so the out path must be absolute
 (cd "$stage" && COPYFILE_DISABLE=1 tar -czf "$out/$name" pi-package)

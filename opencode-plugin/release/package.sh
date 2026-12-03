@@ -22,6 +22,9 @@ rm -rf "$stage/opencode-plugin/release" "$stage/opencode-plugin/test" "$stage/op
 find "$stage/opencode-plugin" \( -name '__pycache__' -o -name 'test_*.py' -o -name '*.test.mjs' -o -name '.DS_Store' \) \
   -prune -exec rm -rf {} +
 
+# The shared login-service module (host-common/service.py) goes next to the installer that imports it.
+cp "$package/../host-common/service.py" "$stage/opencode-plugin/scripts/service.py"
+
 mkdir -p "$out"
 out=$(cd "$out" && pwd)  # tar runs in the stage folder, so the out path must be absolute
 (cd "$stage" && COPYFILE_DISABLE=1 tar -czf "$out/$name" opencode-plugin)

@@ -35,7 +35,11 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# service.py lives in host-common in the repo and next to this file in the release (package.sh copies it).
+sys.path.append(str(Path(__file__).resolve().parents[2] / "host-common"))
 import models_route  # noqa: E402
+from service import Service, _systemd_quote, plist_owned, service_kind  # noqa: E402,F401
+import service as login_service  # noqa: E402
 
 MARKER = "# Managed by the context-guru Pi package."
 RELEASE_REPO = "rossoctl/context-guru"
@@ -104,17 +108,19 @@ def reset_hatch():
     return state_dir() / "context-guru-reset"
 
 
+def _service():
+    # Built on each call: the state folder follows the environment, which the tests change. `kind` looks
+    # up service_kind here at call time, so a test that replaces it also reaches the Service.
+    return Service(LAUNCHD_LABEL, state_dir(), state_dir() / "proxy.log", unit_name=SERVICE, marker=MARKER,
+                   description="context-guru for Pi", kind=lambda: service_kind())
+
+
 def systemd_unit():
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / f"systemd/user/{SERVICE}.service"
+    return _service().systemd_unit()
 
 
 def launchd_plist():
-    return Path.home() / f"Library/LaunchAgents/{LAUNCHD_LABEL}.plist"
-
-
-def service_kind():
-    return {"Linux": "systemd", "Darwin": "launchd"}.get(platform.system())
+    return _service().launchd_plist()
 
 
 # -------------------------------------------------------------------------------------------- helpers
@@ -221,19 +227,7 @@ def write_record(record):
 
 
 def owned(path):
-    try:
-        return path.read_text().startswith(MARKER)
-    except OSError:
-        return False
-
-
-def plist_owned(path):
-    """True when the LaunchAgent at `path` carries our ownership key."""
-    try:
-        with open(path, "rb") as handle:
-            return plistlib.load(handle).get("ContextGuruManaged") is True
-    except (OSError, ValueError, plistlib.InvalidFileException):
-        return False
+    return login_service.owned(path, MARKER)
 
 
 # --------------------------------------------------------------------------------------------- binary
@@ -600,166 +594,23 @@ def routes_text(upstreams):
 
 # -------------------------------------------------------------------------------------------- service
 
-def _systemd_quote(value, exec_line=True):
-    """One double-quoted systemd argument. Quotes do not stop systemd's own expansion, so `%` (a
-    specifier, `%h` is the home directory) becomes `%%`, and on an Exec line `$` (an environment
-    variable) becomes `$$`. Other settings do not expand `$`, so there it stays as it is."""
-    value = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
-    if exec_line:
-        value = value.replace("$", "$$")
-    return '"' + value + '"'
-
-
-def log_service_error(error):
-    """Append a failed service command and its stderr to the proxy log, which the failure facts name."""
-    stderr = (error.stderr or b"").decode("utf-8", "replace").strip()
-    try:
-        with open(state_dir() / "proxy.log", "a", encoding="utf-8") as handle:
-            handle.write(f"context-guru-pi: {error.cmd[0]} {error.cmd[1 if error.cmd[0] == 'launchctl' else 2]} "
-                         f"failed (exit {error.returncode}): {stderr}\n")
-    except OSError:
-        pass  # The failed start is still reported; only its detail is lost.
-
-
-def wait_launchd_gone(target, seconds=5.0):
-    """`launchctl bootout` returns before launchd removes the job (#1146). Wait until it is gone."""
-    deadline = time.monotonic() + seconds
-    while True:
-        try:
-            if subprocess.run(["launchctl", "print", target], capture_output=True, timeout=seconds).returncode:
-                return
-        except subprocess.TimeoutExpired:
-            return
-        if time.monotonic() >= deadline:
-            return
-        time.sleep(0.1)
-
-
-def launchd_bootstrap(domain, plist):
-    """Load the plist. RunAtLoad starts the proxy, so no kickstart follows: a `kickstart -k` here kills
-    the new process, and launchd then waits its 10 s throttle. Error 5 means the old job is still being
-    removed; try again."""
-    for attempt in range(3):
-        try:
-            subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True, capture_output=True,
-                           timeout=30)
-            return
-        except subprocess.CalledProcessError as error:
-            if error.returncode != 5 or attempt == 2:
-                raise
-            time.sleep(0.5)
-
-
 def start_service(executable, port, upstreams=None, cold_start=False):
     """Install and start the user service. Returns True once /healthz answers."""
-    root = state_dir()
-    root.mkdir(parents=True, exist_ok=True)
     command = proxy_command(executable, port, upstreams)
-    log = root / "proxy.log"
-    kind = service_kind()
-    if kind == "systemd":
-        unit = systemd_unit()
-        unit.parent.mkdir(parents=True, exist_ok=True)
-        if unit.exists() and not owned(unit):
-            return False
-        unit.write_text(
-            f"{MARKER}\n[Unit]\nDescription=context-guru for Pi\n\n[Service]\nType=simple\n"
-            f"ExecStart={' '.join(_systemd_quote(item) for item in command)}\n"
-            "Restart=on-failure\nRestartSec=1\n"
-            f"StandardOutput={_systemd_quote('append:' + str(log), exec_line=False)}\n"
-            f"StandardError={_systemd_quote('append:' + str(log), exec_line=False)}\n\n"
-            "[Install]\nWantedBy=default.target\n")
-        unit.chmod(0o600)
-        try:
-            subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, capture_output=True)
-            # `restart` starts a stopped unit too; `enable --now` before it would start the proxy twice.
-            subprocess.run(["systemctl", "--user", "enable", unit.name], check=True, capture_output=True)
-            subprocess.run(["systemctl", "--user", "restart", unit.name], check=True, capture_output=True)
-        except subprocess.CalledProcessError as error:
-            log_service_error(error)
-            return False
-        except OSError:
-            return False
-    elif kind == "launchd":
-        plist = launchd_plist()
-        plist.parent.mkdir(parents=True, exist_ok=True)
-        if plist.exists() and not plist_owned(plist):
-            return False
-        with open(plist, "wb") as handle:
-            plistlib.dump({"Label": LAUNCHD_LABEL, "ContextGuruManaged": True, "ProgramArguments": command,
-                           "RunAtLoad": True, "KeepAlive": True, "ProcessType": "Background",
-                           "StandardOutPath": str(log), "StandardErrorPath": str(log)}, handle)
-        plist.chmod(0o600)
-        domain = f"gui/{os.getuid()}"
-        subprocess.run(["launchctl", "bootout", f"{domain}/{LAUNCHD_LABEL}"], capture_output=True)
-        try:
-            wait_launchd_gone(f"{domain}/{LAUNCHD_LABEL}")
-            launchd_bootstrap(domain, plist)
-        except subprocess.CalledProcessError as error:
-            log_service_error(error)
-            return False
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-    else:
+    if not _service().start(command[0], command[1:]):
         return False
     return wait_healthy(port, COLD_START_SECONDS if cold_start else WARM_START_SECONDS)
 
 
 def restart_service():
     """Restart the user service we own, and nothing else. Returns restarted | no_service | not_owned |
-    failed | unsupported. A LaunchAgent that is not loaded is bootstrapped from its plist first."""
-    kind = service_kind()
-    try:
-        if kind == "systemd":
-            unit = systemd_unit()
-            if not unit.exists():
-                return "no_service"
-            if not owned(unit):
-                return "not_owned"
-            subprocess.run(["systemctl", "--user", "restart", unit.name], check=True, capture_output=True,
-                           timeout=30)
-            return "restarted"
-        if kind == "launchd":
-            plist = launchd_plist()
-            if not plist.exists():
-                return "no_service"
-            if not plist_owned(plist):
-                return "not_owned"
-            domain = f"gui/{os.getuid()}"
-            target = f"{domain}/{LAUNCHD_LABEL}"
-            kick = ["launchctl", "kickstart", "-k", target]
-            if subprocess.run(kick, capture_output=True, timeout=30).returncode != 0:
-                # Not loaded (a bootout, or a failed login start): loading the plist starts it.
-                wait_launchd_gone(target)
-                launchd_bootstrap(domain, plist)
-            return "restarted"
-    except subprocess.CalledProcessError as error:
-        log_service_error(error)
-        return "failed"
-    except (OSError, subprocess.TimeoutExpired):
-        return "failed"
-    return "unsupported"
+    failed | unsupported."""
+    return _service().restart()
 
 
 def stop_service():
     """Stop and remove the user service. Returns stopped | gone | not_owned."""
-    unit, plist = systemd_unit(), launchd_plist()
-    if unit.exists():
-        if not owned(unit):
-            return "not_owned"
-        subprocess.run(["systemctl", "--user", "disable", "--now", unit.name], capture_output=True)
-        unit.unlink()
-        subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
-        return "stopped"
-    if plist.exists():
-        if not plist_owned(plist):
-            return "not_owned"
-        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"], capture_output=True)
-        # Wait, or a setup right after this finds the old proxy still on the port and picks another.
-        wait_launchd_gone(f"gui/{os.getuid()}/{LAUNCHD_LABEL}")
-        plist.unlink()
-        return "stopped"
-    return "gone"
+    return _service().stop()
 
 
 def install_escape_hatch():
