@@ -5,7 +5,7 @@
 //
 // The canonical source is host-common/bypass.mjs. The copies in pi-package/extensions/ and opencode-plugin/
 // are checked in and must be byte-identical (host-common/common_test.go checks it).
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 
@@ -49,11 +49,19 @@ function resolveFolder(folder) {
 
 const trimSep = (p) => (p.length > 1 && p.endsWith(sep) ? p.slice(0, -sep.length) : p);
 
-/** The entry that covers `path` (equal, or a parent on a folder boundary), or undefined. */
+const covers = (root, path) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+
+/**
+ * The entry that covers `path` (equal, or a parent on a folder boundary), or undefined. A hand-edited entry
+ * may be a symlink or a case variant, so each entry is compared as stored and as resolved. Returns the entry as stored.
+ */
 function coveringEntry(entries, path) {
   for (const e of entries) {
-    const root = trimSep(e.path);
-    if (path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)) return e.path;
+    const stored = trimSep(e.path);
+    if (covers(stored, path)) return e.path;
+    let real;
+    try { real = trimSep(realpathSync.native(e.path)); } catch { continue; } // the folder is gone: only the stored form counts
+    if (covers(real, path)) return e.path;
   }
   return undefined;
 }
@@ -75,14 +83,15 @@ const isStale = (dir) => Date.now() - statSync(dir).mtimeMs > LOCK_STALE_MS;
 
 /**
  * Remove a stale lock. Only the holder of bypass.reap may do it, and it checks again inside, so a waiter that
- * lost the race cannot remove the fresh lock that the winner made. True means: try the lock again now.
+ * lost the race cannot remove the fresh lock that the winner made. True means the lock is gone, so try it again
+ * now. A lock that is stale but cannot be removed gives false: the caller waits and hits its deadline.
  */
 function removeIfStale(dir, lock) {
   const reap = join(dir, "bypass.reap");
   try {
     if (!isStale(lock)) return false;
-  } catch {
-    return true; // the holder released it between our two calls
+  } catch (err) {
+    return err?.code === "ENOENT"; // the holder released it between our two calls
   }
   try {
     mkdirSync(reap);
@@ -91,11 +100,14 @@ function removeIfStale(dir, lock) {
     return false;
   }
   try {
-    if (isStale(lock)) rmdirSync(lock);
-  } catch { /* gone already */ } finally {
+    if (!isStale(lock)) return false;
+    rmdirSync(lock);
+    return true;
+  } catch (err) {
+    return err?.code === "ENOENT";
+  } finally {
     try { rmdirSync(reap); } catch { /* already removed */ }
   }
-  return true;
 }
 
 function withLock(file, fn) {
@@ -110,8 +122,8 @@ function withLock(file, fn) {
     } catch (err) {
       if (err?.code !== "EEXIST") throw err;
     }
-    if (removeIfStale(dir, lock)) continue;
     if (Date.now() >= deadline) throw new Error(`bypass list is locked (${lock}); try again`);
+    if (removeIfStale(dir, lock)) continue;
     sleep(20);
   }
   try {
@@ -123,8 +135,14 @@ function withLock(file, fn) {
 
 function write(file, entries) {
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(entries, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, file);
+  rmSync(tmp, { force: true }); // a leftover with a wider mode must not be reused
+  try {
+    writeFileSync(tmp, JSON.stringify(entries, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    renameSync(tmp, file);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 function readOrThrow(file) {
@@ -138,7 +156,7 @@ export function addBypass(file, folder, now) {
   return withLock(file, () => {
     const entries = readOrThrow(file);
     const by = coveringEntry(entries, path);
-    if (by !== undefined) return { result: by === path ? "already" : "covered", by };
+    if (by !== undefined) return { result: trimSep(by) === path ? "already" : "covered", by };
     write(file, [...entries, { path, added: now.toISOString() }]);
     return { result: "added" };
   });
@@ -146,9 +164,11 @@ export function addBypass(file, folder, now) {
 
 export function removeBypass(file, folder) {
   const path = trimSep(resolveFolder(folder));
+  // A deleted folder cannot be resolved, so the path as typed and the stored path also match.
+  const names = new Set([path, trimSep(resolve(folder))]);
   return withLock(file, () => {
     const entries = readOrThrow(file);
-    const kept = entries.filter((e) => trimSep(e.path) !== path);
+    const kept = entries.filter((e) => !names.has(trimSep(e.path)));
     if (kept.length < entries.length) {
       write(file, kept);
       return { result: "removed" };

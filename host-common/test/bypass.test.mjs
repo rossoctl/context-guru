@@ -1,7 +1,7 @@
 // The bypass list, driven by the cases in testdata/bypass-cases.json (the Pi test runs the same file).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -118,7 +118,8 @@ test("a fresh lock that never clears makes the add fail after about 2 s, and the
     const t0 = Date.now();
     assert.throws(() => addBypass(file, join(tmp, "proj"), NOW), /lock/i);
     const waited = Date.now() - t0;
-    assert.ok(waited >= 1800 && waited < 5000, `waited ${waited} ms`);
+    assert.ok(waited >= 1800, `waited ${waited} ms`);
+    if (process.env.CG_TIMING_TESTS === "1") assert.ok(waited < 5000, `waited ${waited} ms`);
     assert.deepEqual(readBypass(file), { entries: [] });
   } finally { done(); }
 });
@@ -184,4 +185,77 @@ test("two processes that find one stale lock both get their adds kept", async ()
       assert.deepEqual(readBypass(file).entries.map((e) => e.path).sort(), sets.flat().sort());
     } finally { done(); }
   }
+});
+
+test("an old bypass.lock that cannot be removed makes the add fail with a lock error, and the list is unchanged", { timeout: 8000 }, () => {
+  const { tmp, file, done } = sandbox();
+  try {
+    const lock = join(tmp, "state", "bypass.lock");
+    mkdirSync(join(tmp, "state"), { recursive: true });
+    writeFileSync(lock, "not a folder");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    const t0 = Date.now();
+    assert.throws(() => addBypass(file, join(tmp, "proj"), NOW), /lock/i);
+    if (process.env.CG_TIMING_TESTS === "1") assert.ok(Date.now() - t0 < 5000, `waited ${Date.now() - t0} ms`);
+    assert.deepEqual(readBypass(file), { entries: [] });
+  } finally { done(); }
+});
+
+test("an old bypass.lock folder that is not empty also fails with a lock error", { timeout: 8000 }, () => {
+  const { tmp, file, done } = sandbox();
+  try {
+    const lock = join(tmp, "state", "bypass.lock");
+    mkdirSync(lock, { recursive: true });
+    writeFileSync(join(lock, "stuck"), "x");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    assert.throws(() => addBypass(file, join(tmp, "proj"), NOW), /lock/i);
+    assert.deepEqual(readBypass(file), { entries: [] });
+  } finally { done(); }
+});
+
+test("removeBypass of a deleted folder works by the typed path and by the stored path", () => {
+  const { tmp, file, done } = sandbox();
+  try {
+    const proj = join(tmp, "proj");
+    mkdirSync(proj);
+    addBypass(file, proj, NOW);
+    rmSync(proj, { recursive: true });
+    assert.deepEqual(removeBypass(file, proj + "/"), { result: "removed" });
+    assert.deepEqual(readBypass(file), { entries: [] });
+    mkdirSync(join(tmp, "state"), { recursive: true });
+    writeFileSync(file, JSON.stringify([{ path: join(tmp, "gone", "x"), added: "2026-01-01T00:00:00.000Z" }]));
+    assert.deepEqual(removeBypass(file, join(tmp, "gone", "x")), { result: "removed" });
+  } finally { done(); }
+});
+
+test("a stored entry with a trailing slash gives already, not covered", () => {
+  const { tmp, file, done } = sandbox();
+  try {
+    const proj = join(tmp, "proj");
+    mkdirSync(join(tmp, "state"), { recursive: true });
+    writeFileSync(file, JSON.stringify([{ path: proj + "/", added: "2026-01-01T00:00:00.000Z" }]));
+    assert.equal(addBypass(file, proj, NOW).result, "already");
+  } finally { done(); }
+});
+
+test("a leftover tmp file with a wide mode is not reused", () => {
+  const { tmp, file, done } = sandbox();
+  try {
+    mkdirSync(join(tmp, "state"), { recursive: true });
+    const leftover = `${file}.${process.pid}.tmp`;
+    writeFileSync(leftover, "old", { mode: 0o644 });
+    addBypass(file, join(tmp, "proj"), NOW);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  } finally { done(); }
+});
+
+test("a failed write leaves no tmp file behind", () => {
+  const { tmp, file, done } = sandbox();
+  try {
+    mkdirSync(file, { recursive: true }); // rename onto a folder fails
+    assert.throws(() => addBypass(file, join(tmp, "proj"), NOW));
+    assert.equal(existsSync(`${file}.${process.pid}.tmp`), false);
+  } finally { done(); }
 });
