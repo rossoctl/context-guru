@@ -499,6 +499,9 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 				return
 			}
 			res.Trace.HeadTTL1h = true // the request asks 1 hour
+			// The request asks the 1-hour tier for the WHOLE thread, so the next request's cold test must count the
+			// 1-hour lifetime from it. The mark is pending until the host confirms the request (#1654).
+			markOneHourPending(st, res.Trace.TouchAlias, res.Trace.TouchAtMs, res.Trace.TouchSeq)
 			if bytes.Equal(out, cur) {
 				return
 			}
@@ -1313,6 +1316,9 @@ type seenState struct {
 	// carry with its own time AND its own seq, so two requests that wrote in the same millisecond cannot end
 	// each other's carry. 0 = none.
 	seq int64
+	// pendingOneHour says the request that wrote this clock was sent at the 1-hour tier and nobody has confirmed it
+	// yet (#1654). It is no tier until ConfirmRealTouch: a request that fails touches nothing at the provider.
+	pendingOneHour bool
 }
 
 // aliasSeenState records activity against a content-derived session id and returns the last touch of that id (zero
@@ -1364,6 +1370,35 @@ func aliasSeenWrite(st store.Store, alias string, nowMs int64) (prev seenState, 
 	return prev, seq
 }
 
+// seenPendingSuffix marks a clock value whose request was sent at the 1-hour tier and is not confirmed yet:
+// "<ms>#<seq>~1h", or "<ms>^<pingMs>#<seq>~1h" over a standing ping.
+const seenPendingSuffix = "~1h"
+
+// markOneHourPending records that the real request that wrote the clock at atMs (request number seq) was sent
+// with 1-hour markers on every breakpoint. The tier is only pending: ConfirmRealTouch turns it into the plain
+// 1-hour tier (the same "<ms>:1h" a 1-hour ping writes) when the host learns the provider accepted the request.
+// A failed request never confirms, so the pending mark reads as nothing and any ping carried under it stands.
+// It does nothing when another request has written the clock since.
+func markOneHourPending(st store.Store, alias string, atMs, seq int64) {
+	if st == nil || alias == "" || atMs <= 0 || seq <= 0 {
+		return
+	}
+	k := store.SeenPrefix + alias
+	b, ok := st.Get(k)
+	if !ok {
+		return
+	}
+	v := parseSeenState(b)
+	if v.at != atMs || (v.seq != 0 && v.seq != seq) || v.pendingOneHour {
+		return
+	}
+	nv := strconv.FormatInt(v.at, 10)
+	if v.carriedAt > 0 {
+		nv += seenCarrySep + strconv.FormatInt(v.carriedAt, 10)
+	}
+	st.Put(k, []byte(nv+seqSuffix(seq)+seenPendingSuffix))
+}
+
 // seenCarrySep marks a clock value of a real request that carries an unconfirmed 1-hour ping: "<ms>^<pingMs>".
 const seenCarrySep = "^"
 
@@ -1384,7 +1419,13 @@ func ConfirmRealTouch(st store.Store, alias string, atMs, seq int64) {
 		// Only a carry ends. A plain 1-hour tier may belong to a LATER ping (another thread's, on the same
 		// alias), and stripping it would read a warm entry as cold. The bypass gap (a bypassed request writes no
 		// clock, so its `:1h` stays) errs warm only: no cut.
-		if v := parseSeenState(b); v.carriedAt > 0 && v.at == atMs && v.seq == seq {
+		v := parseSeenState(b)
+		switch {
+		case v.pendingOneHour && v.at == atMs && v.seq == seq:
+			// The request was sent at 1 hour and the provider took it: the entry is at the 1-hour tier, as after a
+			// 1-hour ping (#1654). A carried ping under it is the same tier, so nothing is lost.
+			st.Put(k, []byte(strconv.FormatInt(v.at, 10)+seenOneHourSuffix))
+		case v.carriedAt > 0 && v.at == atMs && v.seq == seq:
 			st.Put(k, []byte(strconv.FormatInt(v.at, 10)))
 		}
 	}
@@ -1405,7 +1446,19 @@ func parseSeen(b []byte) (ms int64, oneHour bool) {
 // parse any suffixed shape and reads 0, which is never cold either.
 func parseSeenState(b []byte) (v seenState) {
 	str := string(b)
-	if i := strings.Index(str, seenCarrySep); i >= 0 {
+	if strings.HasSuffix(str, seenPendingSuffix) {
+		v.pendingOneHour, str = true, strings.TrimSuffix(str, seenPendingSuffix)
+	}
+	if i := strings.Index(str, seenCarrySep); i < 0 && v.pendingOneHour {
+		// "<ms>#<seq>": the pending mark with no ping under it.
+		if j := strings.Index(str, seenSeqSep); j >= 0 {
+			q, err := strconv.ParseInt(str[j+1:], 10, 64)
+			if err != nil {
+				return seenState{}
+			}
+			v.seq, str = q, str[:j]
+		}
+	} else if i >= 0 {
 		rest := str[i+1:]
 		// An older version stamped the ping with a route tag ":<tag>". Nothing reads it now: drop it.
 		if j := strings.Index(rest, ":"); j >= 0 {
