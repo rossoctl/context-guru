@@ -275,14 +275,10 @@ type Event struct {
 	BilledTokenFactorMeasured bool   `json:"billed_token_factor_measured"`
 	Provider                  string `json:"provider"`
 	Agent                     string `json:"agent"`
-	// Source says how this row came to exist: "" for a request the proxy MEASURED as it passed,
-	// SourceImported for one recovered from a Claude Code transcript after the fact.
-	//
-	// The two can answer different questions and the difference is not recoverable from anything
-	// else on the row. A measured row saw the request, so it knows what was declared on it and
-	// can say "you carried this and never called it". An imported row knows only what the
-	// provider billed, because a transcript does not record the declaration list — so it can
-	// report spend and must never produce a waste verdict.
+	// Source says how this row came to exist. "" is a request the proxy MEASURED as it passed,
+	// and no production path writes anything else now. SourceImported marked a row that the
+	// removed history import (#736) recovered from a Claude Code transcript. Such rows are
+	// deleted once when the database opens (purgeImportedHistory).
 	//
 	// "" rather than a word for measured, because every row written before this column existed
 	// is measured and cannot be back-filled.

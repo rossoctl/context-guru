@@ -83,11 +83,10 @@ const selfPlugin = "context-guru"
 
 // selfPlugins is every name this plugin has shipped under, newest first.
 //
-// ONE NAME IS NOT ENOUGH ONCE HISTORY OUTLIVES A RENAME. The insights tables read the window the
-// proxy measured, where the current name holds; the history surface reads transcripts from before
-// the proxy existed, and found `cg:insights` and `cg:status` beside `context-guru:status` — four
-// records of this tool measuring itself, two of which a prefix match on today's name misses.
-// Retiring a name does not retire the history written under it.
+// ONE NAME IS NOT ENOUGH ONCE HISTORY OUTLIVES A RENAME. Rows written before the rename hold
+// `cg:insights` and `cg:status` beside `context-guru:status`: records of this tool measuring itself
+// that a prefix match on today's name misses. Retiring a name does not retire the rows written
+// under it.
 var selfPlugins = []string{selfPlugin, "cg"}
 
 // isSelfOwned reports whether a capability name belongs to this plugin.

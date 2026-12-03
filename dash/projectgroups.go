@@ -158,9 +158,18 @@ func (g *ProjectGroup) FoldersOf(project string) []string {
 // belong to the server's user, not to the tenant asking.
 const noHome = "\x00none"
 
-// readCwdCounts counts, per working directory, the assistant entries of one transcript. Lighter
-// than ReadTranscript: it needs only the folder, so it skips the usage decode and the dedupe.
-// Only a regular file is read.
+// transcriptMaxLine is the largest transcript line readCwdCounts will take.
+//
+// A transcript line carries a whole turn, tool outputs included, and routinely runs to hundreds of
+// kilobytes. bufio's default 64 KiB would truncate one and then treat the remainder as a fresh
+// line, so the entries after a long turn would silently stop parsing — a reader that loses data
+// quietly rather than loudly. 16 MiB is past the largest line observed on a real machine by two
+// orders of magnitude.
+const transcriptMaxLine = 16 << 20
+
+// readCwdCounts counts, per working directory, the assistant entries of one Claude Code session
+// transcript (~/.claude/projects/<encoded-cwd>/<session>.jsonl). It needs only the folder, so it
+// decodes nothing else. Only a regular file is read.
 func readCwdCounts(path string) map[string]int {
 	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
 		return nil

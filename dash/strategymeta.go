@@ -125,8 +125,8 @@ func newStrategyMeta() *strategyMeta {
 	return &strategyMeta{turns: map[string]int{}, threads: map[string]map[string]int64{}, pending: map[string]pendingPrompt{}, modes: map[string]string{}}
 }
 
-// realRow reports whether an event is a request the user's client sent: not a keep-alive ping, not an
-// imported row, and with a session to count in.
+// realRow reports whether an event is a request the user's client sent: not a keep-alive ping, not a
+// row with a source marker (see Event.Source), and with a session to count in.
 func realRow(e *Event) bool { return !e.KeepAlive && e.Source == "" && e.SessionID != "" }
 
 // fill sets Turn, ActiveThreads and the pending permission prompt on a real row, and hashes the

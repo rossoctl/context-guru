@@ -67,9 +67,8 @@ func bucketOf(ms int64) TimelineBucket {
 func (d *DB) ToolTimeline(f Filter, days int) (*ToolTimeline, error) {
 	where, args := f.where()
 	// Buckets starts as an EMPTY slice, not nil: Go marshals nil as null, and the chart reads
-	// .buckets.length. A scope with no measured traffic -- a project whose history was all imported
-	// from transcripts -- reached it with null, threw, and the reader got a broken page instead of
-	// the reason it was empty.
+	// .buckets.length. A scope with no measured traffic in the window reached it with null, threw,
+	// and the reader got a broken page instead of the reason it was empty.
 	tl := &ToolTimeline{Items: map[string]*TimelineItem{}, Buckets: []TimelineBucket{}}
 
 	// Requests per day, per session: the denominator for carriage. A declaration is carried by
