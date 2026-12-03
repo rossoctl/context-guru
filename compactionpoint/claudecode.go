@@ -46,6 +46,13 @@ type ClaudeCode struct {
 	SettingsEnabled string
 	// ModelWindows maps a model name from modelSettings to its autoCompactWindow, raw.
 	ModelWindows map[string]string
+	// Read is true when the reader ran (ReadClaudeIn, not switched off). Only then does the
+	// assumption apply (assumed.go). A literal ClaudeCode with Read false gets no assumption.
+	Read bool
+	// NoServerFlags is true when an env var stops the client from using server flags (hint.go).
+	NoServerFlags bool
+	// FlagWindows holds the valid per-model windows of the cached server flag, and "default" (hint.go).
+	FlagWindows map[string]int
 }
 
 // ClientToBilled converts the client's own token count to provider-billed tokens. 1.0 means the
@@ -84,7 +91,12 @@ func (c ClaudeCode) Resolve(model string, window int) (p Point, ok bool) {
 	if w == 0 && pct == 0 {
 		return Point{}, false
 	}
+	// With no window set, the client's own default window applies: a native 1M model is capped at N
+	// (assumed.go). The percent override then counts against that window.
 	eff := window
+	if w == 0 {
+		eff = c.defaultWindow(model, window)
+	}
 	if w > 0 && (eff <= 0 || w < eff) {
 		eff = w
 	}

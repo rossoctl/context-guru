@@ -587,7 +587,7 @@ own settings and the request to two library entry points, then sets the result o
    - `BobWindow`: Bob's own window for a model, or `nil`.
    - `Operator`: the `modelinfo.Resolver` with the operator's `compaction_point`, or `nil`.
    - `For(ctx, cl, model, window) compactionpoint.Point`: `cl` is `agent.Identify(headers)`. The order is the
-     user's setting for that client, then the operator's value, then the built-in table.
+     user's setting for that client, then the operator's value, then the assumption for a Claude Code model with a native 1M window (#1629), then the built-in table.
    - Set `Opts.CompactionPoint = p.Tokens(window)` and `Opts.CompactionPointSource = string(p.Source)` and `Opts.CompactionPointKind = p.Kind()`.
    After the run, `Trace.Limits.ForAccountant()` gives the `RequestMeta.Window` and `RequestMeta.CompactionPoint` for the accountant. Copy both and add no rule.
 2. **Rates.** Call `self, byModel := lifecycle.RequestRates(selfCtx, forCtx, pricer, model)`. Set

@@ -131,8 +131,9 @@ type ReplayLedger struct {
 	// CeilingFrac is, per model, C as a fraction of the window for the conversations that used the
 	// BOOTSTRAP TABLE. A model with only configured conversations is absent.
 	CeilingFrac map[string]float64 `json:"ceiling_frac,omitempty"`
-	// CeilingConfigured is, per model, the C in billed tokens the user's own client setting, or the
-	// client's own default (#948, #963), gave, for the conversations that used it. When a setting changed between conversations, it
+	// CeilingConfigured is, per model, the absolute C in billed tokens (a source a row stores, see
+	// compactionpoint.IsClientSource): the user's own client setting, the client's own default (#948,
+	// #963), or the assumed or raised Claude Code point (#1629), gave, for the conversations that used it. When a setting changed between conversations, it
 	// holds the LAST one walked. A model absent here used only the table.
 	CeilingConfigured map[string]float64 `json:"ceiling_configured,omitempty"`
 	// ReopenedEpochs counts the epochs that started after a close (#940): every close of either cause.
@@ -216,7 +217,7 @@ type capRow struct {
 	// a verdict closes the epoch by it alone. A row without one keeps the drop detector.
 	Verdict    string
 	HasVerdict bool
-	// CPoint and CPointSource are the user's own C on this row (#948); 0 and "" when the table set it.
+	// CPoint and CPointSource are an absolute client-side C on this row (#948); 0 and "" when the table set it.
 	CPoint       int
 	CPointSource string
 	Credits      []compCredit
@@ -344,7 +345,7 @@ func walkCapConversation(conv []capRow, window windowFn, point pointFn, compacti
 	ceil := limit / float64(w)
 	// One entry per model and source, so the two maps never disagree: a table conversation writes
 	// CeilingFrac, a configured one writes CeilingConfigured, and a model with both has both.
-	if cpt.Source == compactionpoint.Configured || cpt.Source == compactionpoint.ClientDefault {
+	if compactionpoint.IsClientSource(string(cpt.Source)) {
 		out.CeilingConfigured[model] = limit
 	} else {
 		out.CeilingFrac[model] = ceil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dash"
@@ -103,8 +105,12 @@ func TestCompactionPointForUsesTheStartupReadInLocalClaudeCodeOnly(t *testing.T)
 		}
 	}
 	hosted := &Handler{opts: Options{ClaudeCompact: compactionpoint.ClaudeCode{EnvWindow: "200k"}, Tenants: &TenantSource{}}}
-	if p := hosted.compactionPointFor(cc, identify(cc), body, 1_000_000); p.Source != compactionpoint.Assumed {
+	// A hosted proxy has no user setting. It assumes Claude Code's default cap (#1629).
+	if p := hosted.compactionPointFor(cc, identify(cc), body, 1_000_000); p.Source != compactionpoint.ClaudeAssumed || p.Tokens(1_000_000) != 367_000 {
 		t.Errorf("hosted: %+v", p)
+	}
+	if p := hosted.compactionPointFor(reqWithAgent("curl/8"), identify(reqWithAgent("curl/8")), body, 1_000_000); p.Source != compactionpoint.Assumed {
+		t.Errorf("hosted, another client: %+v", p)
 	}
 	if p := (&Handler{}).compactionPointFor(cc, identify(cc), body, 1_000_000); p.Source != compactionpoint.Assumed {
 		t.Errorf("nothing set: %+v", p)
@@ -317,5 +323,74 @@ func TestReadBobCompactAcceptsADotElementInTheSystemPath(t *testing.T) {
 	env := envOf(map[string]string{"BOB_SHELL_CLI_SYSTEM_SETTINGS_PATH": dir + "/./s.json"})
 	if b := ReadBobCompact(env, ""); b.Threshold != "0.7" {
 		t.Errorf("got %+v", b)
+	}
+}
+
+// THE ROW, read back from the database (#1629). A request of a Claude Code model with a native 1M
+// window and no setting stores the assumed C. After the session grows past 1.25 x C, the next row
+// stores the raised C, and the dashboard walk would read that row, not the first one.
+func TestRowStoresTheAssumedThenTheRaisedPoint(t *testing.T) {
+	agg := metrics.NewAggregator()
+	cfg, err := config.LoadBytes([]byte("preset: conservative\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe, err := cfg.Build(agg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := dash.NewRecorder(dash.Options{DBPath: t.TempDir() + "/d.db", BatchSize: 1, FlushInterval: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rec.Close() })
+	st := store.NewMemory(store.Options{})
+	h := New(pipe, st, agg, Options{
+		Preset: cfg.Preset, Dashboard: rec, Prices: fixedPricer{},
+		// An empty temp home and no files: the user changed nothing.
+		ClaudeReader: &compactionpoint.ClaudeReader{Getenv: envOf(nil), Home: t.TempDir(), GOOS: "linux",
+			Open: func(string) (fs.File, error) { return nil, fs.ErrNotExist }},
+		Windows: fixedWin(1_000_000),
+	})
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+	// A session id unique to the run: the raised set is process-wide.
+	sess := fmt.Sprintf("raise-row-%d", time.Now().UnixNano())
+	post := func() {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/compact?provider=anthropic",
+			strings.NewReader(string(anthropicRequest("claude-opus-5"))))
+		req.Header.Set("User-Agent", "claude-cli/2.1.334 (external, cli)")
+		req.Header.Set("x-context-guru-session", sess)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	rows := func(n int64) []*dash.Event {
+		waitForRows(t, rec, n)
+		page, _ := rec.DB().Requests(dash.Filter{}, 0, 10)
+		return page.Requests
+	}
+	post()
+	first := rows(1)[0]
+	if first.CompactionPoint != 367_000 || first.CompactionPointSource != string(compactionpoint.ClaudeAssumed) {
+		t.Fatalf("first row: %d %q", first.CompactionPoint, first.CompactionPointSource)
+	}
+	apply.RecordBilledInputThread(st, first.SessionID, first.ThreadID, 500_000)
+	post()
+	var raised *dash.Event
+	for _, e := range rows(2) {
+		if e.CompactionPointSource == string(compactionpoint.ClaudeRaised) {
+			raised = e
+		}
+	}
+	if raised == nil || raised.CompactionPoint != 1_000_000 {
+		t.Fatalf("the raised row must store the raised C, got rows %+v", rows(2))
+	}
+	// What the dashboard rebuilds from the stored pair is the raised point, absolute.
+	if p := compactionpoint.Recorded("claude-opus-5", raised.CompactionPoint, raised.CompactionPointSource); p.Source != compactionpoint.ClaudeRaised || p.Abs != 1_000_000 {
+		t.Errorf("Recorded: %+v", p)
 	}
 }
