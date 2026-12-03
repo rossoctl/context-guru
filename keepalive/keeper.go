@@ -400,25 +400,13 @@ type Options struct {
 	// ends with one is done: it is never pinged. nil: the shipped list. A non-nil
 	// empty list turns the rule off, which is the behavior before #857.
 	TerminalTools []string
-	// RouteStore is accepted and ignored.
-	//
-	// Deprecated: the 1-hour route proof is gone with the read-switch probe. Remove the field in the
-	// release after v0.7.12 (N+1); until then a host that sets it still builds.
-	RouteStore store.Store
 }
 
 // Record is one finished upstream request, handed to Keeper.Record by the host.
 type Record struct {
-	// PrefixRewritten says the client rewrote the prefix this request sends (its own compaction, or a fork or
-	// rewind of another thread). A cold read on such a request does not say the cache tier failed.
-	// The keeper no longer reads it since v0.7.12 (the 1-hour-on-wait probe is gone). The field stays so that a
-	// host that sets it still builds.
-	//
-	// Deprecated: removed in the release after v0.7.12 (N+1).
-	PrefixRewritten bool
-	Key             Key
-	StartedAt       time.Time // when the upstream request STARTED
-	Body            []byte    // exact bytes sent upstream; the keeper copies and masks it
+	Key       Key
+	StartedAt time.Time // when the upstream request STARTED
+	Body      []byte    // exact bytes sent upstream; the keeper copies and masks it
 	// TouchAlias is the key of the cold decision's liveness clock for this request (apply's
 	// Trace.TouchAlias), derived from the request as it ARRIVED. A ping touches this key. "" means
 	// the host has none, and the touch derives its key from Body, which is right only when the
@@ -566,16 +554,8 @@ type Keeper struct {
 	// oneHourRoutes is the run-time state of the 1-hour write per provider|endpoint|route|model
 	// (onehour.go): only a route that is off is stored (a silent downgrade). Bounded by oneHourRoutesMax.
 	oneHourRoutes map[string]*oneHourRouteState
-	// oneHourThreads is the index of the threads whose last ping was a free 1-hour ping: per THREAD (keyed like
-	// live), where the one record of that fact lives (the store and the alias) and the route. It holds no tier and
-	// no time: the store's cg:seen: value is the only record of both. Read by OneHourTouches for the cache clock,
-	// and by PingNow, which refuses a press while the ping is live (#1259), each through apply.LiveOneHourPing.
-	// Since v0.7.12 nothing fills it (no free 1-hour ping); it is removed in the release after v0.7.12 (N+1).
-	// Bounded by MaxTurnKeys.
-	oneHourThreads map[string]oneHourThread
 	// oneHourFirst holds, per THREAD (keyed like live), the main threads that write at 1 hour from now on
-	// (onehour.go: C from the first request, D from its first big cold rebuild, or the thread that paid the
-	// probe's rewrite). A thread not in it stays on auto. Bounded by MaxTurnKeys.
+	// (onehour.go: C from the first request, or D from its first big cold rebuild). A thread not in it stays on auto. Bounded by MaxTurnKeys.
 	oneHourFirst map[string]bool
 	// lastTouch is, per THREAD (keyed like live), when its entry was last touched and how long it lives, and
 	// the prefix of its last real request: what D needs to see, before a request goes out, that the entry is
@@ -675,7 +655,7 @@ func New(o Options) *Keeper {
 		o.Go = func(f func()) { go f() }
 	}
 	return &Keeper{o: o, stop: make(chan struct{}), done: make(chan struct{}),
-		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, headTok: map[string]int64{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, oneHourThreads: map[string]oneHourThread{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
+		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, headTok: map[string]int64{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
 		routeFails: map[string]int{}, routeTripped: map[string]time.Time{}, credDead: map[string]time.Time{}}
 }
 
@@ -896,12 +876,6 @@ func (k *Keeper) Record(r Record) {
 	}
 	if r.Store != nil {
 		apply.ConfirmRealTouch(r.Store, alias, r.TouchAtMs, r.TouchSeq)
-	}
-	// With a store that keeps nothing the ping's record is the keeper's own index entry, found by the same alias.
-	// The request may come under the other session-id shape, so the key-based end above can miss it. A request
-	// that took no clock step ends nothing, and a ping newer than the step stands, as on the stored path.
-	if r.TouchAtMs > 0 {
-		k.endStoreOffPings(alias, r.TouchAtMs)
 	}
 	k.checkOneHourFirstDowngrade(key, r.Provider, r.Endpoint, r.Route, model, body, u, usageOK)
 	if usageOK {
@@ -2033,7 +2007,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 	// runs after record1 returns. It is read rather than the masked kaEntry.body because the alias is
 	// derived from the transcript head, which a masked copy does not contain.
 	if status >= 200 && status < 300 && (u.CacheRead > 0 || u.CacheWrite > 0) {
-		j.touch(provider, startedAt.UnixMilli(), j.sentOneHour, oneHourRoute(provider, endpoint, route, model))
+		j.touch(provider, startedAt.UnixMilli(), j.sentOneHour)
 	}
 	cost, _ := k.pingCost(endpoint, model, prefix, u)
 	k.mu.Lock()
@@ -2209,11 +2183,7 @@ type Stats struct {
 	// (#776), by kind. SweepExtraSkipped counts every extra slot that sent nothing at all: the thread
 	// was busy, the summary declined (the sweep does not ask after it), or the question declined or
 	// failed. Each of those also counts under its own substitute reason.
-	SweepSubstituted int64 `json:"keepalive_sweep_substituted"`
-	// SweepOneHour is always 0 since v0.7.12: no sweep question is the 1-hour ping any more.
-	//
-	// Deprecated: removed in the release after v0.7.12 (N+1).
-	SweepOneHour       int64 `json:"keepalive_sweep_one_hour"`
+	SweepSubstituted   int64 `json:"keepalive_sweep_substituted"`
 	SweepAskFailed     int64 `json:"keepalive_sweep_ask_failed"`
 	SweepOverBudget    int64 `json:"keepalive_sweep_over_budget"`
 	SweepExtraAsked    int64 `json:"keepalive_sweep_extra_asked"`
@@ -2676,14 +2646,10 @@ func (k *Keeper) fireSubstitute(j pingJob) bool {
 // touch that left it there (#1350), and the 5-minute one from a touch that did not. A touch always states
 // its tier: the last touch is the one that counts, so a 5-minute touch after a 1-hour ping moves the entry
 // back (#1258).
-//
-// route is the route key (oneHourRoute) of the request. A 1-hour touch is stamped with its tag, so a switch-off of
-// that route ends this touch and never one another route wrote.
-func (j pingJob) touch(provider bschemas.ModelProvider, nowMs int64, oneHour bool, route string) {
-	tag := apply.RouteTag(route)
+func (j pingJob) touch(provider bschemas.ModelProvider, nowMs int64, oneHour bool) {
 	if j.touchAlias != "" {
-		apply.RecordCacheTouchAliasRoute(j.st, j.touchAlias, nowMs, oneHour, tag)
+		apply.RecordCacheTouchAliasTier(j.st, j.touchAlias, nowMs, oneHour)
 		return
 	}
-	apply.RecordCacheTouchAliasRoute(j.st, touchAliasOf(j), nowMs, oneHour, tag)
+	apply.RecordCacheTouchAliasTier(j.st, touchAliasOf(j), nowMs, oneHour)
 }

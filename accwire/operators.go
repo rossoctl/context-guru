@@ -1,5 +1,7 @@
 package accwire
 
+import "github.com/rossoctl/accountant"
+
 // OperatorPrefix is the host prefix of every operator name context-guru books. The accountant's
 // metrics sink cuts it off, so the `component` label is the bare name.
 const OperatorPrefix = "context-guru."
@@ -8,8 +10,8 @@ const OperatorPrefix = "context-guru."
 // emit site uses its constant, so OperatorsOutsideRegistry cannot miss a name the code books.
 const (
 	// OpKeeper is accountant.PingOps's operator: the keep-alive ping's spend. It has no host prefix.
-	// The library exports no constant for it; TestOpKeeperIsThePingOperator reads it from PingOps.
-	OpKeeper = "keeper"
+	// The library exports it as accountant.PingOperator (v0.17.0); TestOpKeeperIsThePingOperator checks PingOps books it.
+	OpKeeper = accountant.PingOperator
 	// OpHeadTTL is the 1h head TTL, a host option (apply/headttl.go, envelopeOps).
 	OpHeadTTL = "headttl"
 	// OpTailBreakpoint is the trailing cache mark apply adds (apply/ops.go).

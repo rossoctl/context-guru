@@ -99,7 +99,8 @@ func TestSeriesCountStaysInsideTheBudget(t *testing.T) {
 			})
 		}
 	}
-	// And every cache effect, in both directions, with and without a cause.
+	// And every cache effect, in both directions, with and without a cause. EffectSplit is gone (accountant #145):
+	// the sink books no `split` effect, so the label value has no series any more.
 	effects := []accountant.CacheEffectKind{accountant.EffectBreak, accountant.EffectRescue,
 		accountant.EffectTTLPremium, accountant.EffectTTLRescue, accountant.EffectMarkPremium}
 	for _, k := range effects {

@@ -129,6 +129,7 @@ nav:
           - Configuration and troubleshooting: plugin/configuration.md
       - Pi package and Claude Code plugin compared: reference/pi-vs-claude-code.md
       - Plugins, providers and settings: reference/plugins-matrix.md
+      - What each harness supports: reference/harness-support.md
       - Test a subscription login in a sandbox: how-to/test-subscription-sandbox.md
       - How it saves money: get-started/how-it-saves.md
       - Technical overview: get-started/overview.md
@@ -183,6 +184,7 @@ nav:
       - "Strategies vs Overview: reconciling keep-alive savings": results/kv-ttl-savings-reconciliation.md
       - "Accountant: where cg's saving differs from the expected figure": accountant/cg-differences.md
       - "Accountant: root causes of the differences": accountant/cg-differences-root-causes.md
+      - "Accountant: events integration plan": accountant/events-integration-plan.md
       - "The keep-alive reuse model: features, fit, and what it is worth": results/kv-cache-keepalive-reusemodel.md
       - "SWE-bench Verified: per-arm detail": results/swebench-arms.md
       - "Terminal-Bench 2.0":

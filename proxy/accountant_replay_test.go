@@ -79,10 +79,13 @@ func TestReplayBooksTheSameFigures(t *testing.T) {
 	// Accountant #153 (rule R58, design 6.9) adds the field Result.BaselineCompaction, which is null here: the
 	// request set names no model, so no default window applies. All six digests changed again. With that one
 	// field cut out, the marshaled Results are the same as before, so no booked figure changed.
-	// Accountant main (the phase 5 dependency bump, v0.16.0 -> the main pseudo-version) increments Result.Version
-	// from 1 to 2 (the accountant rules version, R46). That field is marshaled, so all six digests changed again.
-	// A field-level diff of the marshaled Results against v0.16.0 shows ONLY Result.Version differs (1 -> 2): no
-	// value changed, no field was added or removed, so no booked figure changed.
+	// Accountant v0.17.0 (#145, the cachesplit removal) raises RulesVersion from 1 to 2, and Result.Version carries it.
+	// All six digests changed again. Each case was dumped as JSON before and after the bump and compared field by
+	// field: the only difference in all six is Version, 1 to 2. Every token count, every PricedOp and every
+	// cache effect is the same, so no booked figure changed. No case here carries a cg:cachesplit: op.
+	// Accountant v0.18.0 (#177, the pricer request-context change) does not touch RulesVersion or any field this
+	// test marshals: PriceAt's new RequestContext argument has no effect when a host passes no Endpoint, which is
+	// every case here. The digests are unchanged from v0.17.0.
 	const want = "a577cb87de301d28 cf347c40dcaa190e 821a3edf83c84b14 ee12995603c763d0 d058d8af52582088 91f0a7fd31002f81"
 	if got != want {
 		t.Fatalf("booked figures changed:\n got  %s\n want %s", got, want)

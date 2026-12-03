@@ -211,23 +211,11 @@ type accPlace struct {
 	comp string
 }
 
-// accLibraryDisagrees are cases where Compute itself returns something other than the case expects.
-// They are skipped, with the reason, so the suite stays green and the finding stays visible.
-var accLibraryDisagrees = map[string]string{
-	// cachesplit was removed (#567): the proxy no longer reports a split and the dashboard no longer books
-	// the library's split effect. These cases stay in the library's suite until it drops the effect.
-	"split/delivered/stable-half-read":      "the split effect is not booked any more",
-	"split/short-conversation/tail-changed": "the split effect is not booked any more",
-}
-
 // TestProxyPathMatchesTheAccountantCases plays every shared case through the proxy path and wants
 // every step net, every component figure and the thread total to match. No difference is allowed.
 func TestProxyPathMatchesTheAccountantCases(t *testing.T) {
 	for _, c := range cases.All() {
 		t.Run(c.ID, func(t *testing.T) {
-			if why, ok := accLibraryDisagrees[c.ID]; ok {
-				t.Skipf("library disagrees with its own case: %s", why)
-			}
 			for _, x := range CompareAcc(c, PlayAcc(c)) {
 				t.Error(x.text)
 			}
