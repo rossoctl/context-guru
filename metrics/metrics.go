@@ -656,6 +656,9 @@ func (a *Aggregator) Run(r components.RunReport) {
 // honest, bounce-adjusted figure, plus quality signals naming components that
 // never earned their place (rtk's top_passthrough idea).
 type Snapshot struct {
+	// LastRequestAt is the Unix ms of the last client chat request, 0 before any. The proxy fills it at
+	// serve time (a keep-alive ping does not count).
+	LastRequestAt int64   `json:"last_request_at"`
 	Requests      int64   `json:"requests"`
 	TokensBefore  int64   `json:"tokens_before"`
 	TokensAfter   int64   `json:"tokens_after"`

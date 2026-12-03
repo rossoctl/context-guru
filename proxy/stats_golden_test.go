@@ -111,6 +111,7 @@ var statsGoldenTopLevel = []string{
 	"frozen_tokens",
 	"keepalive_pings_priced",
 	"keepalive_rescue_facts_missing",
+	"last_request_at", // the last chat request, for the plugins' update check; a keep-alive ping does not move it
 	"llm_calls",
 	// llm_call_timeout_ms / llm_errors / llm_timeouts make the compaction model's
 	// fail-open path countable. Without them an arm whose extract_llm kept hitting its

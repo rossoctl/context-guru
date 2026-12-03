@@ -7,4 +7,4 @@ everything: 🟡 Works, metadata
 order: 260
 ---
 
-Totals and rates need only numbers.
+Totals and rates need only numbers. `/stats` also shows `last_request_at`, the time of the last chat request (a number, not text). Keep-alive pings do not move it.
