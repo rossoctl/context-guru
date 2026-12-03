@@ -324,8 +324,10 @@ comes from a manual press on a thread that wrote at 1 hour. The cold check reads
 | --- | --- |
 | a 1-hour ping | `<ms>:1h` (an older version also wrote `:<tag>`, a hash of the route; the reader ignores it) |
 | a real request (before the forward) | `<ms>` or, over a standing ping, `<ms>^<pingMs>#<seq>` (the carry; `<seq>` numbers the request) |
+| a real request sent at 1 hour (`OneHourFirst`), before the forward | `<ms>#<seq>~1h`, or `<ms>^<pingMs>#<seq>~1h` over a standing ping: a pending mark. It is no tier yet (#1654) |
 | an accepted real request | the carry that request wrote ends: `<ms>` (`apply.ConfirmRealTouch`, by the request's own clock time) |
-| a failed real request | nothing: the carry stays, the ping's hour runs on |
+| an accepted real request sent at 1 hour | the pending mark becomes `<ms>:1h`, the same record as a 1-hour ping (`apply.ConfirmRealTouch`) |
+| a failed real request | nothing: the carry stays, the ping's hour runs on. A pending mark is never confirmed, so it earns no tier |
 | a 5-minute touch, a manual press | `<ms>` |
 
 Reads do not slide the store's TTL (`store.PeekValue`): asking is not a touch.
