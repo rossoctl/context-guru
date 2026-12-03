@@ -655,7 +655,11 @@ export default function contextGuru(pi: ExtensionAPI) {
         setModel: (m) => pi.setModel(m as never),
         notify: (text) => (ctx.hasUI ? ctx.ui.notify(text, "info") : console.error(text)),
       });
-      if ((await joinWindow(ctx, now)) === "switched") routedInstall = now;
+      if ((await joinWindow(ctx, now)) === "switched") {
+        // The window now takes the route, so routed(), the headers and the cache warming read this record.
+        install = now;
+        routedInstall = now;
+      }
     } catch {
       // A failed recovery leaves the session as it was; /model or a restart still fixes it.
     }
@@ -763,8 +767,9 @@ export default function contextGuru(pi: ExtensionAPI) {
     // Switch this window now, so the person does not have to re-select the model. setupDoneText says so.
     let joined = false;
     try {
-      joined = (await joinWindow(ctx, install, () => undefined)) === "switched";
-      if (joined) routedInstall = install;
+      const result = await joinWindow(ctx, install, () => undefined);
+      joined = result === "switched" || result === "already-routed";
+      if (result === "switched") routedInstall = install;
     } catch {
       // The window stays direct; the done text asks for /model.
     }

@@ -30,12 +30,13 @@ function world(startUrl: string, over: { setModel?: (m: unknown) => Promise<bool
     onDisk: GATEWAY };
   const ctx = {
     hasUI: true,
-    model: { provider: "anthropic", id: "aws/claude-opus-5-5", baseUrl: startUrl } as { provider: string; id: string; baseUrl: string },
+    model: { provider: "anthropic", id: "aws/claude-opus-5-5", baseUrl: startUrl } as { provider: string; id: string; baseUrl: string; api?: string },
     ui: { notify: (text: string) => seen.notices.push(text), confirm: async () => true },
     modelRegistry: {
       getAll: () => [],
       refresh: async () => undefined,
       find: (provider: string, id: string) => ({ provider, id, baseUrl: seen.onDisk }),
+      isUsingOAuth: () => true,
     },
     sessionManager: { getSessionId: () => "s1" },
   };
@@ -150,9 +151,9 @@ async function liveProxy() {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as AddressInfo).port;
   const url = `http://127.0.0.1:${port}/anthropic`;
-  const write = () => {
+  const write = (extra: Record<string, unknown> = {}, urls: Record<string, string> = { anthropic: url }) => {
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(record, JSON.stringify({ port, base_urls: { anthropic: url } }));
+    writeFileSync(record, JSON.stringify({ port, base_urls: urls, ...extra }));
   };
   return { url, write, close: () => new Promise<void>((done) => server.close(() => done())) };
 }
@@ -202,6 +203,66 @@ test("/context-guru install switches this window at once and does not ask for /m
   });
   await w.command("install");
   assert.deepEqual(w.seen.set, [proxy.url]);
+  const done = w.seen.notices.at(-1) ?? "";
+  assert.match(done, /This Pi window now uses context-guru\./);
+  assert.doesNotMatch(done, /Re-select/);
+});
+
+// A window that joined the route must use the record that routes it, not the one it read at load.
+test("a window that joined sends the client and session headers on its next request", async (t) => {
+  rmSync(record, { force: true });
+  const proxy = await liveProxy();
+  t.after(async () => { rmSync(record, { force: true }); await proxy.close(); });
+  const w = world(DIRECT);
+  proxy.write();
+  w.seen.onDisk = proxy.url;
+  await w.emit("input", { text: "hi" });
+  const event = { headers: {} as Record<string, string> };
+  await w.emit("before_provider_headers", event);
+  assert.equal(event.headers["x-context-guru-client"], "pi");
+  assert.equal(Object.values(event.headers).includes("s1"), true);
+});
+
+test("a window that joined strips the fields a ChatGPT sign-in rejects", async (t) => {
+  rmSync(record, { force: true });
+  const proxy = await liveProxy();
+  t.after(async () => { rmSync(record, { force: true }); await proxy.close(); });
+  const openaiUrl = `${proxy.url.replace(/anthropic$/, "openai")}/v1`;
+  const w = world("https://api.openai.com/v1");
+  w.ctx.model = { provider: "openai", id: "gpt-5.6-luna", api: "openai-responses", baseUrl: "https://api.openai.com/v1" };
+  proxy.write({}, { openai: openaiUrl });
+  w.seen.onDisk = openaiUrl;
+  await w.emit("input", { text: "hi" });
+  assert.deepEqual(w.seen.set, [openaiUrl]);
+  const payload = { model: "gpt-5.6-luna", input: [], max_output_tokens: 1000 };
+  assert.deepEqual(await w.emit("before_provider_request", { payload }), [{ model: "gpt-5.6-luna", input: [] }]);
+});
+
+test("a window that joined stops Pi's own cache warming when a cache strategy is set", async (t) => {
+  rmSync(record, { force: true });
+  const proxy = await liveProxy();
+  t.after(async () => { rmSync(record, { force: true }); await proxy.close(); });
+  const w = world(DIRECT);
+  proxy.write({ cache_strategy: "5-min-ping" });
+  w.seen.onDisk = proxy.url;
+  await w.emit("input", { text: "hi" });
+  assert.deepEqual(await w.emit("cache_warming_decision", {}), [{ action: "stop" }]);
+});
+
+test("/context-guru install on a window that is already routed does not ask for /model", async (t) => {
+  rmSync(record, { force: true });
+  const proxy = await liveProxy();
+  t.after(async () => { rmSync(record, { force: true }); await proxy.close(); });
+  proxy.write();
+  const w = world(proxy.url, {
+    exec: async (args) => {
+      if (args[1] !== "setup") return "";
+      if (args.includes("--plan")) return "result=planned\nconsent_question=Route Pi?\n";
+      return "result=routed\nport=8800\nroutes=r\npreset=off\ncache_strategy=none\ndashboard=d\nreset_hatch=h\n";
+    },
+  });
+  w.seen.onDisk = proxy.url;
+  await w.command("install");
   const done = w.seen.notices.at(-1) ?? "";
   assert.match(done, /This Pi window now uses context-guru\./);
   assert.doesNotMatch(done, /Re-select/);
