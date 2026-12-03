@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -227,6 +228,10 @@ func (s slot) lossless() bool { return jsonEqual([]byte(s.raw), s.pre) }
 // caller instead. Purely observational: nothing on it affects the rewrite.
 type Trace struct {
 	Session string
+	// Limits is the window and C (the compaction point) this request ran with, as the library
+	// resolved them. A host passes Limits.ForAccountant() to the accountant as RequestMeta.Window
+	// and RequestMeta.CompactionPoint, and adds no rule of its own.
+	Limits compactionpoint.Limits
 	// TouchAlias is the key of the cold decision's liveness clock (cg:seen:<alias>), derived from the
 	// transcript as it arrived, before the host changes it. A host that records a keep-alive passes
 	// it on, and the ping touches this key through RecordCacheTouchAlias. Re-deriving it from the
@@ -435,6 +440,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	// anchors are fingerprinted against these bytes on the turn that records them.
 	client := o.Body
 	tr := &res.Trace
+	tr.Limits = limitsOf(o)
 	tr.Bypassed = bypass
 	// Top-level fail-open backstop: the per-component recover in pipeline.runOne only
 	// covers component code. A panic anywhere else on the rewrite path (normalize, the
@@ -447,7 +453,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			// to a tenant, and this runs before the session-bearing logger below exists.
 			logging.From(ctx).Error("context-guru: recovered from panic in BodyOpts; "+
 				"forwarding original request", "panic", r)
-			res = Result{Body: body}
+			res = Result{Body: body, Trace: Trace{Limits: limitsOf(o), Bypassed: bypass}}
 		}
 	}()
 	if schema.IsResponses(schema.WireFor(string(o.Provider), o.API)) {

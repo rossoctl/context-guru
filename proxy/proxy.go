@@ -30,7 +30,6 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	acmetrics "github.com/rossoctl/accountant/metrics"
-	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/agent"
@@ -919,7 +918,8 @@ func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
 		Provider: provider, Body: body, Session: r.Header.Get("x-context-guru-session"), Tenant: tn.ID,
 		Models: models, Window: window, WindowExact: windowExact,
 		CompactionPoint: cpoint.Tokens(window), CompactionPointSource: string(cpoint.Source),
-		CacheMode: cacheMode, Tracker: h.tracker,
+		CompactionPointKind: cpoint.Kind(),
+		CacheMode:           cacheMode, Tracker: h.tracker,
 	}.Opts()
 	o.Bypass = apply.Bypassed(r.Header)
 	res := apply.BodyOpts(cp.llmCtx(r.Context()), pipe, tn.Store, o)
@@ -1287,7 +1287,6 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		window, windowExact := h.resolveWindow(r.Context(), body)
 		// C beside the window, resolved once for both the enforced and the observed path.
 		cpoint := h.compactionPointFor(r, cl, body, window)
-		accWindow, accPoint := accrec.ClientLimits(window, windowExact, cpoint)
 		bypassed := apply.Bypassed(r.Header)
 		// The agent's OWN compaction request (thread.IsAgentCompaction) is NOT bypassed. Only the
 		// header above bypasses. The request goes through the normal pipeline, like any other.
@@ -1400,6 +1399,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 					// figure — a second resolution is a second thing to keep in agreement.
 					compactionPoint:       cpoint.Tokens(window),
 					compactionPointSource: string(cpoint.Source),
+					compactionPointKind:   cpoint.Kind(),
 					rates:                 selfRates,
 					ratesFor:              ratesFor,
 					tn:                    tn,
@@ -1432,6 +1432,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 					schema.ServerHeldHistory(orig) {
 					ac.accServerHeldHistory = true
 				} else if ac != nil && ac.savings != nil && tr.Session != "" {
+					accWindow, accPoint := tr.Limits.ForAccountant()
 					ac.accBegin(accountant.RequestMeta{
 						RequestID: "r" + strconv.FormatUint(h.accSeq.Add(1), 10),
 						Session:   tr.Session,
@@ -1442,8 +1443,8 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 						// The first request after the agent's own compaction (R55). The wire does not yet
 						// tell a manual /compact from an auto compaction, so the verdict is unknown.
 						Compaction: compactionVerdict(th),
-						// The window and the client's own compaction point, from the values resolved above
-						// for this request's client and model (R58). Numbers only.
+						// The window and C, as the library resolved them for this request (apply.Trace.Limits,
+						// R58). The host copies them. Numbers only.
 						Window: accWindow, CompactionPoint: accPoint,
 					}, orig)
 				}

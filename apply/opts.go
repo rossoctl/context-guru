@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
@@ -90,6 +91,8 @@ type Opts struct {
 	CompactionPoint int
 	// CompactionPointSource is "measured" | "assumed" | "configured" | "client_default" | "operator" | "window_fallback".
 	CompactionPointSource string
+	// CompactionPointKind is Point.Kind() of the point the two fields above came from. "" reads as fractional.
+	CompactionPointKind compactionpoint.Kind
 	// CacheMode is "auto" (default) | "on" | "off" — see resolveCacheAware.
 	CacheMode string
 	// Now is the clock, injected so idle-time reasoning is testable. Zero means time.Now().
@@ -159,6 +162,12 @@ type Result struct {
 	// Changed is false when Body is the untouched input.
 	Changed bool
 	Trace
+}
+
+// limitsOf is the request's window and C as Trace.Limits.
+func limitsOf(o Opts) compactionpoint.Limits {
+	return compactionpoint.LimitsOf(o.Window, o.WindowExact, o.CompactionPoint,
+		compactionpoint.Source(o.CompactionPointSource), o.CompactionPointKind)
 }
 
 // nowMs is the request's wall clock in unix milliseconds.

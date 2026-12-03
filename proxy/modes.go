@@ -7,6 +7,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/logging"
 	"github.com/rossoctl/context-guru/lifecycle"
@@ -107,6 +108,7 @@ type reqInfo struct {
 	// See compactionpoint.
 	compactionPoint       int
 	compactionPointSource string
+	compactionPointKind   compactionpoint.Kind
 	// rates are the request model's per-token rates, so a component that calls that same
 	// model (model.source: incoming) can price its own calls at the right rates instead of
 	// a built-in constant. Zero when the pricer cannot name the model.
@@ -203,6 +205,7 @@ func (h *Handler) requestOf(r *reqInfo) lifecycle.Request {
 		Provider: r.provider, API: r.api, Body: r.body, Session: r.session, Tenant: r.tn.ID,
 		Models: r.models, Window: r.window, WindowExact: r.windowExact, CacheMode: h.opts.CacheMode,
 		CompactionPoint: r.compactionPoint, CompactionPointSource: r.compactionPointSource,
-		Tracker: h.tracker,
+		CompactionPointKind: r.compactionPointKind,
+		Tracker:             h.tracker,
 	}
 }
