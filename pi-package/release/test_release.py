@@ -77,7 +77,7 @@ class Packager(Release):
         for wanted in ("pi-package/package.json", "pi-package/README.md", "pi-package/extensions/context-guru.ts",
                        "pi-package/scripts/install_pi.py", "pi-package/scripts/pi_plugin.py",
                        "pi-package/scripts/models_route.py", "pi-package/scripts/reset.sh",
-                       "pi-package/scripts/service.py"):
+                       "pi-package/scripts/cg_service.py"):
             self.assertIn(wanted, names)
         for name in names:
             self.assertNotIn("test", Path(name).name, name)

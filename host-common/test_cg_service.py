@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import service  # noqa: E402
+import cg_service as service  # noqa: E402
 
 MARKER = "# Managed by a test."
 PI_LABEL = "io.rossoctl.context-guru-pi"

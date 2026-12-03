@@ -35,11 +35,12 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# service.py lives in host-common in the repo and next to this file in the release (package.sh copies it).
+# In a release, scripts/cg_service.py (copied by package.sh) wins: it is found through the first entry
+# above. This host-common path is only for a repo checkout.
 sys.path.append(str(Path(__file__).resolve().parents[2] / "host-common"))
 import models_route  # noqa: E402
-from service import Service, _systemd_quote, plist_owned, service_kind  # noqa: E402,F401
-import service as login_service  # noqa: E402
+from cg_service import Service, _systemd_quote, plist_owned, service_kind  # noqa: E402,F401
+from cg_service import owned as service_owned  # noqa: E402
 
 MARKER = "# Managed by the context-guru Pi package."
 RELEASE_REPO = "rossoctl/context-guru"
@@ -227,7 +228,7 @@ def write_record(record):
 
 
 def owned(path):
-    return login_service.owned(path, MARKER)
+    return service_owned(path, MARKER)
 
 
 # --------------------------------------------------------------------------------------------- binary
