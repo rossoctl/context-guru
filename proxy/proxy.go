@@ -281,6 +281,14 @@ type upstream struct {
 
 // Handler serves the proxy + management routes.
 type Handler struct {
+	// now is the clock for lastRequest; tests replace it. nil means time.Now.
+	now func() time.Time
+	// lastRequest is the Unix ms of the last chat request a client sent, 0 before any. A keep-alive
+	// ping never sets it: pings go out through the Dispatcher, not through chat.
+	lastRequest atomic.Int64
+	// inFlight counts chat requests that are open now. A plugin must not restart the proxy while it is
+	// above 0: a long stream would otherwise look idle. Pings never change it.
+	inFlight atomic.Int64
 	// bobWin is Bob's own max_input_tokens for each model id, from its model/info response (#963).
 	bobWinMu sync.Mutex
 	bobWin   map[string]int
@@ -1226,6 +1234,12 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			h.refuse(w, r, err)
 			return
 		}
+		h.noteRequest()
+		h.inFlight.Add(1)
+		defer func() {
+			h.inFlight.Add(-1)
+			h.noteRequest() // a long request ends later than it began: stamp the end too
+		}()
 		// The per-request logger. Every line this request produces — here, inside the
 		// pipeline, inside a component — carries the same tenant, so one LogQL selector
 		// is the whole investigation. The tenant ID only: the token it was resolved from
@@ -2601,6 +2615,19 @@ func (h *Handler) contentMax() int {
 	return h.rec.Opts().ContentMaxPerRequest
 }
 
+// noteRequest stamps the time of a client's chat request, for /stats last_request_at. A plugin reads it
+// to restart the shared proxy only when no one has used it for a while.
+//
+// Only chat routes count. count_tokens, /compact and Bob's passthrough do not. A request refused later
+// (rate limit, bad body) still counts as activity on purpose: the client is there.
+func (h *Handler) noteRequest() {
+	now := time.Now
+	if h.now != nil {
+		now = h.now
+	}
+	h.lastRequest.Store(now().UnixMilli())
+}
+
 func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
 	// /stats is a PROCESS-WIDE aggregate over every tenant. Single-tenant it stays
 	// open exactly as it was — deploy/harbor/*.py reads it, and a proxy showing its
@@ -2621,6 +2648,8 @@ func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
 	// Fill the CG components' own LLM cost (cheap-model usage) — kept out of the
 	// metrics package (layering) and merged here at serve time.
 	snap.LLMCalls, snap.LLMInputTokens, snap.LLMOutputTokens = cheapmodel.Usage()
+	snap.LastRequestAt = h.lastRequest.Load()
+	snap.RequestsInFlight = h.inFlight.Load()
 	// Same layering rationale: the deadline and its counters live in the component
 	// package, merged here rather than making `metrics` depend on `components/offload`.
 	// Without llm_timeouts, a run whose compaction model kept hitting its ceiling is

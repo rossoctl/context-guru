@@ -656,14 +656,19 @@ func (a *Aggregator) Run(r components.RunReport) {
 // honest, bounce-adjusted figure, plus quality signals naming components that
 // never earned their place (rtk's top_passthrough idea).
 type Snapshot struct {
-	Requests      int64   `json:"requests"`
-	TokensBefore  int64   `json:"tokens_before"`
-	TokensAfter   int64   `json:"tokens_after"`
-	SavedTokens   int64   `json:"saved_tokens"`
-	SavingsPct    float64 `json:"savings_pct"`
-	WastedTokens  int64   `json:"wasted_tokens"`  // re-served via expand
-	Bounces       int64   `json:"bounces"`        // expand events
-	AdjustedSaved int64   `json:"adjusted_saved"` // saved - wasted (may be negative)
+	// LastRequestAt is the Unix ms of the last client chat request, 0 before any. The proxy fills it at
+	// serve time (a keep-alive ping does not count).
+	LastRequestAt int64 `json:"last_request_at"`
+	// RequestsInFlight is the number of client chat requests open now. The proxy fills it at serve time.
+	RequestsInFlight int64   `json:"requests_in_flight"`
+	Requests         int64   `json:"requests"`
+	TokensBefore     int64   `json:"tokens_before"`
+	TokensAfter      int64   `json:"tokens_after"`
+	SavedTokens      int64   `json:"saved_tokens"`
+	SavingsPct       float64 `json:"savings_pct"`
+	WastedTokens     int64   `json:"wasted_tokens"`  // re-served via expand
+	Bounces          int64   `json:"bounces"`        // expand events
+	AdjustedSaved    int64   `json:"adjusted_saved"` // saved - wasted (may be negative)
 	// Reversibility's two failure causes, split because they call for opposite responses.
 	// Malformed = the model invented a marker id; nothing to do. Missing = an id this proxy could
 	// have minted resolved to nothing, i.e. a cut advertised as reversible was not — a defect, and
