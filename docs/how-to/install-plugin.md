@@ -14,6 +14,10 @@ sessions get routed. `/reload-plugins` is not optional — until you run it, thi
 `/context-guru:*` skills, so `/context-guru:install` answers `Unknown command`. Starting a fresh
 session works too; reloading is just quicker.
 
+**Requirement: Python 3.9 or later.** The plugin's scripts need it (`install.sh` calls
+`settings.py`; the `/context-guru:*` commands call `cg.py`). Each script stops with a clear message
+on an older Python. macOS ships Python 3; check with `python3 --version`.
+
 ### Recommended first: grant the plugin's scripts once
 
 **Do this first if sessions run under auto mode or a restrictive permission policy.**

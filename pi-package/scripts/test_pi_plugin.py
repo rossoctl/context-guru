@@ -1216,7 +1216,11 @@ class StrategiesFromTheProxy(Sandbox):
     def test_setup_on_a_proxy_that_cannot_list_refuses_a_named_strategy_and_writes_nothing(self):
         binary = self.fake('[ "$1" = --version ] && { echo "context-guru-proxy 0.7.0 (commit x)"; exit 0; }\nexit 1\n')
         # The person names the binary (D2: setup takes no other binary that it did not download).
-        self.enterContext(mock.patch.dict(os.environ, {"CONTEXT_GURU_BIN": binary}))
+        # start()/addCleanup, not enterContext: enterContext needs Python 3.11, and the rest of
+        # this suite needs only 3.9.
+        bin_env = mock.patch.dict(os.environ, {"CONTEXT_GURU_BIN": binary})
+        bin_env.start()
+        self.addCleanup(bin_env.stop)
         for argv in (("setup", "--plan"), ("setup", "--i-consent-to-traffic-interception")):
             code, facts = self.run_main(*argv)
             self.assertEqual((code, facts["result"], facts["reason"]), (2, "refused", "proxy_too_old"))

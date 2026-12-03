@@ -1335,7 +1335,10 @@ route_enable_plugin() {
   # none — the re-run a machine installed before this fix makes to get it — so this write backs up.
   local eout nb=(--no-backup)
   [ "${1:-}" = unchanged ] && nb=()
-  eout=$("$(route_here)/settings.py" enable-plugin --file "$R_FILE" --user-scope "${nb[@]}" 2>&1) \
+  # bash 3.2 treats "${nb[@]}" as an unbound variable under `set -u` when nb is empty, and the
+  # `|| true` hides the error, so enable-plugin never runs. Expand with ${nb[@]+...} so an empty
+  # array expands to nothing instead of failing.
+  eout=$("$(route_here)/settings.py" enable-plugin --file "$R_FILE" --user-scope ${nb[@]+"${nb[@]}"} 2>&1) \
     || true
   local found; found=$(kv "$eout" plugin_enabled)
   local how="run: claude plugin enable context-guru@context-guru --scope user"

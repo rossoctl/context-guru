@@ -40,6 +40,9 @@ summaries and held answers on your Mac. The model gets cut content back through 
 
 ## Install
 
+**Requirement: Python 3.9 or later.** `bob_plugin.py` needs it and stops with a clear message on an
+older Python.
+
 1. Copy this folder to `~/.bob/plugins/context-guru/`.
 2. In Bob, ask: "set up context-guru". The `context-guru-setup` skill runs
    `bob_plugin.py setup --plan`, shows you what it will change, and asks you yes or no.
