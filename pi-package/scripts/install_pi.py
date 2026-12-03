@@ -654,6 +654,13 @@ class Installer:
 
 
 def main(argv=None):
+    # Python 3.9 or later. This script uses str.removeprefix/removesuffix (3.9).
+    # An older interpreter fails with AttributeError part way through, so stop early with a clear line.
+    if sys.version_info < (3, 9):
+        sys.stderr.write(
+            "context-guru needs Python 3.9 or later; this interpreter is %d.%d\n"
+            % sys.version_info[:2])
+        return 1
     parser = argparse.ArgumentParser(description="Install or remove context-guru for Pi.")
     parser.add_argument("action", choices=["install", "uninstall"], nargs="?", default="install")
     parser.add_argument("--source", default=str(HERE.parent), help="the unpacked Pi package to install")

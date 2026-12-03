@@ -177,13 +177,15 @@ func runCGCode(t *testing.T, base string, env []string, args ...string) (string,
 	return string(out), 0
 }
 
-// cleanEnv returns os.Environ() with every ANTHROPIC_*, CLAUDE_CODE_* and __CLAUDE_CODE_*
+// cleanEnv returns os.Environ() with every ANTHROPIC_*, CLAUDE_CODE_*, __CLAUDE_CODE_* and CG_*
 // variable dropped, then extra appended. A Claude Code session sets some of these (for example
-// ANTHROPIC_DEFAULT_HAIKU_MODEL and __CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS). If they leak into
-// cg.py, save-more adds a "Settings that cost you money" card the goldens do not have, so the
-// tests fail only when a Claude Code session runs them. extra carries each caller's explicit
-// vars (including any ANTHROPIC_*/CLAUDE_CODE_* a test sets on purpose); exec.Cmd keeps the later
-// value, so extra wins over anything that survived.
+// ANTHROPIC_DEFAULT_HAIKU_MODEL and __CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS). cg.py also reads
+// CG_URL, CG_TOKEN, CG_TENANT and CG_DASH_COOKIE, and gives them priority over the Anthropic
+// equivalents, so a developer shell that exports one of those drives the plugin by hand. If any
+// of these leak into cg.py, save-more adds a "Settings that cost you money" card the goldens do
+// not have, so the tests fail only when such a shell runs them. extra carries each caller's
+// explicit vars (including any ANTHROPIC_*/CLAUDE_CODE_*/CG_* a test sets on purpose); exec.Cmd
+// keeps the later value, so extra wins over anything that survived.
 func cleanEnv(extra ...string) []string {
 	base := os.Environ()
 	out := make([]string, 0, len(base)+len(extra))
@@ -194,7 +196,8 @@ func cleanEnv(extra ...string) []string {
 		}
 		if strings.HasPrefix(name, "ANTHROPIC_") ||
 			strings.HasPrefix(name, "CLAUDE_CODE_") ||
-			strings.HasPrefix(name, "__CLAUDE_CODE_") {
+			strings.HasPrefix(name, "__CLAUDE_CODE_") ||
+			strings.HasPrefix(name, "CG_") {
 			continue
 		}
 		out = append(out, kv)

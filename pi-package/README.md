@@ -15,8 +15,8 @@ routed: the proxy has no route for that backend. See [Limits](#limits).
 
 ## Install
 
-**Requirement: Python 3.9 or later.** `pi_plugin.py` and the test suite need it. The script stops
-with a clear message on an older Python.
+**Requirement: Python 3.9 or later.** `install_pi.py`, `pi_plugin.py` and the test suite need it.
+Each script stops with a clear message on an older Python.
 
 The easy way, on macOS or Linux: run this in a terminal.
 

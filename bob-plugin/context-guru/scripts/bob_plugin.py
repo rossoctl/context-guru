@@ -1669,7 +1669,7 @@ def uninstall(args):
 # ---------------------------------------------------------------------------- main
 
 def main():
-    # Python 3.9 or later. This script uses str.removeprefix and Path.is_relative_to (3.9).
+    # Python 3.9 or later. This script uses str.removeprefix/removesuffix (3.9).
     # An older interpreter fails with AttributeError part way through, so stop early with a clear line.
     if sys.version_info < (3, 9):
         sys.stderr.write(

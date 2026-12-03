@@ -1912,5 +1912,16 @@ class ConfigureUnchanged(Sandbox):
         self.assertEqual((code, facts["result"]), (0, "configured"))
         start.assert_called_once()
 
+class PythonVersionGuard(unittest.TestCase):
+    def test_an_old_python_stops_early_with_a_clear_line(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "version_info", (3, 8, 0)), \
+                mock.patch.object(sys, "argv", ["pi_plugin.py", "setup"]), \
+                contextlib.redirect_stderr(err):
+            code = pi_plugin.main()
+        self.assertEqual(code, 1)
+        self.assertIn("context-guru needs Python 3.9 or later", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
