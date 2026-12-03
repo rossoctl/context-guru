@@ -17,17 +17,17 @@ func TestResolveCompactionPointPrefersTheOperatorTable(t *testing.T) {
 	}
 	body := []byte(`{"model":"rits/zai-org/glm-5-3"}`)
 	h := &Handler{opts: Options{Windows: modelinfo.Chain{tb}}}
-	p := h.compactionPointFor(nil, agent.Client{}, body, 200_000)
+	p := h.compactionPointFor(nil, agent.Client{}, body, 200_000, nil, "")
 	if p.Source != compactionpoint.Operator || p.Tokens(200_000) != 167_000 {
 		t.Fatalf("point = %+v, want the operator's 167000", p)
 	}
 	// No stated value: byte-identical to the bootstrap table.
 	h = &Handler{opts: Options{Windows: modelinfo.Chain{}}}
-	if got, want := h.compactionPointFor(nil, agent.Client{}, body, 200_000), compactionpoint.For("rits/zai-org/glm-5-3"); got != want {
+	if got, want := h.compactionPointFor(nil, agent.Client{}, body, 200_000, nil, ""), compactionpoint.For("rits/zai-org/glm-5-3"); got != want {
 		t.Fatalf("with no field: %+v, want %+v", got, want)
 	}
 	h = &Handler{}
-	if got, want := h.compactionPointFor(nil, agent.Client{}, body, 200_000), compactionpoint.For("rits/zai-org/glm-5-3"); got != want {
+	if got, want := h.compactionPointFor(nil, agent.Client{}, body, 200_000, nil, ""), compactionpoint.For("rits/zai-org/glm-5-3"); got != want {
 		t.Fatalf("with no resolver: %+v, want %+v", got, want)
 	}
 }

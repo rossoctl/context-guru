@@ -119,6 +119,10 @@ const (
 	// used (see Bob, #963). Like Configured it is an absolute number in billed tokens and it is
 	// stored on the request row.
 	ClientDefault Source = "client_default"
+	// Learned: the proxy saw this client compact, three times or more, at about this billed input (#1629). Like
+	// Configured it is an absolute number in billed tokens and it is stored on the request row. It ranks
+	// below a setting and above the operator's table (see Learner).
+	Learned Source = "learned"
 	// ClaudeAssumed: the user changed nothing, and the library assumes Claude Code 2.1.334's cap of a
 	// native 1M window (N, 400,000 by default). It is an absolute number in billed tokens, and it is
 	// stored on the request row like Configured. It is a guess, not a measurement (assumed.go).
@@ -169,7 +173,7 @@ func (p Point) FromClient() bool {
 // IsClientSource is the ONE rule for "this source carries an absolute C that a row stores". The
 // request-row writer and the dash walks use it.
 func IsClientSource(src string) bool {
-	return Source(src) == Configured || Source(src) == ClientDefault || Source(src) == ClaudeAssumed || Source(src) == ClaudeRaised
+	return Source(src) == Configured || Source(src) == ClientDefault || Source(src) == Learned || Source(src) == ClaudeAssumed || Source(src) == ClaudeRaised
 }
 
 // table is matched by SUBSTRING against the normalized model id, LONGEST pattern first, so
@@ -260,6 +264,11 @@ func Recorded(model string, abs int, src string) Point {
 		if abs > 0 {
 			return Point{Abs: abs, Source: ClaudeAssumed,
 				Note: "the assumed Claude Code threshold for a native 1M window, recorded on the request row"}
+		}
+	case Learned:
+		if abs > 0 {
+			return Point{Abs: abs, Source: Learned,
+				Note: "learned from the client's own compactions, recorded on the request row"}
 		}
 	}
 	return For(model)

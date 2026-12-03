@@ -440,6 +440,10 @@ func (h *Handler) renderMetrics() string {
 		promHeaderProc(&b, "cg_savings_ratio", "Fraction of content tokens removed.", "gauge")
 		promLine(&b, "cg_savings_ratio", "", s.SavingsPct/100)
 
+		promHeaderProc(&b, "cg_compaction_learned_disagree_total",
+			"Requests where the learned compaction point differed from the client's setting by over 10%. The setting was used.", "counter")
+		promLine(&b, "cg_compaction_learned_disagree_total", "", float64(s.CompactionLearnedDisagree))
+
 		promHeaderProc(&b, "cg_billed_tokens_total", "Provider-billed tokens by tier.", "counter")
 		promLine(&b, "cg_billed_tokens_total", `tier="fresh_input"`, float64(s.FreshInputTokens))
 		promLine(&b, "cg_billed_tokens_total", `tier="cache_read"`, float64(s.CacheReadTokens))

@@ -318,6 +318,14 @@ const (
 	// disk copy, and a rebuilt tenant pipeline carries it over (CarryPrefix). It is NOT pinned:
 	// pinning is a separate decision about eviction under load.
 	KeptPrefix = "cg:keep:"
+	// LearnedPrefix holds what the proxy learned about where a client compacts (#1629): one record for each
+	// (client, model, route), under that key and no session id. The record is a client version and up to 15
+	// pairs of a time and a billed input count: the billed input of the last request before each compaction
+	// the client made. Numbers only, so metadata. It carries no session id, so it is a global namespace: a
+	// hosted table keeps it in memory, for each tenant, and an erase of one session leaves it. The reader
+	// drops it when the client version changes and 7 days after each pair. Pinned: a lost record only
+	// delays the learning, but eviction under load would stop it from ever reaching 3 pairs.
+	LearnedPrefix = "cg:cpl:"
 )
 
 // DefaultPinPrefixes is the shipped set of key namespaces whose loss is cache-destructive.
@@ -325,7 +333,7 @@ const (
 // so a host that opts out simply gets plain TTL+LRU.
 var DefaultPinPrefixes = []string{FrozenPrefix, ResultPrefix, LenPrefix, XResultPrefix, TTLPrefix, SeenPrefix, SumPrefix,
 	BilledPrefix, BilledThreadPrefix, RatioThreadPrefix, OneHourStatePrefix, UsagePrefix, RestorePrefix, SweepHeldPrefix, SweepDropPrefix, SweepExpandPrefix,
-	ToolDeferPrefix, ToolSearchOffPrefix}
+	ToolDeferPrefix, ToolSearchOffPrefix, LearnedPrefix}
 
 // pinned reports whether key belongs to one of the configured pin namespaces.
 func (m *Memory) isPinPrefix(key string) bool {

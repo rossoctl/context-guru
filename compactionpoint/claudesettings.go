@@ -40,6 +40,9 @@ import (
 // RereadAfter is how old the last read may be before the next session reads again.
 const RereadAfter = 5 * time.Minute
 
+// maxDropIns bounds the entries read from the managed drop-in folder.
+const maxDropIns = 4096
+
 // maxReadCwds bounds the cache: one entry for each working directory seen.
 const maxReadCwds = 64
 
@@ -115,12 +118,19 @@ func dropIns(open Open, dir string) []string {
 	if !ok {
 		return nil
 	}
-	// At most 256 entries are listed. Any file past the 256th is not read (no host has so many).
-	ents, _ := d.ReadDir(256)
+	// Read in blocks of 256 until a block comes back short, so no file hides behind the first block.
+	// The total is bounded: a file past maxDropIns entries is not read (no host has so many).
 	var names []string
-	for _, e := range ents {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && !strings.HasPrefix(e.Name(), ".") {
-			names = append(names, e.Name())
+	for seen := 0; seen < maxDropIns; {
+		ents, err := d.ReadDir(256)
+		for _, e := range ents {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && !strings.HasPrefix(e.Name(), ".") {
+				names = append(names, e.Name())
+			}
+		}
+		seen += len(ents)
+		if err != nil || len(ents) < 256 {
+			break
 		}
 	}
 	sort.Strings(names)
@@ -192,9 +202,9 @@ func (r *ClaudeReader) Get(cwd string) ClaudeCode {
 	if r.Now != nil {
 		now = r.Now
 	}
-	t := now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	t := now() // inside the lock, so a read that waited for the lock does not carry an older time
 	if e, ok := r.cache[cwd]; ok && t.Sub(e.at) < RereadAfter && !t.Before(e.at) {
 		return e.c
 	}

@@ -217,3 +217,19 @@ func TestClientModelAgentEqualsTheStoredRowValue(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeVersionFromTheUserAgent(t *testing.T) {
+	for ua, want := range map[string]string{
+		"claude-cli/2.1.334 (external, cli)": "2.1.334",
+		"claude-code/2.1.0":                  "2.1.0",
+		"claude-cli/ (x)":                    "",
+		"claude-cli/bad;ver":                 "",
+		"codex_cli_rs/0.160.0":               "",
+		"curl/8":                             "",
+		"":                                   "",
+	} {
+		if got := IdentifyUserAgent(ua).Version; got != want {
+			t.Errorf("%q: version %q, want %q", ua, got, want)
+		}
+	}
+}

@@ -1917,6 +1917,15 @@ func prevBilledInput(st store.Store, session string) int {
 	return n
 }
 
+// LastBilledInput is the billed input of the previous finished turn of this thread, else of this session,
+// or 0 (unknown). A host calls it BEFORE RecordBilledInput of the current turn (#1629).
+func LastBilledInput(st store.Store, session, threadID string) int {
+	if n := prevBilledInputThread(st, session, threadID); n > 0 {
+		return n
+	}
+	return prevBilledInput(st, session)
+}
+
 // attemptedTokens sums the tokens of the messages an age/supersession offloader
 // was allowed to touch this turn (Ctx.TailOnly). With cache-awareness off it is
 // the whole request; with it on it is the uncached tail, and the difference is

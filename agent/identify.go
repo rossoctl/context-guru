@@ -61,6 +61,31 @@ type Client struct {
 	// ParentID is the id of the parent agent's thread or session, or "" for a main thread.
 	// Codex: x-codex-parent-thread-id. OpenCode: x-opencode-parent-session-id.
 	ParentID string
+	// Version is the client's own version, from its User-Agent, or "". Only Claude Code has a rule today:
+	// its User-Agent is "claude-cli/<version> (<entrypoint>, ...)" (Claude Code 2.1.334 bundle). Any other client,
+	// and a User-Agent with no usable version, give "" (fallback: the learned compaction point then has no
+	// version to compare and is not used). #1629
+	Version string
+}
+
+// claudeVersion is the version in a Claude Code User-Agent ("claude-cli/2.1.334 (external, cli)"), or "".
+// It accepts digits, letters, dots, plus and minus, at most 32 bytes.
+func claudeVersion(ua string) string {
+	l := strings.TrimSpace(ua)
+	tok, _, _ := strings.Cut(l, " ")
+	name, v, ok := strings.Cut(tok, "/")
+	if !ok || v == "" || len(v) > 32 {
+		return ""
+	}
+	if n := strings.ToLower(name); n != "claude-cli" && n != "claude-code" {
+		return ""
+	}
+	for _, r := range v {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '.' || r == '+' || r == '-') {
+			return ""
+		}
+	}
+	return v
 }
 
 // IdentifyUserAgent is Identify for a caller that has nothing but a stored User-Agent, such as a
@@ -105,6 +130,7 @@ func Identify(h http.Header) Client {
 		} else {
 			if c.Label == "claude-code" || c.Label == "claude-cli" {
 				c.Name = ClientClaude
+				c.Version = claudeVersion(ua)
 			}
 		}
 	}
