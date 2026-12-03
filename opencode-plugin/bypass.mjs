@@ -29,12 +29,11 @@ export function readBypass(file) {
   }
   if (text.trim() === "") return { entries: [] };
   try {
-    const doc = JSON.parse(text);
-    const list = doc?.entries;
-    if (!Array.isArray(list) || !list.every((e) => e && typeof e.path === "string" && e.path !== "")) {
-      throw new Error("entries must be a list of { path, added }");
+    const list = JSON.parse(text);
+    if (!Array.isArray(list) || !list.every((e) => e && typeof e.path === "string" && e.path !== "" && typeof e.added === "string")) {
+      throw new Error("the list must be an array of { path, added }");
     }
-    return { entries: list.map((e) => ({ path: e.path, added: String(e.added ?? "") })) };
+    return { entries: list.map((e) => ({ path: e.path, added: e.added })) };
   } catch (err) {
     return { entries: [], error: `cannot read ${file}: ${err.message}` };
   }
@@ -59,13 +58,45 @@ function coveringEntry(entries, path) {
   return undefined;
 }
 
+// Called on every request, so it never throws: any failure bypasses (fail closed).
 export function bypassedBy(folder, read) {
-  if (read.error) return { bypassed: true, unreadable: true };
-  const by = coveringEntry(read.entries, trimSep(resolveFolder(folder)));
-  return by === undefined ? { bypassed: false } : { bypassed: true, by };
+  try {
+    if (read.error) return { bypassed: true, unreadable: true };
+    const by = coveringEntry(read.entries, trimSep(resolveFolder(folder)));
+    return by === undefined ? { bypassed: false } : { bypassed: true, by };
+  } catch {
+    return { bypassed: true, unreadable: true };
+  }
 }
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+const isStale = (dir) => Date.now() - statSync(dir).mtimeMs > LOCK_STALE_MS;
+
+/**
+ * Remove a stale lock. Only the holder of bypass.reap may do it, and it checks again inside, so a waiter that
+ * lost the race cannot remove the fresh lock that the winner made. True means: try the lock again now.
+ */
+function removeIfStale(dir, lock) {
+  const reap = join(dir, "bypass.reap");
+  try {
+    if (!isStale(lock)) return false;
+  } catch {
+    return true; // the holder released it between our two calls
+  }
+  try {
+    mkdirSync(reap);
+  } catch {
+    try { if (isStale(reap)) rmdirSync(reap); } catch { /* another waiter is reaping */ }
+    return false;
+  }
+  try {
+    if (isStale(lock)) rmdirSync(lock);
+  } catch { /* gone already */ } finally {
+    try { rmdirSync(reap); } catch { /* already removed */ }
+  }
+  return true;
+}
 
 function withLock(file, fn) {
   const dir = dirname(file);
@@ -79,14 +110,7 @@ function withLock(file, fn) {
     } catch (err) {
       if (err?.code !== "EEXIST") throw err;
     }
-    try {
-      if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
-        rmdirSync(lock);
-        continue;
-      }
-    } catch {
-      continue; // the holder released it between our two calls
-    }
+    if (removeIfStale(dir, lock)) continue;
     if (Date.now() >= deadline) throw new Error(`bypass list is locked (${lock}); try again`);
     sleep(20);
   }
@@ -99,7 +123,7 @@ function withLock(file, fn) {
 
 function write(file, entries) {
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ entries }, null, 2) + "\n", { mode: 0o600 });
+  writeFileSync(tmp, JSON.stringify(entries, null, 2) + "\n", { mode: 0o600 });
   renameSync(tmp, file);
 }
 

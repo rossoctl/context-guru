@@ -27,7 +27,7 @@ for (const c of cases) {
       for (const [link, target] of c.setup?.symlink ?? []) symlinkSync(sub(target, tmp), sub(link, tmp));
       mkdirSync(join(tmp, "state"), { recursive: true });
       const entries = c.entries.map((p) => ({ path: sub(p, tmp), added: "2026-01-01T00:00:00.000Z" }));
-      if (c.file === "list") writeFileSync(file, JSON.stringify({ entries }));
+      if (c.file === "list") writeFileSync(file, JSON.stringify(entries));
       if (c.file === "empty") writeFileSync(file, "");
       if (c.file === "corrupt") writeFileSync(file, "{not json");
       if (c.file === "unreadable") { writeFileSync(file, "{}"); chmodSync(file, 0o000); }
@@ -135,4 +135,53 @@ test("concurrent adds keep both entries", async () => {
     await Promise.all([run(a), run(b)]);
     assert.deepEqual(readBypass(file).entries.map((e) => e.path).sort(), [...a, ...b].sort());
   } finally { done(); }
+});
+
+test("the file on disk is a bare JSON array of { path, added }", () => {
+  const { tmp, file, done } = sandbox();
+  try {
+    addBypass(file, join(tmp, "proj"), NOW);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), [{ path: join(tmp, "proj"), added: NOW.toISOString() }]);
+  } finally { done(); }
+});
+
+for (const [name, text] of [
+  ["an object wrapper", '{"entries":[]}'],
+  ["an entry with no added", '[{"path":"/a"}]'],
+  ["an entry with a non-string added", '[{"path":"/a","added":5}]'],
+]) {
+  test(`a list that is ${name} is unreadable, so everything is bypassed`, () => {
+    const { tmp, file, done } = sandbox();
+    try {
+      mkdirSync(join(tmp, "state"));
+      writeFileSync(file, text);
+      assert.deepEqual(bypassedBy(join(tmp, "x"), readBypass(file)), { bypassed: true, unreadable: true });
+    } finally { done(); }
+  });
+}
+
+test("bypassedBy never throws: a bad folder or a missing read bypasses", () => {
+  const read = { entries: [] };
+  assert.deepEqual(bypassedBy(undefined, read), { bypassed: true, unreadable: true });
+  assert.deepEqual(bypassedBy(42, read), { bypassed: true, unreadable: true });
+  assert.deepEqual(bypassedBy("/a", undefined), { bypassed: true, unreadable: true });
+});
+
+test("two processes that find one stale lock both get their adds kept", async () => {
+  for (let round = 0; round < 5; round++) {
+    const { tmp, file, done } = sandbox();
+    try {
+      const lock = join(tmp, "state", "bypass.lock");
+      mkdirSync(lock, { recursive: true });
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(lock, old, old);
+      const mod = pathToFileURL(join(here, "..", "bypass.mjs")).href;
+      const script = `import(${JSON.stringify(mod)}).then(m => { for (const f of process.argv.slice(1)) m.addBypass(${JSON.stringify(file)}, f, new Date()); })`;
+      const run = (folders) => new Promise((resolve, reject) =>
+        execFile(process.execPath, ["-e", script, ...folders], (err, _o, stderr) => (err ? reject(new Error(stderr)) : resolve())));
+      const sets = [0, 1, 2].map((p) => Array.from({ length: 5 }, (_, i) => join(tmp, `p${p}-${i}`)));
+      await Promise.all(sets.map(run));
+      assert.deepEqual(readBypass(file).entries.map((e) => e.path).sort(), sets.flat().sort());
+    } finally { done(); }
+  }
 });

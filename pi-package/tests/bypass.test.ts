@@ -23,7 +23,7 @@ for (const c of cases) {
       for (const d of c.setup?.mkdir ?? []) mkdirSync(sub(d), { recursive: true });
       for (const [link, target] of c.setup?.symlink ?? []) symlinkSync(sub(target), sub(link));
       mkdirSync(join(tmp, "state"), { recursive: true });
-      if (c.file === "list") writeFileSync(file, JSON.stringify({ entries: c.entries.map((p) => ({ path: sub(p), added: "2026-01-01T00:00:00.000Z" })) }));
+      if (c.file === "list") writeFileSync(file, JSON.stringify(c.entries.map((p) => ({ path: sub(p), added: "2026-01-01T00:00:00.000Z" }))));
       if (c.file === "empty") writeFileSync(file, "");
       if (c.file === "corrupt") writeFileSync(file, "{not json");
       if (c.file === "unreadable") { writeFileSync(file, "{}"); chmodSync(file, 0o000); }
