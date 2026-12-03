@@ -1312,8 +1312,8 @@ type seenState struct {
 	// carriedAt is the time of a free 1-hour ping that still stands under a real request nobody has confirmed
 	// (ConfirmRealTouch). 0 = none.
 	carriedAt int64
-	// seq names the request that wrote a carry (touchSeq, one per request of this process). A confirm ends only a
-	// carry with its own time AND its own seq, so two requests that wrote in the same millisecond cannot end
+	// seq names the request that wrote a carry or a pending 1-hour mark (touchSeq, one per request of this process). A confirm ends only a
+	// carry or mark with its own time AND its own seq, so two requests that wrote in the same millisecond cannot end
 	// each other's carry. 0 = none.
 	seq int64
 	// pendingOneHour says the request that wrote this clock was sent at the 1-hour tier and nobody has confirmed it
@@ -1328,7 +1328,7 @@ type seenState struct {
 // warm prefix read cold. On a store that cannot persist it degrades to zero.
 //
 // The tier lives exactly until the next real request, as the clock does: a REAL request writes the plain clock,
-// with no tier, so one record carries the time and the tier of the last touch.
+// with no tier (one exception: a request sent at 1 hour by OneHourFirst gets a pending mark from markOneHourPending), so one record carries the time and the tier of the last touch.
 //
 // It reads the last touch and writes this request's own touch. The write keeps the 1-hour ping
 // that stood before it as a CARRIED tier: a real request that fails (429, 5xx, a cancel) touches nothing at the
@@ -1424,6 +1424,10 @@ func ConfirmRealTouch(st store.Store, alias string, atMs, seq int64) {
 		case v.pendingOneHour && v.at == atMs && v.seq == seq:
 			// The request was sent at 1 hour and the provider took it: the entry is at the 1-hour tier, as after a
 			// 1-hour ping (#1654). A carried ping under it is the same tier, so nothing is lost.
+			// The mark is the tier the request ASKED and the provider accepted (any 2xx). A gateway that accepts 1
+			// hour but bills 5 minutes still earns it, because Keeper.Record confirms before
+			// checkOneHourFirstDowngrade runs. That errs warm for one gap (no cut, never a break), and
+			// checkOneHourFirstDowngrade then switches the route off.
 			st.Put(k, []byte(strconv.FormatInt(v.at, 10)+seenOneHourSuffix))
 		case v.carriedAt > 0 && v.at == atMs && v.seq == seq:
 			st.Put(k, []byte(strconv.FormatInt(v.at, 10)))
@@ -1441,7 +1445,8 @@ func parseSeen(b []byte) (ms int64, oneHour bool) {
 	return v.at, v.oneHour
 }
 
-// parseSeenState reads all the shapes of a value: "<ms>", "<ms>:1h", "<ms>^<pingMs>" and "<ms>^<pingMs>#<seq>", and
+// parseSeenState reads all the shapes of a value: "<ms>", "<ms>:1h", "<ms>^<pingMs>", "<ms>^<pingMs>#<seq>", the pending
+// 1-hour marks "<ms>#<seq>~1h" and "<ms>^<pingMs>#<seq>~1h", and
 // the same with a route tag that an older version wrote (":<tag>"), which it ignores. One it cannot read is the zero state, which is never cold. An older reader fails to
 // parse any suffixed shape and reads 0, which is never cold either.
 func parseSeenState(b []byte) (v seenState) {

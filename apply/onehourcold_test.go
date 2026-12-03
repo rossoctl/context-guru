@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func TestARelabelToOneHourIsWarmFor60MinutesAfterIt(t *testing.T) {
 	}{
 		{"1-hour relabel: warm at 8 minutes", true, 8 * m, false, time.Hour},
 		{"1-hour relabel: warm at 59 minutes", true, 59 * m, false, time.Hour},
-		{"1-hour relabel: cold at 61 minutes", true, 66 * m, true, time.Hour},
+		{"1-hour relabel: cold at 66 minutes", true, 66 * m, true, time.Hour},
 		{"no relabel (auto): cold at 8 minutes", false, 8 * m, true, 5 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,5 +178,24 @@ func TestTheOneHourMarkSurvivesARestart(t *testing.T) {
 	oneHourColdRun(m2, modes.NewTracker(0), &seen, true, 8*time.Minute, true)
 	if len(seen) != 1 || seen[0].cold || seen[0].ttl != time.Hour {
 		t.Fatalf("after a restart: %+v, want warm with 1 hour", seen)
+	}
+}
+
+// A relabelled request over a standing 1-hour ping, confirmed, leaves the plain 1-hour tier and no carry.
+func TestAConfirmedRelabelOverAPingLeavesThePlainOneHourTier(t *testing.T) {
+	var seen []verdict
+	st, tr := store.NewMemory(store.Options{}), modes.NewTracker(0)
+	oneHourColdRun(st, tr, &seen, false, 0, true)
+	RecordCacheTouchTier(st, "t", oneHourColdBody, bschemas.Anthropic, oneHourColdBase.Add(4*time.Minute).UnixMilli(), true)
+	res := oneHourColdRun(st, tr, &seen, true, 6*time.Minute, true)
+	b, _ := st.Get(store.SeenPrefix + res.Trace.TouchAlias)
+	want := strconv.FormatInt(oneHourColdBase.Add(6*time.Minute).UnixMilli(), 10) + ":1h"
+	if string(b) != want {
+		t.Fatalf("stored %q, want %q", b, want)
+	}
+	seen = nil
+	oneHourColdRun(st, tr, &seen, true, 14*time.Minute, true)
+	if len(seen) != 1 || seen[0].cold || seen[0].ttl != time.Hour {
+		t.Fatalf("got %+v, want warm with 1 hour", seen)
 	}
 }
