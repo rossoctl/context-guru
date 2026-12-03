@@ -61,6 +61,8 @@ different text, so only Claude Code has rules for these, and Codex has its own q
 | Built-in tool list, with `ToolSearch` (`IsBuiltinTool`) | covered | fallback | fallback | fallback | fallback |
 | Tools that wait on a person (`AsksHuman`, `IsQuestionTool`) | covered: `AskUserQuestion`, `ExitPlanMode` | covered: `request_user_input` | fallback: both lists | fallback: both lists | fallback: both lists |
 | Per-person id in the body (`Client.UserID`: `metadata.user_id`) | covered | fallback: the field is absent, so `""` | fallback | fallback | fallback |
+| Client version (`Client.Version`), from the User-Agent `claude-cli/<version> (...)` (Claude Code 2.1.334 bundle). The learned compaction point expires when it changes (#1629) | covered | fallback: `""`, nothing learned | fallback | fallback | fallback |
+| Learned compaction point (`compactionpoint.LearnKeyFor`): the billed input before the client's own compaction, kept for each client, model and route | covered | fallback: the table | fallback | fallback | fallback |
 
 - **Sources:** the injected prefixes and tags were read off real Claude Code transcripts (the
   corpus the comments in `agent/claudecode/inject.go` cite). The source file and version were not

@@ -906,7 +906,7 @@ func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
 	cp.notePreset(effPreset)
 	cp.noteModel(gjson.GetBytes(body, "model").String())
 	// C resolved ONCE: the gate below and the row the dashboard reads must carry the same figure.
-	cpoint := h.compactionPointFor(r, cl, body, window)
+	cpoint := h.compactionPointFor(r, cl, body, window, nil, "")
 	cp.noteCompactionPoint(cpoint.Tokens(window), string(cpoint.Source))
 	start := time.Now()
 	// cp.llmCtx: our own compaction-model spend under this context is charged to THIS
@@ -1286,7 +1286,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		// triggers scale with the model; 0 when unknown (absolutes apply).
 		window, windowExact := h.resolveWindow(r.Context(), body)
 		// C beside the window, resolved once for both the enforced and the observed path.
-		cpoint := h.compactionPointFor(r, cl, body, window)
+		cpoint := h.compactionPointFor(r, cl, body, window, tn.Store, compactionpoint.RouteOf(string(provider), schema.WireFor(string(provider), up.path)))
 		bypassed := apply.Bypassed(r.Header)
 		// The agent's OWN compaction request (thread.IsAgentCompaction) is NOT bypassed. Only the
 		// header above bypasses. The request goes through the normal pipeline, like any other.
@@ -1848,8 +1848,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 		// (the three tiers are summed because their split is an artefact of where the cache
 		// breakpoints fell; the question is how big the prompt was). `session` is tr.Session, the id
 		// apply itself derived, which RecordBilledInput requires.
+		learnKey := compactionpoint.LearnKeyFor(cl, gjson.GetBytes(body, "model").String(), compactionpoint.RouteOf(string(provider), wire))
 		lifecycle.Finish(lifecycle.Fin{
 			Store: tn.Store, Shadow: tn.Shadow, Mode: tn.Mode, Session: session, ThreadID: threadID,
+			Learn: learnKey, Compaction: learnKey.Client != compactionpoint.ClientNone && isClientCompaction(cl, body),
 			UsageOK: usageOK, Billed: billed, RatioTokens: ratioTok, RatioBytes: ratioBytes, Forwarded: status/100 == 2, CacheRead: int(usage.CacheRead),
 			// Hand the finished request to the keep-alive. At request end, so `body` is the bytes that actually
 			// went upstream on the final round (an expand round rewrites it) and the prefix a ping
@@ -2630,6 +2632,7 @@ func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
 	snap.CacheAwareSummarizerAsyncStarted, snap.CacheAwareSummarizerAsyncCommitted = caStarted, caCommitted
 	snap.CacheAwareSummarizerNoPrefix = offload.CacheAwareSummarizerNoPrefix()
 	snap.PrefixStashOversized = PrefixStashOversized()
+	snap.CompactionLearnedDisagree = compactionpoint.LearnedDisagreements()
 	snap.CacheAnchorWritten, snap.CacheAnchorNoSlot, snap.CacheAnchorNotFound = apply.CacheAnchorStats()
 	snap.CacheInBandBPMoved, snap.CacheInBandBPNoMark, snap.CacheInBandBPNotFound, snap.CacheInBandBPTooFar =
 		apply.InBandBreakpointStats()

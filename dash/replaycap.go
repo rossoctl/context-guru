@@ -344,7 +344,7 @@ func walkCapConversation(conv []capRow, window windowFn, point pointFn, compacti
 	ceil := limit / float64(w)
 	// One entry per model and source, so the two maps never disagree: a table conversation writes
 	// CeilingFrac, a configured one writes CeilingConfigured, and a model with both has both.
-	if cpt.Source == compactionpoint.Configured || cpt.Source == compactionpoint.ClientDefault {
+	if compactionpoint.IsClientSource(string(cpt.Source)) {
 		out.CeilingConfigured[model] = limit
 	} else {
 		out.CeilingFrac[model] = ceil

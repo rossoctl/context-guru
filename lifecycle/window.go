@@ -48,17 +48,30 @@ type CompactionSource struct {
 	BobWindow func(model string) int
 	// Operator is the operator's table (compaction_point). May be nil.
 	Operator modelinfo.Resolver
+	// LearnStore is the tenant's store, where the learned points live (#1629). Nil learns nothing.
+	// Route is the host's short name for the provider and the wire of the request.
+	LearnStore compactionpoint.KV
+	Route      string
+	// Learner reads the learned points. The zero value uses the real clock.
+	Learner compactionpoint.Learner
 }
 
 // For is C for one request of client cl (agent.Identify, from the headers, computed once) to model,
 // with window from ResolveWindow. Order: the user's own setting for that client, when it changes C;
-// else the operator's compaction_point; else the built-in table. A client with no setting, or no
+// else the point learned from the client's own compactions (#1629); else the operator's compaction_point;
+// else the built-in table. A client with no setting, or no
 // User-Agent, gets the operator's value or the table. Fail open: an odd value gives the table.
 func (s CompactionSource) For(ctx context.Context, cl agent.Client, model string, window int) compactionpoint.Point {
+	key := compactionpoint.LearnKeyFor(cl, model, s.Route)
 	if s.UserSettings {
 		if p, ok := s.Settings.Pick(compactionpoint.ClientOf(cl), model, window, s.BobWindow); ok {
+			// The setting wins. A learned value that disagrees is counted and logged, not used.
+			s.Learner.NoteDisagreement(s.LearnStore, key, p)
 			return p
 		}
+	}
+	if p, ok := s.Learner.Point(s.LearnStore, key, window); ok {
+		return p
 	}
 	return ResolveCompactionPoint(ctx, s.Operator, model, window)
 }
