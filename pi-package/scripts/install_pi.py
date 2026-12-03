@@ -521,10 +521,11 @@ class Installer:
             self.terminal.say(f"Pi answered: {out.stdout.strip()[-200:] or out.stderr.strip()[-200:]}")
         pids = self.open_pi_windows()
         if pids:
+            # A window holds its address in memory. /reload loads the package, which then switches the window.
             one = len(pids) == 1
-            self.terminal.say(f"{self.windows_text(pids)}. Restart {'it' if one else 'them'} if "
-                              f"{'it' if one else 'they'} started before context-guru was on: Pi reads its settings "
-                              "only when it starts.")
+            self.terminal.say(f"{self.windows_text(pids)}. Type /reload in {'it' if one else 'each one'}, or "
+                              f"restart {'it' if one else 'them'}, so {'it uses' if one else 'they use'} "
+                              "context-guru.")
         where = self.shell.which("pi")
         self.terminal.say(f"Done. Start Pi with: pi{f' ({where})' if where else ''}. If your terminal does not find "
                           "this one (for example after Pi was installed or updated), open a new terminal.")

@@ -872,16 +872,25 @@ class OpenPiWindows(Sandbox):
         self.assertNotIn("nothing was changed", self.everything_printed(terminal))
         self.assertEqual(self.shell.ran("python3", PLUGIN, "uninstall"), [])
 
-    def test_after_an_install_open_windows_are_told_to_restart(self):
+    def test_after_an_install_open_windows_are_told_to_reload(self):
         self.shell.open_pi = [4242]
         self.installed()
         _, terminal = self.install(answers=["", "y", "n"])  # keep the connection; on; no prompt
-        self.assertIn("1 Pi window is open (process 4242). Restart it if it started before context-guru was on",
-                      self.everything_printed(terminal))
+        self.assertIn("1 Pi window is open (process 4242). Type /reload in it, or restart it, so it uses "
+                      "context-guru.", self.everything_printed(terminal))
         self.shell.open_pi = [4242, 4343]
         _, terminal = self.install(answers=["", "y", "n"])
-        self.assertIn("2 Pi windows are open (process 4242, 4343). Restart them if they started before",
-                      self.everything_printed(terminal))
+        self.assertIn("2 Pi windows are open (process 4242, 4343). Type /reload in each one, or restart them, so "
+                      "they use context-guru.", self.everything_printed(terminal))
+
+    def test_after_an_install_with_no_open_window_nothing_is_said_about_windows(self):
+        self.shell.open_pi = []
+        self.installed()
+        _, terminal = self.install(answers=["", "y", "n"])
+        printed = self.everything_printed(terminal)
+        self.assertIn("Done. Start Pi with: pi", printed)
+        self.assertNotIn("Pi window", printed)
+        self.assertNotIn("/reload", printed)
 
     def test_only_this_users_pi_windows_are_counted(self):
         self.installed()
