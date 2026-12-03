@@ -1,6 +1,6 @@
 """One user service for a host plugin's proxy: a LaunchAgent on macOS, a `systemd --user` unit on Linux.
 
-Pi and OpenCode both run their own proxy through this class. Each passes its own label, state folder and
+Pi uses this class to run its own proxy; OpenCode will. Each passes its own label, state folder and
 log file, so the two services never share a name, a file or a port. The class only installs, starts,
 restarts and stops the service. It knows nothing about ports or health checks: the caller waits for the
 proxy after `start` returns.
@@ -147,7 +147,7 @@ class Service:
             unit.parent.mkdir(parents=True, exist_ok=True)
             if unit.exists() and not owned(unit, self.marker):
                 return False
-            environment = "".join("Environment=" + _systemd_quote(f"{key}={value}") + "\n"
+            environment = "".join("Environment=" + _systemd_quote(f"{key}={value}", exec_line=False) + "\n"
                                   for key, value in sorted(env.items()))
             unit.write_text(
                 f"{self.marker}\n[Unit]\nDescription={self.description}\n\n[Service]\nType=simple\n"
