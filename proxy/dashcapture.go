@@ -178,8 +178,6 @@ type capture struct {
 	hosted bool
 	// kaRefreshedAt is when the provider's entry was last known refreshed (see kaArrival).
 	kaRefreshedAt time.Time
-	// kaRefreshedOneHour: the entry's last touch was a live free 1-hour ping (kaArrival).
-	kaRefreshedOneHour bool
 	// inv is the request's DECLARED inventory (tool / MCP / skill names and their token
 	// weights) plus the tool calls of its last tool-using turn — nil when the request
 	// declares no tools, and nil when the dashboard is off. Read on the request path with
@@ -327,12 +325,6 @@ func (c *capture) noteAgentCompaction(v bool) {
 	}
 }
 
-// prefixRewritten says the client rewrote the prefix of this request: the agent's own compaction came just
-// before it, or the tracker found the thread forks or rewinds another one. Nil-safe.
-func (c *capture) prefixRewritten() bool {
-	return c != nil && ((c.compKnown && c.compVerdict != "") || c.hasInherit)
-}
-
 // noteThread records which thread of the session this request belongs to.
 func (c *capture) noteThread(res thread.Result) {
 	defer c.timed("noteThread")()
@@ -434,7 +426,7 @@ func (c *capture) noteKeepAlive(ka kaArrival) {
 	defer c.timed("noteKeepAlive")()
 	if c != nil {
 		c.kaPings, c.kaRefreshed, c.kaStrategy = ka.pings, ka.refreshed, ka.strategyID
-		c.kaRefreshedAt, c.kaRefreshedOneHour = ka.refreshedAt, ka.refreshedOneHour
+		c.kaRefreshedAt = ka.refreshedAt
 	}
 }
 
@@ -932,10 +924,10 @@ func entryAgeMs(sinceMs, tsMs int64, refreshedAt time.Time) int64 {
 	return apply.EntryAgeMs(sinceMs, tsMs, refreshedAt)
 }
 
-// attributionTTLMs passes the two facts to apply.BilledLifetimeMs, which decides the lifetime the miss verdict
-// judges against: the tier the last write was billed at, and whether the last touch was a live free 1-hour ping.
+// attributionTTLMs passes the billed tier to apply.BilledLifetimeMs, which decides the lifetime the miss verdict
+// judges against: the tier the last write was billed at.
 func (c *capture) attributionTTLMs(provider, model string, prevOneHour bool) int64 {
-	return apply.BilledLifetimeMs(bschemas.ModelProvider(provider), model, prevOneHour, c != nil && c.kaRefreshedOneHour)
+	return apply.BilledLifetimeMs(bschemas.ModelProvider(provider), model, prevOneHour)
 }
 
 // LiveFacts are the request-side inputs of a learned keep-alive campaign, taken from the same places the dashboard row is filled from, so

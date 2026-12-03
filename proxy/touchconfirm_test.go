@@ -61,7 +61,7 @@ func TestTheProxyHandsTheRequestsOwnClockToTheKeepersConfirm(t *testing.T) {
 			key := store.SeenPrefix + alias
 			// A free 1-hour ping, 4 minutes ago, stands under the alias.
 			ping := time.Now().Add(-4 * time.Minute).UnixMilli()
-			apply.RecordCacheTouchAliasRoute(st, alias, ping, true, apply.RouteTag("r"))
+			apply.RecordCacheTouchAliasTier(st, alias, ping, true)
 
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/anthropic/v1/messages", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
@@ -175,7 +175,7 @@ func TestTheProxyHandsTheResponsesRoutesOwnClockToTheKeepersConfirm(t *testing.T
 				t.Fatalf("fixture: the first clock %q is not a time", first)
 			}
 			ping := firstMs + 1 // a free ping after the first request: the store keeps a clock only moving forward
-			apply.RecordCacheTouchAliasRoute(st, alias, ping, true, apply.RouteTag("r"))
+			apply.RecordCacheTouchAliasTier(st, alias, ping, true)
 			smu.Lock()
 			status = tc.status
 			smu.Unlock()

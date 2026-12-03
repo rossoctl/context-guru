@@ -38,7 +38,9 @@ alt=$(IFS='|'; echo "${PUBLIC[*]}")
 
 # Miss.Alertable has no caller outside its own package.
 if [ -d respfacts ] && grep -rqw 'Alertable' respfacts; then
-  if ! git grep -w -l 'Alertable' -- '*.go' ':!respfacts' | grep -q .; then
+  # A variable, not a pipe into grep -q: an early exit would kill the writer with SIGPIPE under pipefail.
+  alertable_users=$(git grep -w -l 'Alertable' -- '*.go' ':!respfacts' || true)
+  if [ -z "$alertable_users" ]; then
     perl -pi -e 's/\bAlertable\b/alertable/g' respfacts/*.go
   fi
 fi

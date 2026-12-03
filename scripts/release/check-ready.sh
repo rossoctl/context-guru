@@ -20,7 +20,11 @@
 #     request"). A PR opened before the CodeQL workflow existed (#945) has none; it needs a new
 #     push before it can merge. Without this check, an --admin merge bypasses the code-scanning
 #     rule with no sign (#943, #937, #944);
-#   - every commit on the PR has a Signed-off-by line (the DCO check needs it).
+#   - every commit on the PR has a Signed-off-by line (the DCO check needs it);
+#   - a PR that changes component code (a non-test .go file under components/) also changes a row
+#     file under docs/data-dependence/ ("Metadata first" in CLAUDE.md), or its body or a comment
+#     holds the line "Data dependence: no feature change" (any case), for a fix or refactor that
+#     changes no feature. A feature outside components/ is not detected: the owner judges it.
 # It does NOT check for a behavior change. The integrator reads the diff for that, and needs a
 # human developer's yes in words (RELEASING.md, step 2).
 #
@@ -93,6 +97,8 @@ done <<<"$runs"
 # a marker comment. The last marker decides. It must name the current head and say pass. A green heavy
 # CI run on this head (workflow_dispatch on the PR branch) is accepted instead.
 cbodies=$(api "the comments" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[].body')
+# The PR's files, renames under both names: the scope=none check and the data-dependence check use them.
+pfiles=$(api "the PR files" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)')
 waiver=$(printf '%s\n%s\n' "$(jq -r '.body // ""' <<<"$pj")" "$cbodies" | grep -ciE '^[[:space:]]*Local tests: waived \(owner rule\)[[:space:]]*$' || true)
 lt=$(printf '%s\n' "$cbodies" | grep -oE '<!-- local-tests sha=[0-9a-f]+ result=[a-z]+( tier=[0-9]+)?( scope=[a-z]+)? -->' | tail -1 || true)
 lsha=; [ -z "$lt" ] || lsha=$(sed -E 's/.*sha=([0-9a-f]+).*/\1/' <<<"$lt")
@@ -101,7 +107,7 @@ lsha=; [ -z "$lt" ] || lsha=$(sed -E 's/.*sha=([0-9a-f]+).*/\1/' <<<"$lt")
 if [ "${waiver:-0}" -gt 0 ] && [ "$lsha" != "$sha" ]; then
   echo "local tests: waived (owner rule)"
 elif [ -z "$lt" ]; then
-  heavy=$(printf '%s\n' "$runs" | awk -F'\t' '$3=="build-test" && $1=="completed" && $2=="success"{print "ok"; exit}')
+  heavy=$(awk -F'\t' '$3=="build-test" && $1=="completed" && $2=="success"{print "ok"; exit}' <<<"$runs")
   if [ "$heavy" = ok ]; then echo "local tests: none, but the heavy CI job passed on the head"
   else no "no local-tests comment (run scripts/dev/local-tests.sh $pr in the PR worktree)"; fi
 else
@@ -119,7 +125,6 @@ else
   elif [ -z "$lscope" ]; then no "the tier-2 local-tests marker has no scope= (run scripts/dev/local-tests.sh $pr again)"
   elif [ "$lscope" = none ]; then
     # scope=none claims the PR has no Go file. Check it against the PR's files (renames: both names).
-    pfiles=$(api "the PR files" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)')
     real=$(cd "$here" && ./../dev/tier2-steps.sh --classify <<<"$pfiles")
     if [ "$real" = none ]; then echo "local tests: pass at the head (tier 2, scope none)"
     else no "the local-tests marker says scope=none, but the PR changes files of scope $real (run scripts/dev/local-tests.sh $pr again)"; fi
@@ -131,7 +136,7 @@ fi
 # name. A missing run means no scan of this head reached the rule. It exists only on a PR to main,
 # where the workflow runs. There is no check of the alert list: the list for the merge ref includes
 # the alerts of main itself, and it is empty, not an error, for a merge ref with no analysis yet.
-cq=$(printf '%s\n' "$runs" | awk -F'\t' '$3=="CodeQL" && $4=="github-advanced-security"{print $1"/"$2; exit}')
+cq=$(awk -F'\t' '$3=="CodeQL" && $4=="github-advanced-security"{print $1"/"$2; exit}' <<<"$runs")
 case "$cq" in
   completed/success) echo "code scanning: CodeQL check run passed on the head" ;;
   "") no "no CodeQL check run on the head (the PR must target main; then push again, or close and reopen it, so the CodeQL workflow scans it)" ;;
@@ -144,6 +149,22 @@ esac
 unsigned=$(api "the commits" api --paginate "repos/$repo/pulls/$pr/commits" \
   --jq '.[] | select(.commit.message | test("Signed-off-by: ") | not) | .sha[0:12]')
 [ -z "$unsigned" ] || no "commits with no Signed-off-by: $(tr '\n' ' ' <<<"$unsigned")"
+
+# Data dependence: a PR that adds or changes a feature edits that feature's row file
+# (CLAUDE.md, "Metadata first"). Only component code is detected here; a fix or refactor that
+# changes no feature says so with the line "Data dependence: no feature change". Any file under
+# docs/data-dependence/ counts: the script does not check that it is the changed feature's own row.
+if grep -qE '^components/.*\.go$' <<<"$(grep -vE '_test\.go$' <<<"$pfiles")"; then
+  if grep -qE '^docs/data-dependence/' <<<"$pfiles"; then
+    echo "data dependence: the PR changes component code and a row file"
+  # A here-string, not a pipe: grep -q stops at the first match, the writer then dies of SIGPIPE, and
+  # pipefail turns that into "no line" exactly when the line is there (#1635).
+  elif grep -qiE '^[[:space:]]*Data dependence: no feature change[[:space:]]*$' <<<"$(printf '%s\n%s\n' "$(jq -r '.body // ""' <<<"$pj")" "$cbodies")"; then
+    echo "data dependence: the PR says it changes no feature"
+  else
+    no "the PR changes component code but no row file under docs/data-dependence/ (edit the feature's row, or add the line 'Data dependence: no feature change' for a fix or refactor)"
+  fi
+fi
 
 if [ "$fail" = 0 ]; then echo "READY (now read the diff for a behavior change)"; fi
 exit "$fail"
