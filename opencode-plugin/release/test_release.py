@@ -73,7 +73,7 @@ class Packager(Release):
     def test_the_tarball_has_the_plugin_and_the_installer_and_no_tests(self):
         with tarfile.open(self.tarball) as archive:
             names = archive.getnames()
-        for wanted in ("opencode-plugin/index.js", "opencode-plugin/tui.js", "opencode-plugin/README.md",
+        for wanted in ("opencode-plugin/index.js", "opencode-plugin/tui.js", "opencode-plugin/bypass.mjs", "opencode-plugin/README.md",
                        "opencode-plugin/scripts/install_opencode.py", "opencode-plugin/scripts/cg_service.py"):
             self.assertIn(wanted, names)
         for name in names:

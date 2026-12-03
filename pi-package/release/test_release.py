@@ -75,6 +75,7 @@ class Packager(Release):
         with tarfile.open(self.tarball) as archive:
             names = archive.getnames()
         for wanted in ("pi-package/package.json", "pi-package/README.md", "pi-package/extensions/context-guru.ts",
+                       "pi-package/extensions/bypass.mjs", "pi-package/extensions/bypass.d.mts",
                        "pi-package/scripts/install_pi.py", "pi-package/scripts/pi_plugin.py",
                        "pi-package/scripts/models_route.py", "pi-package/scripts/reset.sh",
                        "pi-package/scripts/cg_service.py"):

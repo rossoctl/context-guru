@@ -1,0 +1,135 @@
+// The bypass list: folders that context-guru must leave alone. A request from one of them, or from any
+// folder inside it, goes straight to the provider. Pi and OpenCode share one file, so a folder bypassed in
+// one host is bypassed in the other. The list is a privacy promise, so it fails closed: a list that exists
+// but cannot be read bypasses everything. A missing list is an empty list.
+//
+// The canonical source is host-common/bypass.mjs. The copies in pi-package/extensions/ and opencode-plugin/
+// are checked in and must be byte-identical (host-common/common_test.go checks it).
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+
+const LOCK_WAIT_MS = 2000;
+const LOCK_STALE_MS = 10_000;
+
+/** The list file: ${XDG_STATE_HOME:-~/.local/state}/context-guru/bypass.json */
+export function bypassPath(env = process.env) {
+  const base = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  return join(base, "context-guru", "bypass.json");
+}
+
+/** A missing file is { entries: [] }. Any other failure sets `error`, and the caller must fail closed. */
+export function readBypass(file) {
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return { entries: [] };
+    return { entries: [], error: `cannot read ${file}: ${err?.code ?? err?.message}` };
+  }
+  if (text.trim() === "") return { entries: [] };
+  try {
+    const doc = JSON.parse(text);
+    const list = doc?.entries;
+    if (!Array.isArray(list) || !list.every((e) => e && typeof e.path === "string" && e.path !== "")) {
+      throw new Error("entries must be a list of { path, added }");
+    }
+    return { entries: list.map((e) => ({ path: e.path, added: String(e.added ?? "") })) };
+  } catch (err) {
+    return { entries: [], error: `cannot read ${file}: ${err.message}` };
+  }
+}
+
+function resolveFolder(folder) {
+  try {
+    return realpathSync.native(folder);
+  } catch {
+    return resolve(folder);
+  }
+}
+
+const trimSep = (p) => (p.length > 1 && p.endsWith(sep) ? p.slice(0, -sep.length) : p);
+
+/** The entry that covers `path` (equal, or a parent on a folder boundary), or undefined. */
+function coveringEntry(entries, path) {
+  for (const e of entries) {
+    const root = trimSep(e.path);
+    if (path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)) return e.path;
+  }
+  return undefined;
+}
+
+export function bypassedBy(folder, read) {
+  if (read.error) return { bypassed: true, unreadable: true };
+  const by = coveringEntry(read.entries, trimSep(resolveFolder(folder)));
+  return by === undefined ? { bypassed: false } : { bypassed: true, by };
+}
+
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+function withLock(file, fn) {
+  const dir = dirname(file);
+  const lock = join(dir, "bypass.lock");
+  mkdirSync(dir, { recursive: true });
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+    }
+    try {
+      if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
+        rmdirSync(lock);
+        continue;
+      }
+    } catch {
+      continue; // the holder released it between our two calls
+    }
+    if (Date.now() >= deadline) throw new Error(`bypass list is locked (${lock}); try again`);
+    sleep(20);
+  }
+  try {
+    return fn();
+  } finally {
+    try { rmdirSync(lock); } catch { /* already removed as stale */ }
+  }
+}
+
+function write(file, entries) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ entries }, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, file);
+}
+
+function readOrThrow(file) {
+  const read = readBypass(file);
+  if (read.error) throw new Error(`bypass list is unreadable, not changing it: ${read.error}`);
+  return read.entries;
+}
+
+export function addBypass(file, folder, now) {
+  const path = trimSep(resolveFolder(folder));
+  return withLock(file, () => {
+    const entries = readOrThrow(file);
+    const by = coveringEntry(entries, path);
+    if (by !== undefined) return { result: by === path ? "already" : "covered", by };
+    write(file, [...entries, { path, added: now.toISOString() }]);
+    return { result: "added" };
+  });
+}
+
+export function removeBypass(file, folder) {
+  const path = trimSep(resolveFolder(folder));
+  return withLock(file, () => {
+    const entries = readOrThrow(file);
+    const kept = entries.filter((e) => trimSep(e.path) !== path);
+    if (kept.length < entries.length) {
+      write(file, kept);
+      return { result: "removed" };
+    }
+    const by = coveringEntry(entries, path);
+    return by === undefined ? { result: "not-listed" } : { result: "covered-by-parent", by };
+  });
+}
