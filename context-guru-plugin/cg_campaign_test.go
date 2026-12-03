@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -44,7 +43,7 @@ func campaignStub(t *testing.T) string {
 func runCampaign(t *testing.T, base string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("python3", append([]string{"scripts/cg.py", "cache-campaign"}, args...)...)
-	cmd.Env = append(os.Environ(), "NO_COLOR=1", "ANTHROPIC_BASE_URL="+base+"/anthropic")
+	cmd.Env = cleanEnv("NO_COLOR=1", "ANTHROPIC_BASE_URL="+base+"/anthropic")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %v\n%s", args, err, out)

@@ -1669,6 +1669,13 @@ def uninstall(args):
 # ---------------------------------------------------------------------------- main
 
 def main():
+    # Python 3.9 or later. This script uses str.removeprefix/removesuffix (3.9).
+    # An older interpreter fails with AttributeError part way through, so stop early with a clear line.
+    if sys.version_info < (3, 9):
+        sys.stderr.write(
+            "context-guru needs Python 3.9 or later; this interpreter is %d.%d\n"
+            % sys.version_info[:2])
+        return 1
     parser = argparse.ArgumentParser(prog="bob_plugin.py")
     commands = parser.add_subparsers(dest="command", required=True)
     install = commands.add_parser("setup")

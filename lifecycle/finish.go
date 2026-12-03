@@ -4,6 +4,7 @@ import (
 	"log/slog"
 
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/store"
@@ -32,6 +33,13 @@ type Fin struct {
 	// resolver the off-path run uses; nil keeps ThreadID.
 	ObserveSession func() string
 	ObserveThread  func(session string) thread.Result
+
+	// Compaction says the request is the client's own compaction (agent.IsClientCompaction). Learn is its
+	// key (compactionpoint.LearnKeyFor). Together they make one observation of the client's compaction point
+	// (#1629). Learner may be the zero value.
+	Compaction bool
+	Learn      compactionpoint.LearnKey
+	Learner    compactionpoint.Learner
 
 	// Touch hands the finished request to the keep-alive. It runs first.
 	Touch func()
@@ -67,6 +75,13 @@ func Finish(f Fin) {
 	failOpen("warm question", func() { offload.ResolveWarmQuestion(f.Session, f.ThreadID, f.Forwarded, f.CacheRead) })
 	if f.Counters != nil {
 		failOpen("counters", f.Counters)
+	}
+	// The billed input of the turn before a client compaction is one observation of where the client compacts.
+	// It is read here, before this turn's own figure replaces it. A failed forward is not an observation.
+	if f.Compaction && f.Forwarded {
+		failOpen("learned compaction point", func() {
+			f.Learner.Observe(f.Store, f.Learn, apply.LastBilledInput(f.Store, f.Session, f.ThreadID))
+		})
 	}
 	if !f.UsageOK {
 		return

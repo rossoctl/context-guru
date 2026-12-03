@@ -77,6 +77,10 @@ func TestLimitsEveryConstructorKeepsTheLegacyPair(t *testing.T) {
 		add("bob set", p, ok)
 		p, ok = Codex{Limit: "150000"}.Resolve(w)
 		add("codex", p, ok)
+		ac := ClaudeCode{Read: true}
+		p, ok = ac.Assume("claude-opus-5", w)
+		add("claude assumed", p, ok)
+		add("recorded assumed", Recorded("claude-opus-5", 367_000, string(ClaudeAssumed)), true)
 		add("operator", Resolve("claude-opus-5", 300_000, w), true)
 		add("table haiku", For("claude-haiku-4-5"), true)
 		add("table opus", For("claude-opus-5"), true)
@@ -84,6 +88,9 @@ func TestLimitsEveryConstructorKeepsTheLegacyPair(t *testing.T) {
 		add("recorded configured", Recorded("claude-opus-5", 250_000, string(Configured)), true)
 		add("recorded client default", Recorded("claude-opus-5", 250_000, string(ClientDefault)), true)
 		add("recorded none", Recorded("claude-opus-5", 0, ""), true)
+		add("recorded learned", Recorded("claude-opus-5", 367_000, string(Learned)), true)
+		lp, lok := Learner{}.Point(learnedKV(), LearnKey{Client: ClientClaude, Model: "claude-opus-5", Version: "1"}, w)
+		add("learned", lp, lok)
 		add("zero", Point{}, true)
 	}
 	if len(pts) < 30 {
@@ -105,4 +112,14 @@ func TestLimitsEveryConstructorKeepsTheLegacyPair(t *testing.T) {
 			}
 		}
 	}
+}
+
+// learnedKV holds a learned record for the constructor test above.
+func learnedKV() KV {
+	kv := &memKV{}
+	l := Learner{}
+	for i := 0; i < 3; i++ {
+		l.Observe(kv, LearnKey{Client: ClientClaude, Model: "claude-opus-5", Version: "1"}, 367_000)
+	}
+	return kv
 }

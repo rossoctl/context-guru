@@ -30,6 +30,9 @@ v1 `server()` export (`config` and `chat.headers` hooks), and OpenCode 2 calls t
 export (provider, command, and session-hook domains). Older OpenCode 1.x releases that only
 accept a function default export are not supported.
 
+**Requirement: Python 3.9 or later.** `install_opencode.py` needs it and stops with a clear message
+on an older Python.
+
 The easy way, on macOS or Linux: run this in a terminal.
 
 ```sh

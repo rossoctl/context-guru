@@ -474,8 +474,8 @@ func (c EventsConfig) validate() error {
 	if strings.TrimSpace(c.Endpoint) == "" {
 		return fmt.Errorf("config: events: endpoint is required when events.enabled is true")
 	}
-	if err := checkEventsEndpoint(c.Endpoint); err != nil {
-		return err
+	if err := CheckCollectorURL(c.Endpoint); err != nil {
+		return fmt.Errorf("config: events: %w", err)
 	}
 	if strings.TrimSpace(c.HashKeyFile) == "" {
 		return fmt.Errorf("config: events: hash_key_file is required when events.enabled is true " +
@@ -487,12 +487,14 @@ func (c EventsConfig) validate() error {
 	return nil
 }
 
-// checkEventsEndpoint accepts an https URL, and http only for a loopback host, so the bearer token
-// never crosses the network in clear text. It mirrors metricspush's own URL rule.
-func checkEventsEndpoint(raw string) error {
+// CheckCollectorURL accepts an https URL, and http only for a loopback host, so a bearer token
+// never crosses the network in clear text (R44). Exported so every host-side exporter
+// (proxyapp/metricspush, proxyapp/eventsexport) shares one copy of this rule instead of each
+// keeping its own.
+func CheckCollectorURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("config: events: %q is not a collector URL", raw)
+		return fmt.Errorf("%q is not a collector URL", raw)
 	}
 	switch u.Scheme {
 	case "https":
@@ -502,7 +504,7 @@ func checkEventsEndpoint(raw string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("config: events: the collector URL must use https (http only for a loopback host): %q", raw)
+	return fmt.Errorf("the collector URL must use https (http only for a loopback host): %q", raw)
 }
 
 // ObserveConfig is the `observe:` block.

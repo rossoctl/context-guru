@@ -75,7 +75,7 @@ type compactRow struct {
 	// TokensBefore is our own tokenizer's count of the message text. Used ONLY to detect a
 	// client-side compaction (a drop), never as a fraction of the window.
 	TokensBefore int64
-	// CPoint and CPointSource are the user's own C on this row (#948); 0 and "" when the table set it.
+	// CPoint and CPointSource are an absolute client-side C on this row (#948); 0 and "" when the table set it.
 	CPoint       int
 	CPointSource string
 	// Billed is what the provider counted as input: fresh + cache read + cache write. The
@@ -1129,7 +1129,7 @@ type ClientCeilingUsed struct {
 	Frac float64 `json:"frac"`
 	// SpanFrac is what that ceiling produced for this model: `frac - fill_frac`.
 	SpanFrac float64 `json:"span_frac"`
-	// Provenance is "measured", "assumed", "configured", "client_default", "operator" or "window_fallback". A measured ceiling came
+	// Provenance is "measured", "assumed", "configured", "client_default", "learned", "claude_assumed", "operator" or "window_fallback". A measured ceiling came
 	// from watching a real client compact, in billed tokens. A configured one is the user's own client
 	// setting (#948), taken as billed tokens at a factor of 1.0 that is not measured. The others did not, and an assumed ceiling that is too high
 	// makes the span too wide and OVER-reports.

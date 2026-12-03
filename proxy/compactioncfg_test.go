@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -93,20 +94,24 @@ func TestCompactionPointForUsesTheStartupReadInLocalClaudeCodeOnly(t *testing.T)
 	body := []byte(`{"model":"claude-opus-5"}`)
 	cc := reqWithAgent("claude-cli/2.1.319 (external, cli)")
 	h := &Handler{opts: Options{ClaudeCompact: compactionpoint.ClaudeCode{EnvWindow: "200k"}}}
-	if p := h.compactionPointFor(cc, identify(cc), body, 1_000_000); p.Source != compactionpoint.Configured || p.Tokens(1_000_000) != 167_000 {
+	if p := h.compactionPointFor(cc, identify(cc), body, 1_000_000, nil, ""); p.Source != compactionpoint.Configured || p.Tokens(1_000_000) != 167_000 {
 		t.Errorf("local claude code: %+v", p)
 	}
 	// Codex, Bob, an unknown client and no User-Agent get the table.
 	for _, ua := range []string{"codex_cli_rs/0.160.0", "bob/1.2", "curl/8", ""} {
-		if p := h.compactionPointFor(reqWithAgent(ua), identify(reqWithAgent(ua)), body, 1_000_000); p.Source != compactionpoint.Assumed {
+		if p := h.compactionPointFor(reqWithAgent(ua), identify(reqWithAgent(ua)), body, 1_000_000, nil, ""); p.Source != compactionpoint.Assumed {
 			t.Errorf("agent %q: %+v, want the table", ua, p)
 		}
 	}
 	hosted := &Handler{opts: Options{ClaudeCompact: compactionpoint.ClaudeCode{EnvWindow: "200k"}, Tenants: &TenantSource{}}}
-	if p := hosted.compactionPointFor(cc, identify(cc), body, 1_000_000); p.Source != compactionpoint.Assumed {
+	// A hosted proxy has no user setting. It assumes Claude Code's default cap (#1629).
+	if p := hosted.compactionPointFor(cc, identify(cc), body, 1_000_000, nil, ""); p.Source != compactionpoint.ClaudeAssumed || p.Tokens(1_000_000) != 367_000 {
 		t.Errorf("hosted: %+v", p)
 	}
-	if p := (&Handler{}).compactionPointFor(cc, identify(cc), body, 1_000_000); p.Source != compactionpoint.Assumed {
+	if p := hosted.compactionPointFor(reqWithAgent("curl/8"), identify(reqWithAgent("curl/8")), body, 1_000_000, nil, ""); p.Source != compactionpoint.Assumed {
+		t.Errorf("hosted, another client: %+v", p)
+	}
+	if p := (&Handler{}).compactionPointFor(cc, identify(cc), body, 1_000_000, nil, ""); p.Source != compactionpoint.Assumed {
 		t.Errorf("nothing set: %+v", p)
 	}
 }
@@ -234,27 +239,27 @@ func TestCompactionPointForBobAndCodex(t *testing.T) {
 		return r
 	}
 	// Our window 1M, Bob's window not seen: 0.5 x 200,000.
-	if p := h.compactionPointFor(req("bobshell/1.0.3"), identify(req("bobshell/1.0.3")), body, 1_000_000); p.Source != compactionpoint.ClientDefault || p.Tokens(1_000_000) != 100_000 {
+	if p := h.compactionPointFor(req("bobshell/1.0.3"), identify(req("bobshell/1.0.3")), body, 1_000_000, nil, ""); p.Source != compactionpoint.ClientDefault || p.Tokens(1_000_000) != 100_000 {
 		t.Errorf("bob, window not seen: %+v", p)
 	}
 	h.noteBobModelInfo([]byte(`{"data":[{"model_name":"claude-opus-5","model_info":{"max_input_tokens":400000}},{"model_name":"x","model_info":{}}]}`))
-	if p := h.compactionPointFor(req("bobshell/1.0.3"), identify(req("bobshell/1.0.3")), body, 1_000_000); p.Tokens(1_000_000) != 200_000 {
+	if p := h.compactionPointFor(req("bobshell/1.0.3"), identify(req("bobshell/1.0.3")), body, 1_000_000, nil, ""); p.Tokens(1_000_000) != 200_000 {
 		t.Errorf("bob, window seen 400k: %+v", p)
 	}
 	// A model with no entry in the info response keeps the fallback.
-	if p := h.compactionPointFor(req("bobshell/1.0.3"), identify(req("bobshell/1.0.3")), []byte(`{"model":"other"}`), 1_000_000); p.Tokens(1_000_000) != 100_000 {
+	if p := h.compactionPointFor(req("bobshell/1.0.3"), identify(req("bobshell/1.0.3")), []byte(`{"model":"other"}`), 1_000_000, nil, ""); p.Tokens(1_000_000) != 100_000 {
 		t.Errorf("bob, model not in info: %+v", p)
 	}
-	if p := h.compactionPointFor(req("codex_cli_rs/0.160.0"), identify(req("codex_cli_rs/0.160.0")), body, 272_000); p.Source != compactionpoint.Configured || p.Tokens(272_000) != 150_000 {
+	if p := h.compactionPointFor(req("codex_cli_rs/0.160.0"), identify(req("codex_cli_rs/0.160.0")), body, 272_000, nil, ""); p.Source != compactionpoint.Configured || p.Tokens(272_000) != 150_000 {
 		t.Errorf("codex: %+v", p)
 	}
 	for _, ua := range []string{"curl/8", "bobcat/1.0", "my-bob-tool/2", "xcodex/1", ""} {
-		if p := h.compactionPointFor(req(ua), identify(req(ua)), body, 1_000_000); p.Source != compactionpoint.Assumed {
+		if p := h.compactionPointFor(req(ua), identify(req(ua)), body, 1_000_000, nil, ""); p.Source != compactionpoint.Assumed {
 			t.Errorf("UA %q must use the table: %+v", ua, p)
 		}
 	}
 	h.opts.Tenants = &TenantSource{}
-	if p := h.compactionPointFor(req("bobshell/1.0.3"), identify(req("bobshell/1.0.3")), body, 1_000_000); p.Source == compactionpoint.ClientDefault {
+	if p := h.compactionPointFor(req("bobshell/1.0.3"), identify(req("bobshell/1.0.3")), body, 1_000_000, nil, ""); p.Source == compactionpoint.ClientDefault {
 		t.Error("hosted proxy must read nothing")
 	}
 }
@@ -317,5 +322,84 @@ func TestReadBobCompactAcceptsADotElementInTheSystemPath(t *testing.T) {
 	env := envOf(map[string]string{"BOB_SHELL_CLI_SYSTEM_SETTINGS_PATH": dir + "/./s.json"})
 	if b := ReadBobCompact(env, ""); b.Threshold != "0.7" {
 		t.Errorf("got %+v", b)
+	}
+}
+
+// Options.ClaudeReader reaches Settings.Pick: the point comes from the reader and not from the fixed
+// ClaudeCompact value, and a file change shows after the gate time (#1629).
+func TestOptionsClaudeReaderReachesThePick(t *testing.T) {
+	home := t.TempDir()
+	writeCfg(t, filepath.Join(home, ".claude", "settings.json"), `{"autoCompactWindow":"300000"}`)
+	reader := NewClaudeReader(envOf(nil), home)
+	clk := time.Unix(2_000_000, 0)
+	reader.Now = func() time.Time { return clk }
+	// ClaudeCompact says 200k. The reader must win over it.
+	h := &Handler{opts: Options{ClaudeReader: reader, ClaudeCompact: compactionpoint.ClaudeCode{EnvWindow: "200k"}}}
+	cc := reqWithAgent("claude-cli/2.1.334 (external, cli)")
+	body := []byte(`{"model":"claude-opus-5"}`)
+	p := h.compactionPointFor(cc, identify(cc), body, 1_000_000, nil, "")
+	want, _ := compactionpoint.ClaudeCode{SettingsWindow: "300000"}.Resolve("claude-opus-5", 1_000_000)
+	if p.Source != compactionpoint.Configured || p.Tokens(1_000_000) != want.Tokens(1_000_000) {
+		t.Fatalf("the reader's file did not reach Pick: %+v", p)
+	}
+	writeCfg(t, filepath.Join(home, ".claude", "settings.json"), `{"autoCompactWindow":"500000"}`)
+	if q := h.compactionPointFor(cc, identify(cc), body, 1_000_000, nil, ""); q.Tokens(1_000_000) != p.Tokens(1_000_000) {
+		t.Errorf("inside the gate the old value stays: %+v", q)
+	}
+	clk = clk.Add(compactionpoint.RereadAfter)
+	if q := h.compactionPointFor(cc, identify(cc), body, 1_000_000, nil, ""); q.Tokens(1_000_000) == p.Tokens(1_000_000) {
+		t.Errorf("after the gate the new file is read: %+v", q)
+	}
+}
+
+// THE ROW, read back from the database (#1629). A request of a Claude Code model with a native 1M
+// window and no setting stores the assumed C.
+func TestRowStoresTheAssumedPoint(t *testing.T) {
+	agg := metrics.NewAggregator()
+	cfg, err := config.LoadBytes([]byte("preset: conservative\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe, err := cfg.Build(agg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := dash.NewRecorder(dash.Options{DBPath: t.TempDir() + "/d.db", BatchSize: 1, FlushInterval: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rec.Close() })
+	st := store.NewMemory(store.Options{})
+	h := New(pipe, st, agg, Options{
+		Preset: cfg.Preset, Dashboard: rec, Prices: fixedPricer{},
+		// An empty temp home and no files: the user changed nothing.
+		ClaudeReader: &compactionpoint.ClaudeReader{Getenv: envOf(nil), Home: t.TempDir(), GOOS: "linux",
+			Open: func(string) (fs.File, error) { return nil, fs.ErrNotExist }},
+		Windows: fixedWin(1_000_000),
+	})
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+	sess := fmt.Sprintf("assumed-row-%d", time.Now().UnixNano())
+	post := func() {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/compact?provider=anthropic",
+			strings.NewReader(string(anthropicRequest("claude-opus-5"))))
+		req.Header.Set("User-Agent", "claude-cli/2.1.334 (external, cli)")
+		req.Header.Set("x-context-guru-session", sess)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	rows := func(n int64) []*dash.Event {
+		waitForRows(t, rec, n)
+		page, _ := rec.DB().Requests(dash.Filter{}, 0, 10)
+		return page.Requests
+	}
+	post()
+	first := rows(1)[0]
+	if first.CompactionPoint != 367_000 || first.CompactionPointSource != string(compactionpoint.ClaudeAssumed) {
+		t.Fatalf("first row: %d %q", first.CompactionPoint, first.CompactionPointSource)
 	}
 }

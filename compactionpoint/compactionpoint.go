@@ -119,6 +119,14 @@ const (
 	// used (see Bob, #963). Like Configured it is an absolute number in billed tokens and it is
 	// stored on the request row.
 	ClientDefault Source = "client_default"
+	// Learned: the proxy saw this client compact, three times or more, at about this billed input (#1629). Like
+	// Configured it is an absolute number in billed tokens and it is stored on the request row. It ranks
+	// below a setting and above the operator's table (see Learner).
+	Learned Source = "learned"
+	// ClaudeAssumed: the user changed nothing, and the library assumes Claude Code 2.1.334's cap of a
+	// native 1M window (N, 400,000 by default). It is an absolute number in billed tokens, and it is
+	// stored on the request row like Configured. It is a guess, not a measurement (assumed.go).
+	ClaudeAssumed Source = "claude_assumed"
 	// Operator: the operator stated it per model in the MODEL_PRICES table (compaction_point, billed
 	// tokens). It beats the bootstrap table. It is a statement, not an observation: the operator owns it.
 	Operator Source = "operator"
@@ -161,7 +169,7 @@ func (p Point) FromClient() bool {
 // IsClientSource is the ONE rule for "this source carries an absolute C that a row stores". The
 // request-row writer and the dash walks use it.
 func IsClientSource(src string) bool {
-	return Source(src) == Configured || Source(src) == ClientDefault
+	return Source(src) == Configured || Source(src) == ClientDefault || Source(src) == Learned || Source(src) == ClaudeAssumed
 }
 
 // table is matched by SUBSTRING against the normalized model id, LONGEST pattern first, so
@@ -229,8 +237,8 @@ func For(model string) Point {
 
 // Recorded rebuilds the Point a request row carries: the absolute C in billed tokens and the
 // source it had when the row was written (#948, #963). A row with no recorded client value gets the
-// table's answer for its model, so an old row reads as before. Only a Configured or ClientDefault
-// row has an absolute C; the table value scales with the window and is better re-read from the table.
+// table's answer for its model, so an old row reads as before. Only a Configured, ClientDefault,
+// ClaudeAssumed row has an absolute C; the table value scales with the window and is better re-read from the table.
 func Recorded(model string, abs int, src string) Point {
 	switch Source(src) {
 	case Configured:
@@ -242,6 +250,16 @@ func Recorded(model string, abs int, src string) Point {
 		if abs > 0 {
 			return Point{Abs: abs, Source: ClientDefault,
 				Note: "the client's own default auto-compact threshold, recorded on the request row"}
+		}
+	case ClaudeAssumed:
+		if abs > 0 {
+			return Point{Abs: abs, Source: ClaudeAssumed,
+				Note: "the assumed Claude Code threshold for a native 1M window, recorded on the request row"}
+		}
+	case Learned:
+		if abs > 0 {
+			return Point{Abs: abs, Source: Learned,
+				Note: "learned from the client's own compactions, recorded on the request row"}
 		}
 	}
 	return For(model)

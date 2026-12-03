@@ -1,6 +1,7 @@
 package compactionpoint
 
 import (
+	"fmt"
 	"io/fs"
 	"sync"
 	"testing"
@@ -105,9 +106,10 @@ func TestClaudeReaderRereadsAfterFiveMinutes(t *testing.T) {
 	if got := r.Get("").SettingsWindow; got != "500k" {
 		t.Errorf("after 5 minutes: %q", got)
 	}
+	n = opens
 	clk.add(-time.Hour) // a clock that goes back reads again, never serves a stale value forever
-	if got := r.Get(""); got.SettingsWindow != "500k" {
-		t.Errorf("clock back: %+v", got)
+	if got := r.Get(""); got.SettingsWindow != "500k" || opens == n {
+		t.Errorf("clock back: %+v, opens %d vs %d", got, opens, n)
 	}
 	var nilReader *ClaudeReader
 	if got := nilReader.Get(""); got.SettingsWindow != "" {
@@ -121,5 +123,18 @@ func TestPickUsesTheReader(t *testing.T) {
 	p, ok := Settings{ClaudeReader: r}.Pick(ClientClaude, "claude-opus-5", 1_000_000, nil)
 	if !ok || p.Tokens(1_000_000) != 167_000 {
 		t.Errorf("%+v %v", p, ok)
+	}
+}
+
+func TestDropInsPastTheFirstBlockOfEntriesAreRead(t *testing.T) {
+	fsys := fstest.MapFS{}
+	for i := 0; i < 300; i++ {
+		fsys[fmt.Sprintf("etc/claude-code/managed-settings.d/%03d.json", i)] = file(`{}`)
+	}
+	// The last file in name order sets the window. It is the 301st entry.
+	fsys["etc/claude-code/managed-settings.d/999.json"] = file(`{"autoCompactWindow":"250k"}`)
+	c := ReadClaudeIn(envOf(nil), "", "linux", "", mapOpen(fsys, nil))
+	if c.SettingsWindow != "250k" {
+		t.Errorf("a drop-in past the 256th entry was not read: %+v", c)
 	}
 }

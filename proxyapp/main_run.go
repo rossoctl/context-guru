@@ -757,13 +757,19 @@ func Main(hooks Hooks) {
 	// the file metricspush already wrote), so one process reports one instance id to both exporters.
 	// SCOPE: Sub-plan A builds the scaffold only; eventsEmitter is constructed but nothing emits
 	// through it yet. Sub-plan C wires Emitter.Request/Ping/Signal.
+	eventsInstanceIDValue := ""
+	if cfg.Events.Enabled {
+		// Only read (and, on first run, create) the persisted machine-id file when the stream is
+		// actually on; an idle `events.enabled: false` proxy must not touch disk for this.
+		eventsInstanceIDValue = eventsInstanceID(*dashDB)
+	}
 	eventsEmitter, stopEvents, err := eventsexport.Start(context.Background(), eventsexport.Config{
 		Enabled:     cfg.Events.Enabled,
 		Endpoint:    cfg.Events.Endpoint,
 		Token:       cfg.Events.Token,
 		HashKeyFile: cfg.Events.HashKeyFile,
 		HashKeyID:   cfg.Events.HashKeyID,
-		InstanceID:  eventsInstanceID(*dashDB),
+		InstanceID:  eventsInstanceIDValue,
 		Kind:        "context-guru",
 		Version:     buildinfo.Version,
 	})

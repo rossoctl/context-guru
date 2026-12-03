@@ -39,7 +39,7 @@ infrastructure the components sit on.
 | `thread/` | tells apart the threads of one session (main agent, subagents, forks): `Tracker.Resolve` (agent header, then prefix continuity, then the session), `Key`, `AgentThread`, `ValidHeaderID`, `IsAgentCompaction`. A host sets `apply.Opts.ThreadOf` from it; see that field for the host contract |
 | `reqfacts/` | the facts a request states: `Meta` (`MetaFromBody`) and `Lifecycle` (`ScanLifecycle`). `dash.Meta` and `dash.LifecycleReq` are aliases of them |
 | `respfacts/` | the facts a response states, from a body or a stream: usage (`ParseUsage`, `ParseSSEUsage`) and the reason a usage reading is missing (`Miss`) |
-| `compactionpoint/` | where a client compacts its own context, by client and model: `Point`, `For`, `Resolve`. Read by `components/offload`; `lifecycle.ResolveCompactionPoint` returns it. `ClientOf` maps an `agent.Client` to the client the point keys on. See [Compaction point and rates for a host](#compaction-point-and-rates-for-a-host) |
+| `compactionpoint/` | where a client compacts its own context, by client, model and route: `Point`, `For`, `Resolve`, and `Learner` (the point learned from the client's own compactions). Read by `components/offload`; `lifecycle.ResolveCompactionPoint` returns it. `ClientOf` maps an `agent.Client` to the client the point keys on. See [Compaction point and rates for a host](#compaction-point-and-rates-for-a-host) |
 | `providerusage/` | the billed token tiers of one response (fresh, cache read, cache write by lifetime): `Parse`, `Tiers`. Returned by `respfacts`; read by `keepalive` and `cheapmodel` |
 | `waitcause/` | what a thread waits for after a reply (a person, a tool, a subagent): `Tracker`, `Scan`, `ClassifyWaitingFor`. `keepalive` and `campaign` read it, and a host feeds it |
 | `adjudicate/` | the in-band tool the cheap model answers through: `ToolName`, the tool definition, and the stray-call answer (`StrayAnswer`, `ResponseCallIDs`). Used by `accwire`, `cheapmodel` and `inband` |
@@ -587,7 +587,8 @@ own settings and the request to two library entry points, then sets the result o
    - `BobWindow`: Bob's own window for a model, or `nil`.
    - `Operator`: the `modelinfo.Resolver` with the operator's `compaction_point`, or `nil`.
    - `For(ctx, cl, model, window) compactionpoint.Point`: `cl` is `agent.Identify(headers)`. The order is the
-     user's setting for that client, then the operator's value, then the built-in table.
+     user's setting for that client, then the point learned from the client's own compactions (`Learned`, #1629), then the operator's value, then the assumption for a Claude Code model with a native 1M window (`ClaudeAssumed`, #1629), then the built-in table.
+   - `LearnStore`, `Route`, `Learner`: the tenant's store, `lifecycle.LearnRoute(provider, upstreamPath)` and the clock. Nil learns nothing. On the write side, set `Fin.Compaction`, `Fin.Learn` (`compactionpoint.LearnKeyFor`) from the flag chat worked out once on the original body (`agent.IsClientCompaction`).
    - Set `Opts.CompactionPoint = p.Tokens(window)` and `Opts.CompactionPointSource = string(p.Source)` and `Opts.CompactionPointKind = p.Kind()`.
    After the run, `Trace.Limits.ForAccountant()` gives the `RequestMeta.Window` and `RequestMeta.CompactionPoint` for the accountant. Copy both and add no rule.
 2. **Rates.** Call `self, byModel := lifecycle.RequestRates(selfCtx, forCtx, pricer, model)`. Set

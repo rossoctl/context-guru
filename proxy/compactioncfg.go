@@ -13,6 +13,7 @@ import (
 	"github.com/rossoctl/context-guru/agent/bob"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/lifecycle"
+	"github.com/rossoctl/context-guru/store"
 )
 
 // The user's own Claude Code auto-compact settings (#948).
@@ -81,7 +82,11 @@ var hostOpen compactionpoint.Open = func(path string) (fs.File, error) {
 // first, the same style as the table in compactionpoint.For. So a key for claude-opus-5 also applies
 // to a newer id that contains it (claude-opus-5-1). That is the client's own rule too: its canonical
 // model name matches dated and variant spellings.
-func (h *Handler) compactionPointFor(r *http.Request, cl agent.Client, body []byte, window int) compactionpoint.Point {
+//
+// LEARNED (#1629). learn is the tenant's store, and route names the provider and the wire. With the
+// store the library may use a point it learned from the client's own compactions. A hosted proxy passes
+// the tenant's own store, so nothing crosses tenants. nil learns nothing.
+func (h *Handler) compactionPointFor(r *http.Request, cl agent.Client, body []byte, window int, learn store.Store, route string) compactionpoint.Point {
 	ctx := context.Background()
 	if r != nil {
 		ctx = r.Context()
@@ -92,6 +97,8 @@ func (h *Handler) compactionPointFor(r *http.Request, cl agent.Client, body []by
 		Settings:     compactionpoint.Settings{Claude: h.opts.ClaudeCompact, ClaudeReader: h.opts.ClaudeReader, Bob: h.opts.BobCompact, Codex: h.opts.CodexCompact},
 		BobWindow:    h.bobWindow,
 		Operator:     h.opts.Windows,
+		LearnStore:   learn,
+		Route:        route,
 	}.For(ctx, cl, gjson.GetBytes(body, "model").String(), window)
 }
 

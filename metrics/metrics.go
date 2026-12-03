@@ -829,6 +829,9 @@ type Snapshot struct {
 	// one leaves that thread with nothing to ask over, so a later no_prefix there is the cap, not a
 	// first turn
 	PrefixStashOversized int64 `json:"prefix_stash_oversized"`
+	// CompactionLearnedDisagree counts requests where the point learned from the client's own compactions
+	// differed from its setting by more than 10%. The setting was used (#1629).
+	CompactionLearnedDisagree int64 `json:"compaction_learned_disagree"`
 	// cache_aware_summarizer splice anchors (#723): a breakpoint written on the last kept tool_result
 	// after a splice, one skipped because the request already had 4 breakpoints, and one whose
 	// tool_result the rebuilt body did not contain

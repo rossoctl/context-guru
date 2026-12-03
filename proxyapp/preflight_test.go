@@ -25,14 +25,22 @@ func installSH(t *testing.T, script string, args ...string) string {
 		t.Fatal(err)
 	}
 	const cut = `case "${1:-preflight}" in`
-	if !strings.Contains(string(b), cut) {
+	idx := strings.Index(string(b), cut)
+	if idx < 0 {
 		t.Fatalf("install.sh no longer dispatches on %q, so this test cannot source it", cut)
 	}
+	// Write the cut script (everything before the dispatcher) to a real file and source that.
+	// bash 3.2 silently does nothing when it sources a process substitution (`source <(...)`),
+	// so the functions would never be defined. A real file works on bash 3.2 and bash 5.
+	cutSH := filepath.Join(t.TempDir(), "install-funcs.sh")
+	if err := os.WriteFile(cutSH, b[:idx], 0o600); err != nil {
+		t.Fatal(err)
+	}
 	prelude := `set -euo pipefail
-source <(sed '/^` + cut + `/,$d' "$CG_INSTALL_SH")
+source "$CG_INSTALL_FUNCS"
 `
 	cmd := exec.Command("bash", append([]string{"-c", prelude + script, "install.sh"}, args...)...)
-	cmd.Env = append(os.Environ(), "CG_INSTALL_SH="+src)
+	cmd.Env = append(os.Environ(), "CG_INSTALL_FUNCS="+cutSH)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("bash: %v\n%s", err, out)

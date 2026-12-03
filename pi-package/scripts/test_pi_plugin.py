@@ -1216,7 +1216,11 @@ class StrategiesFromTheProxy(Sandbox):
     def test_setup_on_a_proxy_that_cannot_list_refuses_a_named_strategy_and_writes_nothing(self):
         binary = self.fake('[ "$1" = --version ] && { echo "context-guru-proxy 0.7.0 (commit x)"; exit 0; }\nexit 1\n')
         # The person names the binary (D2: setup takes no other binary that it did not download).
-        self.enterContext(mock.patch.dict(os.environ, {"CONTEXT_GURU_BIN": binary}))
+        # start()/addCleanup, not enterContext: enterContext needs Python 3.11, and the rest of
+        # this suite needs only 3.9.
+        bin_env = mock.patch.dict(os.environ, {"CONTEXT_GURU_BIN": binary})
+        bin_env.start()
+        self.addCleanup(bin_env.stop)
         for argv in (("setup", "--plan"), ("setup", "--i-consent-to-traffic-interception")):
             code, facts = self.run_main(*argv)
             self.assertEqual((code, facts["result"], facts["reason"]), (2, "refused", "proxy_too_old"))
@@ -1907,6 +1911,17 @@ class ConfigureUnchanged(Sandbox):
         code, facts, start = self.configure("--preset", "high")
         self.assertEqual((code, facts["result"]), (0, "configured"))
         start.assert_called_once()
+
+class PythonVersionGuard(unittest.TestCase):
+    def test_an_old_python_stops_early_with_a_clear_line(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "version_info", (3, 8, 0)), \
+                mock.patch.object(sys, "argv", ["pi_plugin.py", "setup"]), \
+                contextlib.redirect_stderr(err):
+            code = pi_plugin.main()
+        self.assertEqual(code, 1)
+        self.assertIn("context-guru needs Python 3.9 or later", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

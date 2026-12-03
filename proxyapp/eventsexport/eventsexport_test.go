@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
 // TestStartDisabledIsNoop: with Enabled false, Start makes no connection, returns a nil Emitter and a
@@ -126,11 +128,14 @@ func TestStartEnabledBuildsEmitterAndExports(t *testing.T) {
 	}
 
 	var c capture
-	select {
-	case c = <-got:
-	case <-time.After(5 * time.Second):
-		t.Fatal("collector received no export on shutdown")
-	}
+	testutil.WaitFor(t, "collector received an export on shutdown", func() bool {
+		select {
+		case c = <-got:
+			return true
+		default:
+			return false
+		}
+	})
 	if c.path != "/v1/logs" {
 		t.Errorf("path = %q, want /v1/logs", c.path)
 	}
