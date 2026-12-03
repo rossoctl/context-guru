@@ -17,10 +17,10 @@ import (
 
 // The user's own Claude Code auto-compact settings (#948).
 //
-// WHEN IT IS READ: ONCE, when the proxy starts, in local mode only (cmd/context-guru-proxy calls
-// ReadClaudeCompact and hands the result to Options.ClaudeCompact). It is held in memory for the
-// life of the proxy. A setting changed while the proxy runs takes effect at the next proxy restart.
-// No per-session or per-request report, no stored copy: nothing to purge.
+// WHEN IT IS READ: in local mode only. proxyapp hands Options.ClaudeReader to the proxy. The
+// library re-reads env and files when the last read is 5 minutes old or older (#1629), so a setting
+// changed while the proxy runs applies after at most 5 minutes. Options.ClaudeCompact is a fixed
+// value, used when no reader is set. No per-request report, no stored copy: nothing to purge.
 //
 // WHERE: the host, because only the host can read the user's files and env. The rule that turns the
 // raw values into C stays in compactionpoint (ClaudeCode.Resolve), which never imports
@@ -31,10 +31,11 @@ import (
 // Code session that started it. That is the env of ONE session: a later session with other values
 // does not change a running proxy. A proxy started by hand reads the env of that shell.
 //
-// WHICH FILES (the sources the client reads, verified on claude 2.1.319): the user settings file
+// WHICH FILES (the sources the client reads, user and legacy files verified on claude 2.1.319; managed files and order on the 2.1.334 bundle): the user settings file
 // ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json, and the legacy global config
-// ${CLAUDE_CONFIG_DIR:-~}/.claude.json for autoCompactEnabled. Project settings files depend on the
-// directory the client runs in, which the proxy does not know, so they are NOT read.
+// ${CLAUDE_CONFIG_DIR:-~}/.claude.json for autoCompactEnabled, and the managed settings. Project and
+// local settings files need the client's working directory, which no request carries, so they are
+// not read. See compactionpoint.ReadClaudeIn.
 
 // ClaudeCompactOffEnv turns the start-up read off ("off", "0" or "false"). C then comes from the
 // table.
@@ -44,6 +45,13 @@ const ClaudeCompactOffEnv = compactionpoint.OffEnv
 // injected for tests. It never fails: an unreadable or odd file is skipped (fail open).
 func ReadClaudeCompact(getenv func(string) string, home string) compactionpoint.ClaudeCode {
 	return compactionpoint.ReadClaude(getenv, home, hostOpen)
+}
+
+// NewClaudeReader gives the settings reader of a local host (#1629). The library re-reads the
+// files at most once in 5 minutes, so a setting changed with /autocompact applies without a restart.
+// This is wiring only: the files, their order and the gate are in compactionpoint.
+func NewClaudeReader(getenv func(string) string, home string) *compactionpoint.ClaudeReader {
+	return &compactionpoint.ClaudeReader{Getenv: getenv, Home: home, Open: hostOpen}
 }
 
 // hostOpen opens a settings file with os.Open, so every path means what it always meant. The
@@ -81,7 +89,7 @@ func (h *Handler) compactionPointFor(r *http.Request, cl agent.Client, body []by
 	return lifecycle.CompactionSource{
 		// A hosted proxy never has a user setting, and a nil request is not a client's request.
 		UserSettings: h.opts.Tenants == nil && r != nil,
-		Settings:     compactionpoint.Settings{Claude: h.opts.ClaudeCompact, Bob: h.opts.BobCompact, Codex: h.opts.CodexCompact},
+		Settings:     compactionpoint.Settings{Claude: h.opts.ClaudeCompact, ClaudeReader: h.opts.ClaudeReader, Bob: h.opts.BobCompact, Codex: h.opts.CodexCompact},
 		BobWindow:    h.bobWindow,
 		Operator:     h.opts.Windows,
 	}.For(ctx, cl, gjson.GetBytes(body, "model").String(), window)

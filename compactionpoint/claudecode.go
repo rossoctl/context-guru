@@ -9,7 +9,7 @@ import (
 )
 
 // ClaudeCode is what the user set to move Claude Code's own auto-compact point (#948). A host
-// fills it once, at start-up, from its env and the user's settings files (compactionpoint.ReadClaude).
+// gets it from its env and the settings files (compactionpoint.ClaudeReader, #1629).
 // Every field is the RAW text of the setting, so the
 // parsing rules below live in one place, next to the client rules they copy.
 //

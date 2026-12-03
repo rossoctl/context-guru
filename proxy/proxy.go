@@ -73,11 +73,14 @@ import (
 // placeholder and the real provider key lives in the gateway env. That is an explicit
 // single-tenant/local fallback, never the hosted default.
 type Options struct {
-	// ClaudeCompact is the user's own Claude Code auto-compact setting, read ONCE at start-up in
+	// ClaudeCompact is the user's own Claude Code auto-compact setting, a fixed value, read in
 	// local mode (ReadClaudeCompact, #948). The zero value changes nothing. Ignored when Tenants
 	// is set. It applies only to requests whose User-Agent is Claude Code (agent.Identify gives
 	// "claude-code" or "claude-cli"). All other requests use the table.
 	ClaudeCompact compactionpoint.ClaudeCode
+	// ClaudeReader replaces ClaudeCompact when set. It re-reads the settings at most once in 5
+	// minutes (#1629). Local mode only.
+	ClaudeReader *compactionpoint.ClaudeReader
 	// BobCompact and CodexCompact are the same for Bob Shell and Codex CLI (#963), read once at
 	// start-up in local mode. BobCompact also gives Bob's own default. The zero value changes nothing.
 	BobCompact   compactionpoint.Bob
