@@ -338,7 +338,7 @@ Reads do not slide the store's TTL (`store.PeekValue`): asking is not a touch.
 - **Which field to read.** Take `Label` when the harness matters (the dashboard). The prediction model's agent feature reads `Client.ModelAgent(provider)` (`agent.ModelAgentOf(label, provider)`) on live requests, and `agent.ModelAgentOf` on stored rows, (`proxy/dashcapture.go`, `proxy/predictive.go`, `campaign/replay.go`), so the two values are equal for one request. Never pass the raw User-Agent to the model.
 - **Proxy.** It calls `agent.Identify(r.Header)` once per request (`identify` in `proxy/clientid.go`) and uses the `Client`. It holds no client rules.
 - **Bifrost adapter.** The transport must pass the request headers to `Identify`. A host that cannot pass them gets the generic client.
-- **Cortex.** Call `agent.Identify(pctx.Headers)`. When `Client.SessionID` is empty, use the host's own session id (`pctx.SessionID`) as the gap filler.
+- **Cortex.** Call `apply.ExplicitSessionFor(pctx.Headers, nil, cl, body)`, where `cl` is `agent.Identify(pctx.Headers)`. It runs the full session-id order for you (see [Session keying](#session-keying)). Pass `route=nil` because Cortex has no route agent. When `pctx.SessionID` is set, pass it as the `apply.SessionHeader` value: the header wins over every other id (the body's `user_id`/`taskId`, a route agent id, and the client's own id), so Cortex's own session id takes precedence over, for example, a Codex `session-id` header on the same request. This is a precedence change from the order Cortex used before this doc update, where the client's own id won and `pctx.SessionID` only filled the gap when no other id was present — get a human developer's yes before shipping it, since it changes the session key a request with both ids resolves to. Do not reimplement the order by hand.
 - **Library code** (`thread`, the compaction point, `waitcause`) takes the `Client` as a parameter, not a raw User-Agent.
 
 ### Readers of the client label
@@ -368,6 +368,18 @@ model route only, the Bob IDE's `X-Task-Id` header (`agent/bob`, through `agent.
 plugin's `pctx.Session`; eval-containers stamps it in the gateway. The bifrost adapter uses
 `session.ExplicitStrict`: it takes `user_id` only in Claude Code's JSON form, because a plain
 `user_id` may name a user, not a conversation.
+
+A host with the request headers does not hand-roll this order. Call
+`apply.ExplicitSessionFor(headers, route, cl, body)` and pass its return value into `apply` as
+`Opts.Session`. If a route agent id or the client's own id is present, the function reads the body's
+`user_id`/`taskId` itself (through `ExplicitSession`) before falling to that id, so it already runs
+the full order. If neither is present, it returns the header as-is without touching the body; `apply`
+reads the body on the host's behalf later, the same way for every host, once it has `Opts.Session`
+(`sessionIDFrom`). Either way the end-to-end order every host gets is the full one above. `cl` is
+`agent.Identify(headers)`. A host with no route agent (for example Cortex) passes `route=nil`. The
+bifrost adapter is the one exception: it keeps calling `session.ExplicitStrict` by hand instead,
+because `ExplicitSessionFor` takes a plain `user_id` as a conversation id and the adapter must not
+(see above).
 
 ## Metrics
 
