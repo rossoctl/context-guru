@@ -135,8 +135,8 @@ class Start(Sandbox):
         with open(launchd.launchd_plist(), "rb") as handle:
             self.assertEqual(plistlib.load(handle)["EnvironmentVariables"], {"A": "1", "B": "2"})
         systemd = self.make("systemd")
-        systemd.start("/bin/proxy", [], {"B": "2%", "A": "1"})
-        self.assertIn('Environment="A=1"\nEnvironment="B=2%%"\n', systemd.systemd_unit().read_text())
+        systemd.start("/bin/proxy", [], {"B": "2%", "A": "1", "C": "x$y"})
+        self.assertIn('Environment="A=1"\nEnvironment="B=2%%"\nEnvironment="C=x$y"\n', systemd.systemd_unit().read_text())
 
     def test_a_file_we_do_not_own_is_not_overwritten(self):
         svc = self.make()

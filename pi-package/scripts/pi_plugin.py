@@ -21,7 +21,7 @@ import json
 import os
 from pathlib import Path
 import platform
-import plistlib
+import plistlib  # the tests use pi_plugin.plistlib
 import re
 import shlex
 import shutil

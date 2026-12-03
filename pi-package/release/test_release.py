@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -84,6 +85,15 @@ class Packager(Release):
             self.assertNotIn("test", Path(name).name, name)
             self.assertFalse(name.startswith("pi-package/release"), name)
             self.assertNotIn("__pycache__", name)
+
+    def test_the_unpacked_release_imports_its_own_cg_service(self):
+        unpacked = self.root / "unpacked"
+        unpacked.mkdir()
+        with tarfile.open(self.tarball) as archive:
+            archive.extractall(unpacked, filter="data")
+        done = subprocess.run([sys.executable, "-I", str(unpacked / "pi-package/scripts/pi_plugin.py"), "--help"],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_sums_name_the_tarball_with_its_digest(self):
         digest = hashlib.sha256(self.tarball.read_bytes()).hexdigest()

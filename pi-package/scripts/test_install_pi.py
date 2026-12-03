@@ -2,6 +2,7 @@
 the files (models.json, settings.json, the package folder, the record) are real, in a temporary HOME."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -304,6 +305,28 @@ class Package(Sandbox):
         self.install()
         self.assertTrue((self.stable() / "package.json").exists())
         self.assertEqual(self.shell.ran("pi", "install"), [["pi", "install", str(self.stable())]])
+
+    def test_a_checkout_install_ships_cg_service_from_host_common(self):
+        checkout = self.root / "checkout"
+        shutil.copytree(self.source, checkout / "pi-package")
+        (checkout / "host-common").mkdir()
+        (checkout / "host-common/cg_service.py").write_text("MARK = 1\n")
+        self.source = checkout / "pi-package"
+        self.shell.pi_version = "1.6.0"
+        self.install()
+        self.assertEqual((self.stable() / "scripts/cg_service.py").read_text(), "MARK = 1\n")
+
+    def test_the_installed_copy_of_a_checkout_imports_without_the_checkout(self):
+        real = Path(install_pi.__file__).resolve().parents[2]
+        self.source = self.root / "checkout/pi-package"
+        shutil.copytree(real / "pi-package", self.source, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+        shutil.copytree(real / "host-common", self.root / "checkout/host-common", ignore=shutil.ignore_patterns("__pycache__"))
+        self.shell.pi_version = "1.6.0"
+        self.install()
+        shutil.rmtree(self.root / "checkout")
+        done = subprocess.run([sys.executable, "-I", str(self.stable() / "scripts/pi_plugin.py"), "--help"],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_other_copies_of_the_package_are_removed_first(self):
         self.shell.pi_version = "1.6.0"
