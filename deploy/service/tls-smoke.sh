@@ -62,7 +62,7 @@ fi
 
 head_ "TLS"
 if out=$(echo | timeout 15 openssl s_client -connect "$CG_HOST:443" \
-          -servername "$CG_HOST" "${CA_ARG[@]}" 2>&1); then
+          -servername "$CG_HOST" ${CA_ARG[@]+"${CA_ARG[@]}"} 2>&1); then
   grep -q 'Verify return code: 0 (ok)' <<<"$out" \
     && ok "chain verifies to the IBM Internal Root CA" \
     || no "chain does NOT verify (missing intermediate?)"

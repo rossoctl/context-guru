@@ -3,7 +3,8 @@
 This is the Codex plugin bundle for context-guru. It routes Codex sessions that you
 start with its launcher through a loopback proxy, exposes health, doctor and insights skills, and
 can remove only the state it owns. It never changes Codex's default provider, so a stopped proxy
-cannot stop plain `codex` from starting. Requires Codex 0.134 or newer (profile files).
+cannot stop plain `codex` from starting. Requires Codex 0.134 or newer (profile files), and Python
+3.9 or later: `codex_plugin.py` stops with a clear message on an older Python.
 
 Register the GitHub marketplace and install the plugin:
 

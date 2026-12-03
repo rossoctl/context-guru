@@ -14,6 +14,13 @@ sessions get routed. `/reload-plugins` is not optional — until you run it, thi
 `/context-guru:*` skills, so `/context-guru:install` answers `Unknown command`. Starting a fresh
 session works too; reloading is just quicker.
 
+**Requirement: Python 3.9 or later.** The plugin's scripts need it (`install.sh` calls
+`settings.py`; the `/context-guru:*` commands call `cg.py`). The install and management scripts
+carry a version guard and stop with a clear message on an older Python: `settings.py`,
+`bob_plugin.py`, `codex_plugin.py`, `pi_plugin.py`, `install_opencode.py` and `install_pi.py`.
+`cg.py` has no guard and needs none; it uses no 3.9-only feature. macOS ships Python 3; check with
+`python3 --version`.
+
 ### Recommended first: grant the plugin's scripts once
 
 **Do this first if sessions run under auto mode or a restrictive permission policy.**

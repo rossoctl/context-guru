@@ -21,7 +21,7 @@ func runCost(t *testing.T, args ...string) string {
 		"--projects-dir", filepath.Join("testdata", "cost", "projects"),
 		"--now", "2026-10-08T15:30:00Z", "--tz-offset-min", "0")...)
 	cmd := exec.Command("python3", args...)
-	cmd.Env = append(os.Environ(), "NO_COLOR=1")
+	cmd.Env = cleanEnv("NO_COLOR=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("cgcost.py %v: %v\n%s", args, err, out)

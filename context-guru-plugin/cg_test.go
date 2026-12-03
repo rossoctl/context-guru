@@ -163,7 +163,7 @@ func runCGCode(t *testing.T, base string, env []string, args ...string) (string,
 		"--now", "2026-10-08T15:30:00Z", "--tz-offset-min", "0")...)...)
 	cfg := t.TempDir()
 	os.WriteFile(filepath.Join(cfg, "settings.json"), []byte(`{"awaySummaryEnabled":false,"statusLine":{"type":"command","command":"python3 x/statusline.py","refreshInterval":5}}`), 0o644) //nolint:errcheck
-	cmd.Env = append(os.Environ(), "NO_COLOR=1", "COLUMNS=100", "CG_ASCII=", "CLAUDE_CONFIG_DIR="+cfg, "CLAUDE_PROJECT_DIR="+t.TempDir(), "CG_MANAGED_SETTINGS="+filepath.Join(cfg, "no-managed.json"), "CONTEXT_GURU_STATE="+t.TempDir(), "CLAUDE_CODE_SESSION_ID=session-A",
+	cmd.Env = cleanEnv("NO_COLOR=1", "COLUMNS=100", "CG_ASCII=", "CLAUDE_CONFIG_DIR="+cfg, "CLAUDE_PROJECT_DIR="+t.TempDir(), "CG_MANAGED_SETTINGS="+filepath.Join(cfg, "no-managed.json"), "CONTEXT_GURU_STATE="+t.TempDir(), "CLAUDE_CODE_SESSION_ID=session-A",
 		"ANTHROPIC_BASE_URL="+base+"/anthropic", "TZ=UTC")
 	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
@@ -175,6 +175,34 @@ func runCGCode(t *testing.T, base string, env []string, args ...string) (string,
 		t.Fatalf("cg.py %v: %v\n%s", args, err, out)
 	}
 	return string(out), 0
+}
+
+// cleanEnv returns os.Environ() with every ANTHROPIC_*, CLAUDE_CODE_*, __CLAUDE_CODE_* and CG_*
+// variable dropped, then extra appended. A Claude Code session sets some of these (for example
+// ANTHROPIC_DEFAULT_HAIKU_MODEL and __CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS). cg.py also reads
+// CG_URL, CG_TOKEN, CG_TENANT and CG_DASH_COOKIE, and gives them priority over the Anthropic
+// equivalents, so a developer shell that exports one of those drives the plugin by hand. If any
+// of these leak into cg.py, save-more adds a "Settings that cost you money" card the goldens do
+// not have, so the tests fail only when such a shell runs them. extra carries each caller's
+// explicit vars (including any ANTHROPIC_*/CLAUDE_CODE_*/CG_* a test sets on purpose); exec.Cmd
+// keeps the later value, so extra wins over anything that survived.
+func cleanEnv(extra ...string) []string {
+	base := os.Environ()
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		name := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			name = kv[:i]
+		}
+		if strings.HasPrefix(name, "ANTHROPIC_") ||
+			strings.HasPrefix(name, "CLAUDE_CODE_") ||
+			strings.HasPrefix(name, "__CLAUDE_CODE_") ||
+			strings.HasPrefix(name, "CG_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, extra...)
 }
 
 func cgGolden(t *testing.T, name, got string) {
@@ -272,7 +300,7 @@ func TestCGBottomLineFirst(t *testing.T) {
 func TestCGNoProxy(t *testing.T) {
 	requireTool(t, "python3")
 	cmd := exec.Command("python3", filepath.Join("scripts", "cg.py"), "insights", "savings")
-	cmd.Env = append(os.Environ(), "ANTHROPIC_BASE_URL=https://api.anthropic.com", "CG_URL=")
+	cmd.Env = cleanEnv("ANTHROPIC_BASE_URL=https://api.anthropic.com", "CG_URL=")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "No Context Guru proxy") {
 		t.Errorf("want the no-proxy message, got %v: %s", err, out)
@@ -382,7 +410,7 @@ func TestAdaptSendsTheTokenOnlyOnAdapt(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	for _, args := range [][]string{{"remove-mcp-and-skills"}, {"savings"}} {
 		cmd := exec.Command("python3", append([]string{filepath.Join("scripts", "cg.py")}, args...)...)
-		cmd.Env = append(os.Environ(), "CG_URL=http://"+ln.Addr().String(), "ANTHROPIC_BASE_URL=", "CG_TOKEN=", "ANTHROPIC_AUTH_TOKEN=cg_live_test")
+		cmd.Env = cleanEnv("CG_URL=http://"+ln.Addr().String(), "ANTHROPIC_BASE_URL=", "CG_TOKEN=", "ANTHROPIC_AUTH_TOKEN=cg_live_test")
 		cmd.CombinedOutput() //nolint:errcheck
 	}
 	if got["/api/adapt/tools"] != "cg_live_test" {
@@ -450,7 +478,7 @@ func TestSaveMoreSkillsRecordTheirRuns(t *testing.T) {
 		}
 	}
 	cmd := exec.Command("python3", filepath.Join("scripts", "cg.py"), "save-more")
-	cmd.Env = append(os.Environ(), "ANTHROPIC_BASE_URL=https://api.anthropic.com", "CG_URL=", "ANTHROPIC_AUTH_TOKEN=", "CG_TOKEN=")
+	cmd.Env = cleanEnv("ANTHROPIC_BASE_URL=https://api.anthropic.com", "CG_URL=", "ANTHROPIC_AUTH_TOKEN=", "CG_TOKEN=")
 	if err := cmd.Run(); err == nil {
 		t.Error("save-more with no proxy exited 0, so the run would be recorded")
 	}

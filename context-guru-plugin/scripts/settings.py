@@ -4833,6 +4833,13 @@ def cmd_update_check(args) -> int:
 
 
 def main() -> int:
+    # Python 3.9 or later. This script uses str.removeprefix/removesuffix (3.9).
+    # An older interpreter fails with AttributeError part way through, so stop early with a clear line.
+    if sys.version_info < (3, 9):
+        sys.stderr.write(
+            "context-guru needs Python 3.9 or later; this interpreter is %d.%d\n"
+            % sys.version_info[:2])
+        return 1
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("add", "remove", "show"):
