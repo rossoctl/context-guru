@@ -11,9 +11,11 @@ import (
 	"github.com/rossoctl/context-guru/providerusage"
 )
 
-// For the dialects both parsers already read, FromProviderUsage(providerusage.Parse) must equal
-// host/usage.Parse. This proves the host parser is a drop-in for context-guru's providerusage on the
-// shared cases, so the conversion the adapter adds loses nothing.
+// For the dialects both parsers already read, FromProviderUsage(providerusage.Parse) must give the same
+// counts as host/usage.Parse. This proves the host parser is a drop-in for context-guru's providerusage
+// on the shared cases, so the conversion the adapter adds loses no count. Present is checked on its own:
+// the adapter's bits must be a subset of host/usage.Parse's, because providerusage cannot record a
+// reported zero.
 func TestUsageParseAgreesWithProviderusage(t *testing.T) {
 	blocks := []string{
 		// Anthropic, plain path.
@@ -38,7 +40,12 @@ func TestUsageParseAgreesWithProviderusage(t *testing.T) {
 		if !puOK {
 			continue
 		}
-		if got := acadapter.FromProviderUsage(pu); got != hu {
+		got := acadapter.FromProviderUsage(pu)
+		if got.Present&^hu.Present != 0 {
+			t.Errorf("Present for %s: adapter = %04b, not a subset of host/usage.Parse = %04b", b, got.Present, hu.Present)
+		}
+		got.Present, hu.Present = 0, 0
+		if got != hu {
 			t.Errorf("tiers mismatch for %s:\n  providerusage->host = %+v\n  host/usage.Parse    = %+v", b, got, hu)
 		}
 	}
@@ -49,6 +56,26 @@ func TestUsageRoundTrip(t *testing.T) {
 	pu := providerusage.Tiers{FreshInput: 1, CacheRead: 2, CacheWrite: 3, CacheWrite1h: 1, Output: 4}
 	if got := acadapter.ToProviderUsage(acadapter.FromProviderUsage(pu)); got != pu {
 		t.Errorf("round trip = %+v, want %+v", got, pu)
+	}
+}
+
+// FromProviderUsage sets a Present bit for each nonzero count and no other, because providerusage
+// cannot tell a reported zero from a field that was not on the wire.
+func TestUsagePresentFromNonzeroCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pu   providerusage.Tiers
+		want hostusage.Kind
+	}{
+		{"none", providerusage.Tiers{}, 0},
+		{"all", providerusage.Tiers{FreshInput: 1, CacheRead: 2, CacheWrite: 3, Output: 4},
+			hostusage.KindFreshInput | hostusage.KindCacheRead | hostusage.KindCacheWrite | hostusage.KindOutput},
+		{"output only", providerusage.Tiers{Output: 17}, hostusage.KindOutput},
+		{"1h write rides on CacheWrite", providerusage.Tiers{CacheWrite1h: 5}, hostusage.KindCacheWrite},
+	} {
+		if got := acadapter.FromProviderUsage(tc.pu).Present; got != tc.want {
+			t.Errorf("%s: Present = %04b, want %04b", tc.name, got, tc.want)
+		}
 	}
 }
 
