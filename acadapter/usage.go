@@ -15,8 +15,12 @@ import (
 //
 // usage.Tiers also has Present, which names the fields the wire carried. providerusage.Tiers has no
 // such record: it cannot tell a reported zero from a field that was not on the wire. So Present gets a
-// bit only for a nonzero count, the one case that proves the field was on the wire. This is a lower
-// bound of what usage.Parse sets for the same block, never more.
+// bit only for a nonzero count, the one case that proves the field was on the wire.
+//
+// Present stays a subset of what usage.Parse sets for the same block only while the counts agree.
+// They do not agree on a malformed 1h split (context-guru keeps the 1h count, host/usage drops it;
+// see TestUsageHostDropsMalformedOneHourWrite). So KindCacheWrite follows CacheWrite alone: a
+// CacheWrite1h with no CacheWrite proves nothing host/usage would also record.
 func FromProviderUsage(t providerusage.Tiers) usage.Tiers {
 	return usage.Tiers{
 		FreshInput:   t.FreshInput,
@@ -28,8 +32,9 @@ func FromProviderUsage(t providerusage.Tiers) usage.Tiers {
 	}
 }
 
-// presentOf is the Present bits that a providerusage.Tiers proves: one for each nonzero count.
-// CacheWrite1h is a subset of CacheWrite, so it rides on KindCacheWrite, as in usage.Parse.
+// presentOf is the Present bits that a providerusage.Tiers proves: one for each nonzero count of
+// FreshInput, CacheRead, CacheWrite and Output. CacheWrite1h sets no bit of its own: usage.Parse sets
+// KindCacheWrite only for cache_creation_input_tokens, never for the 1h breakdown alone.
 func presentOf(t providerusage.Tiers) usage.Kind {
 	var k usage.Kind
 	if t.FreshInput != 0 {
@@ -38,7 +43,7 @@ func presentOf(t providerusage.Tiers) usage.Kind {
 	if t.CacheRead != 0 {
 		k |= usage.KindCacheRead
 	}
-	if t.CacheWrite != 0 || t.CacheWrite1h != 0 {
+	if t.CacheWrite != 0 {
 		k |= usage.KindCacheWrite
 	}
 	if t.Output != 0 {

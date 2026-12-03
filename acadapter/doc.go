@@ -24,7 +24,8 @@
 //     thread.go.
 //   - host/usage: a conversion between providerusage.Tiers and usage.Tiers that copies the five
 //     counts, and to accountant.Usage. usage.Tiers also has Present; providerusage.Tiers has none, so
-//     the conversion sets Present only for a nonzero count. See usage.go.
+//     the conversion sets Present only for a nonzero count. The two parsers differ on a deferred
+//     cache split (context-guru#1610) and on a malformed 1h split; usage_test.go pins both. See usage.go.
 //   - host/providerfacts: a classifier from bifrost's ModelProvider to providerfacts.Provider (the
 //     wire dialect), which is a context-guru/bifrost concept the generic table cannot read for
 //     itself. See providerfacts.go.
