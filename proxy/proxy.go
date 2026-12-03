@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strconv"
 	"strings"
@@ -1212,6 +1213,11 @@ func failAuthAs(w http.ResponseWriter, err error, reason refusalReason, tenantID
 
 func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick func(*Tenancy) string, api string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// t0 for §6.4 timing (reqtiming.go): the first instant the proxy handles the request,
+		// before the body read. net/http has already read the request line and headers by here, so
+		// this is the earliest point the handler controls. Stamped onto the capture below, once it
+		// exists. Sub-plan B of the events integration.
+		t0 := time.Now()
 		cl := identify(r) // once per request; passed down
 		// Authenticate FIRST, before reading a body or doing any work. In hosted mode
 		// an unauthenticated caller must not be able to make the proxy buffer 32 MiB.
@@ -1261,6 +1267,8 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		if !ok {
 			return
 		}
+		// §6.4 body_read_ms = t0 .. lastReqByte: the request body is fully read now.
+		lastReqByte := time.Now()
 		// Pin the model if configured (eval-containers EVAL_MODEL).
 		if h.opts.ForceModel != "" {
 			if out, err := sjson.SetBytes(body, "model", h.opts.ForceModel); err == nil {
@@ -1329,6 +1337,10 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		}
 		// ac is what the accountant runs on: cp, or a lean capture when the dashboard is off (#1451).
 		ac := h.accCapture(cp, capStart, string(provider), up.path, tn)
+		// §6.4 timing (reqtiming.go): hand the raw request-start and body-read instants to the
+		// capture. ac is the capture the accountant keeps; cp is the same object when the dashboard
+		// is on, a lean one otherwise. Nil-safe when no accountant is configured.
+		ac.noteRequestRead(t0, lastReqByte)
 		ac.noteModel(gjson.GetBytes(body, "model").String())
 		cp.noteCompactionPoint(cpoint.Tokens(window), string(cpoint.Source))
 		cp.noteAgentCompaction(agentCompaction)
@@ -1749,6 +1761,14 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 	// stream-through, aggregate-failure replay, normal-answer replay, nothing-resolved
 	// replay, and the round-cap exit.
 	reqStart := time.Now()
+	// §6.4 timing (reqtiming.go): reqStart is the forward anchor every later _ms is measured from.
+	// connectRec captures the dial+TLS time of the forward via httptrace; attaching the trace to the
+	// request context here covers every upstream round, and a round on a pooled connection adds
+	// nothing (result() reports reused). The first-byte, first-token and end instants are stamped
+	// below, on the response path and in the terminal defer. Sub-plan B of the events integration.
+	ac.noteForward(reqStart)
+	connectRec := &connectRecorder{}
+	r = r.WithContext(httptrace.WithClientTrace(r.Context(), connectRec.trace()))
 	sse, sseBuffered := false, false
 	var sseFirstByte time.Time // zero on buffered paths: the client's first byte is the write itself
 	// The response's billed token tiers, harvested out of band (see sniffer) and
@@ -1835,6 +1855,11 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 		if sse && !sseBuffered {
 			ttfb = msSince(reqStart, sseFirstByte)
 		}
+		// §6.4 timing (reqtiming.go): the response is over. sseFirstByte is zero on a buffered path,
+		// which is the right "absent" for ttfb_ms. The end is now, the last byte sent to the client.
+		// connectRec holds the forward's dial+TLS time (reused when the connection was pooled).
+		ac.noteResponseTiming(sseFirstByte, time.Now())
+		ac.noteConnect(connectRec.result())
 		// Fail open (#1510): each step of this defer costs its own figure only, so the steps after it still run.
 		failOpenAccountant("liveFacts", func() { usage.Live = cp.liveFacts(ttfb) })
 		// The rounds are final here. The accountant reads them when it prices, and the deferral ledger below can ask
@@ -1859,7 +1884,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// went upstream on the final round (an expand round rewrites it) and the prefix a ping
 			// would replay is the one the provider just hashed. Costs nothing when no tenant has opted in.
 			Touch: func() {
-				cp.noteKeepAlivePlan(h.keeper.recordTouch(touchAlias, touchAtMs, touchSeq, tn, session, threadID, lastUpStart, body, up, r, provider, up.path, status, usage, usageOK, cp.earlyOpenTasks(h)))
+				cp.noteKeepAlivePlan(h.keeper.recordTouch(touchAlias, touchAtMs, touchSeq, tn, session, threadID, lastUpStart, ac.reqT0(), body, up, r, provider, up.path, status, usage, usageOK, cp.earlyOpenTasks(h)))
 			},
 			Ledger: func() {
 				h.deferLedger(r.Context(), ac, di, usage, usageOK && status == http.StatusOK, deferSearches)
@@ -2059,7 +2084,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// is the only route to a recorded response, not an optimisation. Claude Code
 			// advertises neither expand nor adjudicate, so every turn of the session this
 			// feature exists to record arrives here.
-			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, h.thinkCollector(provider, resp))
+			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, h.thinkCollector(provider, resp), ac.tm(), isSSE)
 			if !sseBuffered {
 				sseFirstByte = first
 			}
@@ -2158,7 +2183,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// carry an empty response and NO reason why, which is the one thing
 			// Turn.Incomplete exists to prevent. Recording it and marking it no_body_on_path
 			// is the honest outcome; see record.TurnFromCall.
-			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, nil) // no Anthropic stream here: nothing to collect
+			first, u, why, ok := h.streamRecOn(w, resp, tee, cl, ag, nil, ac.tm(), true) // isSSE: this whole case is the isSSE branch; no Anthropic stream here: nothing to collect
 			if !sseBuffered {
 				sseFirstByte = first
 			}
@@ -2425,7 +2450,7 @@ func setUpstreamAuth(dst http.Header, up upstream) {
 //
 // tee is nil when recording is off, which is the only state the shipped default has.
 func (h *Handler) streamRec(w http.ResponseWriter, resp *http.Response, tee *recTee) (firstByte time.Time, u Usage, why respfacts.Miss, ok bool) {
-	return h.streamRecOn(w, resp, tee, agent.Client{}, agent.Base{}, nil)
+	return h.streamRecOn(w, resp, tee, agent.Client{}, agent.Base{}, nil, nil, false) // tm is nil: isSSE is moot
 }
 
 // thinkCollector is the Collector for a chat response the accountant prices, or nil. The thinking signatures
@@ -2442,7 +2467,12 @@ func (h *Handler) thinkCollector(provider bschemas.ModelProvider, resp *http.Res
 // streamRecOn is streamRec for a chat route. ag is the agent that owns the route: it may correct
 // the shared parser's usage reading (readAgentUsage). think, when not nil, is the thinking collector
 // (thinkCollector), and it reads every byte the client gets.
-func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *recTee, cl agent.Client, ag agent.Agent, think *thinkcount.Collector) (firstByte time.Time, u Usage, why respfacts.Miss, ok bool) {
+// isSSE tells streamRecOn whether resp is an event-stream response, so the §6.4 first-token scan
+// (which reads SSE delta markers) runs only on an actual stream — a buffered JSON body is not a
+// stream and has no "first content delta" to time (PR #1628 round-2 review: an ordinary
+// non-streaming OpenAI Chat reply carries the literal text `"content":"<answer>"`, which the scan
+// would otherwise mistake for a delta).
+func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *recTee, cl agent.Client, ag agent.Agent, think *thinkcount.Collector, tm *reqTiming, isSSE bool) (firstByte time.Time, u Usage, why respfacts.Miss, ok bool) {
 	defer resp.Body.Close()
 	copyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
@@ -2457,6 +2487,14 @@ func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *r
 		if n > 0 {
 			if firstByte.IsZero() {
 				firstByte = time.Now()
+			}
+			// §6.4 first_token_ms (reqtiming.go): stamp the first chunk that carries a content
+			// delta. isSSE gates this: a buffered (non-stream) body is not a stream and has no
+			// first content delta to time, however much its JSON text happens to resemble one. The
+			// scan runs only until firstToken is set, so it costs one bytes.Contains per chunk
+			// until the first delta and nothing after. tm is nil on the non-chat path.
+			if isSSE && tm != nil && tm.firstToken.IsZero() && hasContentDelta(buf[:n]) {
+				tm.noteFirstToken(time.Now())
 			}
 			w.Write(buf[:n])
 			sn.write(buf[:n])

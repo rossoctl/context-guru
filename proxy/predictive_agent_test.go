@@ -107,7 +107,7 @@ func TestPredictiveDecideFallbackUsesTheModelAgent(t *testing.T) {
 	t0 := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	arr := rt.arrive("t1", "s", "", t0)
 	body := []byte(`{"model":"aws/claude-opus-4","messages":[]}`)
-	if _, ok := k.predictiveDecide(arr, false, "t1", "s", "", "openai", t0, body, cl, Usage{CacheRead: 120000, StopReason: "end_turn"}); !ok {
+	if _, ok := k.predictiveDecide(arr, false, "t1", "s", "", "openai", t0, time.Time{}, body, cl, Usage{CacheRead: 120000, StopReason: "end_turn"}); !ok {
 		t.Fatal("decision refused")
 	}
 	if got == nil {

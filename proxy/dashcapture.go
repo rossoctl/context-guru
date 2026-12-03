@@ -228,6 +228,12 @@ type capture struct {
 	// first round's body: with rounds > 1 the library's bytes-to-tokens ratio would be wrong, so
 	// the record is not computed.
 	rounds int
+	// timing holds the §6.4 request-timing points (reqtiming.go), populated along the request path
+	// for the accountant/events integration (Sub-plan B). It is the SEAM Sub-plan C reads to build
+	// events.TimingFacts; Sub-plan B does not wire it into any event. Allocated by newCapture and
+	// accCapture. The accountant job's own private capture (accountant_wire.go, not accCapture's)
+	// does not allocate it and is not covered by this field.
+	timing *reqTiming
 }
 
 // newCapture starts a capture for one request, or returns nil when the dashboard
@@ -256,6 +262,7 @@ func (h *Handler) newCapture(r *http.Request, cl agent.Client, provider, route s
 		observe: tn.Mode == components.ModeObserve,
 		authSub: provider == string(bschemas.Anthropic) && callerIsSubscription(r),
 		hosted:  h.opts.Tenants != nil,
+		timing:  &reqTiming{},
 	}
 }
 

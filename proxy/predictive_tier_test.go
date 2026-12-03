@@ -25,7 +25,7 @@ func TestLiveCampaignPricesAtThePromptTierLikeTheReplay(t *testing.T) {
 	arr := rt.arrive("t1", "s", "", t0)
 	body := []byte(`{"model":"gpt-5.6","messages":[]}`)
 	u := Usage{CacheRead: 300_000, FreshInput: 100, StopReason: "end_turn"} // 300,100 prompt tokens: above 272,000
-	if _, ok := k.predictiveDecide(arr, false, "t1", "s", "", "openai", t0, body, agent.IdentifyUserAgent("codex_cli_rs/0.50.0"), u); !ok {
+	if _, ok := k.predictiveDecide(arr, false, "t1", "s", "", "openai", t0, time.Time{}, body, agent.IdentifyUserAgent("codex_cli_rs/0.50.0"), u); !ok {
 		t.Fatal("decision refused")
 	}
 	pc.mu.Lock()
@@ -64,7 +64,7 @@ func TestLiveModelInputsKeepTheBaseRates(t *testing.T) {
 	arr := rt.arrive("t1", "s", "", t0)
 	body := []byte(`{"model":"gpt-5.6","messages":[]}`)
 	u := Usage{CacheRead: 300_000, FreshInput: 100, StopReason: "end_turn"}
-	if _, ok := k.predictiveDecide(arr, false, "t1", "s", "", "openai", t0, body, agent.IdentifyUserAgent("codex_cli_rs/0.50.0"), u); !ok {
+	if _, ok := k.predictiveDecide(arr, false, "t1", "s", "", "openai", t0, time.Time{}, body, agent.IdentifyUserAgent("codex_cli_rs/0.50.0"), u); !ok {
 		t.Fatal("decision refused")
 	}
 	if got == nil {

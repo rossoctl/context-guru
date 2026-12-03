@@ -319,7 +319,7 @@ func (k *keeper) LiveSessionKeys() []string {
 func (k *keeper) record(tn *Tenancy, session, threadID string, startedAt time.Time, body []byte,
 	up upstream, r *http.Request, provider bschemas.ModelProvider, route string, status int,
 	u Usage, usageOK bool) {
-	_ = k.recordTouch("", 0, 0, tn, session, threadID, startedAt, body, up, r, provider, route, status, u, usageOK, nil)
+	_ = k.recordTouch("", 0, 0, tn, session, threadID, startedAt, time.Time{}, body, up, r, provider, route, status, u, usageOK, nil)
 }
 
 // recordTouch is record with the liveness-clock alias apply derived from the ARRIVING request
@@ -333,7 +333,10 @@ func (k *keeper) record(tn *Tenancy, session, threadID string, startedAt time.Ti
 // open, when non-nil, are the open-task counts of this turn's own body (the early scan, earlyscan.go). The
 // same counts decide the windows here and the plan in Record, so a turn that starts background work gets the
 // background count, the background floor and no windows together (#1225, #1227).
-func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *Tenancy, session, threadID string, startedAt time.Time, body []byte,
+// reqT0 is the request's §6.4 t0 (reqtiming.go), carried here only so predictiveDecide can keep it
+// in the per-thread memory for the §6.4 gap fields (Sub-plan B). It is the zero time on the test
+// shim and whenever no capture timing exists; the keeper does nothing else with it.
+func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *Tenancy, session, threadID string, startedAt, reqT0 time.Time, body []byte,
 	up upstream, r *http.Request, provider bschemas.ModelProvider, route string, status int,
 	u Usage, usageOK bool, open *keepalive.TaskCounts) *keepalive.PlanInForce {
 	if k == nil || tn == nil {
@@ -396,7 +399,7 @@ func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *T
 				arr = u.Live.Arrival
 			}
 			pdec, pdecOK = k.predictiveDecide(arr, !tn.Cache.KeepAlive, tn.ID, session, threadID,
-				string(provider), startedAt, body, cl, u)
+				string(provider), startedAt, reqT0, body, cl, u)
 		}
 		// The wait-cause windows, today's reading against the wide one, are keepalive.ResolveWithWindows.
 		// This host supplies the tracker, the request's usage and its own strategy, campaign and override.
