@@ -70,7 +70,7 @@
       "id": 1,
       "type": "bargauge",
       "title": "Net by component (USD, selected range)",
-      "description": "Saved minus added for each component. A red bar is a component that costs more than it saves.",
+      "description": "Saved minus added for each component. A red bar is a component that costs more than it saves. The interaction counter (tokens no operation owns) has no component label, so it is not here: see Fleet overview for the fleet-wide net.",
       "datasource": {
         "type": "prometheus",
         "uid": "central-prom"
@@ -135,7 +135,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Net by kind (USD per hour)",
-      "description": "rewrite, spend and setting. A spend is a component's own model call and is always a cost.",
+      "description": "rewrite, spend and setting. A spend is a component's own model call and is always a cost. The interaction counter has no kind label, so it is not here.",
       "datasource": {
         "type": "prometheus",
         "uid": "central-prom"
