@@ -13,7 +13,7 @@ import {
   CHAIN, checkAtStart, conflictPrompt, RESTART_TIMEOUT_MS, restartFacts, conflictWords, downNotice, downReason, endKind, forChatGPTSignIn, isRouted, KEEP,
   needsStartCheck, parseArgs, parseFacts, proxyAnswers, readInstall, REPLACE, START_CHECK_TIMEOUT_MS, StartChecks,
   stripsChatGPTFields, strategyChoices, type StartCheck, settingsPath, recoverStaleRoute, RestartGate, FIRST_REQUEST_WAIT_MS, PRESET_TEXT, presetLabel, presetFromLabel, choiceProblem, currentSetting,
-  uninstallText, setupDoneText, consentText, LOADED, configureMessage, updateMessage,
+  uninstallText, setupDoneText, consentText, LOADED, configureMessage, updateMessage, joinRoute,
 } from "../extensions/context-guru.ts";
 import contextGuru from "../extensions/context-guru.ts";
 
@@ -638,4 +638,94 @@ test("a model with no baseUrl in models.json goes to the provider's own API", as
   const deps = { ...w.deps(undefined), find: (provider: string, id: string) => ({ provider, id }) };
   assert.equal(await recoverStaleRoute(deps), "switched");
   assert.match(w.seen.notices[0], /the provider's own API/);
+});
+
+/** A model registry and a session for joinRoute: the window holds a direct URL, models.json can name the proxy. */
+function joinWorld(onDisk: string, over: { answers?: boolean; setModel?: boolean } = {}) {
+  const seen = { refreshed: 0, health: 0, set: [] as Array<{ provider: string; id: string; baseUrl?: string }>,
+    notices: [] as string[] };
+  const installNow = { port: 8800, base_urls: { anthropic: "http://127.0.0.1:8800/anthropic" } };
+  const checked = new Set<string>();
+  return {
+    seen, installNow, checked,
+    deps: (install: unknown = installNow) => ({
+      model: { provider: "anthropic", id: "m", baseUrl: "https://api.anthropic.com" },
+      installNow: install as never,
+      checked,
+      refresh: async () => { seen.refreshed++; },
+      find: (provider: string, id: string) => ({ provider, id, baseUrl: onDisk }),
+      answers: async () => { seen.health++; return over.answers ?? true; },
+      setModel: async (m: { provider: string; id: string; baseUrl?: string }) => { seen.set.push(m); return over.setModel ?? true; },
+      notify: (text: string) => seen.notices.push(text),
+    }),
+  };
+}
+
+test("after an install, a window on the direct URL switches to the same model at the proxy URL", async () => {
+  const w = joinWorld("http://127.0.0.1:8800/anthropic");
+  assert.equal(await joinRoute(w.deps()), "switched");
+  assert.deepEqual(w.seen.set, [{ provider: "anthropic", id: "m", baseUrl: "http://127.0.0.1:8800/anthropic" }]);
+  assert.deepEqual(w.seen.notices, ["context-guru is on. This Pi window now uses it."]);
+});
+
+test("without an install record, joinRoute reads nothing and switches nothing", async () => {
+  const w = joinWorld("http://127.0.0.1:8800/anthropic");
+  assert.equal(await joinRoute({ ...w.deps(), installNow: undefined }), "not-installed");
+  assert.equal(w.seen.refreshed, 0);
+  assert.deepEqual(w.seen.set, []);
+});
+
+test("a window already on the proxy URL is left alone and models.json is not read", async () => {
+  const w = joinWorld("http://127.0.0.1:8800/anthropic");
+  const deps = { ...w.deps(), model: { provider: "anthropic", id: "m", baseUrl: "http://127.0.0.1:8800/anthropic" } };
+  assert.equal(await joinRoute(deps), "already-routed");
+  assert.equal(w.seen.refreshed, 0);
+});
+
+test("a model that models.json does not route stays, and the next message does not read models.json again", async () => {
+  const w = joinWorld("https://generativelanguage.googleapis.com");
+  assert.equal(await joinRoute(w.deps()), "not-our-route");
+  assert.equal(await joinRoute(w.deps()), "checked");
+  assert.equal(w.seen.refreshed, 1);
+  assert.deepEqual(w.seen.set, []);
+  assert.deepEqual(w.seen.notices, []);
+});
+
+test("a proxy that does not answer is never joined, and the next message tries again", async () => {
+  const w = joinWorld("http://127.0.0.1:8800/anthropic", { answers: false });
+  assert.equal(await joinRoute(w.deps()), "proxy-down");
+  assert.equal(await joinRoute(w.deps()), "proxy-down");
+  assert.equal(w.seen.health, 2);
+  assert.deepEqual(w.seen.set, []);
+  assert.deepEqual(w.seen.notices, []);
+});
+
+test("a setModel that returns false says nothing and is not tried on every message", async () => {
+  const w = joinWorld("http://127.0.0.1:8800/anthropic", { setModel: false });
+  assert.equal(await joinRoute(w.deps()), "not-switched");
+  assert.equal(await joinRoute(w.deps()), "checked");
+  assert.equal(w.seen.set.length, 1);
+  assert.deepEqual(w.seen.notices, []);
+});
+
+test("a new install record (another port) is checked again", async () => {
+  const w = joinWorld("https://generativelanguage.googleapis.com");
+  assert.equal(await joinRoute(w.deps()), "not-our-route");
+  const moved = { port: 8801, base_urls: { anthropic: "http://127.0.0.1:8801/anthropic" } };
+  assert.equal(await joinRoute(w.deps(moved)), "not-our-route");
+  assert.equal(w.seen.refreshed, 2);
+});
+
+test("after an install that switched this window, the message says so and does not ask for /model", () => {
+  const text = setupDoneText({ port: "8787", routes: "r", preset: "off", cache_strategy: "auto", dashboard: "d",
+    reset_hatch: "h" }, true);
+  assert.match(text, /\nThis Pi window now uses context-guru\.\n/);
+  assert.doesNotMatch(text, /Re-select/);
+  assert.equal(text.split("\n").length, 4);
+});
+
+test("after an install that could not switch this window, the message still says to re-select the model", () => {
+  const text = setupDoneText({ port: "8787", routes: "r", preset: "off", cache_strategy: "auto", dashboard: "d",
+    reset_hatch: "h" }, false);
+  assert.match(text, /Re-select the model with \/model \(or restart Pi\)/);
 });
