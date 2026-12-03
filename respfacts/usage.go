@@ -232,7 +232,15 @@ func ParseSSEUsage(raw []byte) (providerusage.Tiers, Miss, string) {
 			// the same answer. Output keeps max(): the delta carries the final count.
 			if hasInputCount(u) {
 				out.FreshInput, out.CacheRead = one.FreshInput, one.CacheRead
+				prev1h, prevWrite := out.CacheWrite1h, out.CacheWrite
 				out.CacheWrite, out.CacheWrite1h = one.CacheWrite, one.CacheWrite1h
+				// A final event (a gateway's message_stop) may repeat the input counts and the total
+				// cache write but carry no `cache_creation` split. Read as is, it zeroes the 1-hour
+				// write an earlier event reported. Keep that split when this event's total matches it.
+				if !u.Get("cache_creation").Exists() && one.CacheWrite1h == 0 && prev1h > 0 &&
+					one.CacheWrite == prevWrite {
+					out.CacheWrite1h = prev1h
+				}
 			}
 			out.Output = max(out.Output, one.Output)
 		}
