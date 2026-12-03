@@ -143,27 +143,27 @@ func TestRaiseIfProvenWrong(t *testing.T) {
 	a, _ := read(t, nil, fstest.MapFS{}).Assume(op, m1)
 	// At or below 1.25 x 367,000 = 458,750 nothing changes.
 	for _, billed := range []int{0, 300_000, 367_000, 458_750} {
-		if _, r := RaiseIfProvenWrong(a, op, "s1", billed); r {
+		if _, r := RaiseIfProvenWrong(a, op, m1, "s1", billed); r {
 			t.Errorf("billed %d raised", billed)
 		}
 	}
-	p, r := RaiseIfProvenWrong(a, op, "s1", 458_751)
-	if !r || p.Source != Assumed || p.Tokens(m1) != m1 {
+	p, r := RaiseIfProvenWrong(a, op, m1, "s1", 458_751)
+	if !r || p.Source != ClaudeRaised || p.Kind() != KindAbsolute || p.Tokens(m1) != m1 || !p.FromClient() {
 		t.Fatalf("past the factor: %+v %v", p, r)
 	}
 	// Sticky: the same session stays raised after the transcript shrinks. Another session does not.
-	if _, r := RaiseIfProvenWrong(a, op, "s1", 100_000); !r {
+	if _, r := RaiseIfProvenWrong(a, op, m1, "s1", 100_000); !r {
 		t.Error("the session must stay raised")
 	}
-	if _, r := RaiseIfProvenWrong(a, op, "s2", 100_000); r {
+	if _, r := RaiseIfProvenWrong(a, op, m1, "s2", 100_000); r {
 		t.Error("another session must not be raised")
 	}
 	// Other sources and no session id are never touched.
 	cfg := Point{Abs: 100_000, Source: Configured}
-	if _, r := RaiseIfProvenWrong(cfg, op, "s3", 900_000); r {
+	if _, r := RaiseIfProvenWrong(cfg, op, m1, "s3", 900_000); r {
 		t.Error("a configured point must not be raised")
 	}
-	if _, r := RaiseIfProvenWrong(a, op, "", 900_000); r {
+	if _, r := RaiseIfProvenWrong(a, op, m1, "", 900_000); r {
 		t.Error("no session id")
 	}
 }
@@ -173,7 +173,7 @@ func TestRaiseSetIsBounded(t *testing.T) {
 	t.Cleanup(forgetRaised)
 	a, _ := read(t, nil, fstest.MapFS{}).Assume(op, m1)
 	for i := 0; i < 3*maxRaised; i++ {
-		RaiseIfProvenWrong(a, op, string(rune('a'+i%26))+string(rune(i)), 900_000)
+		RaiseIfProvenWrong(a, op, m1, string(rune('a'+i%26))+string(rune(i)), 900_000)
 	}
 	raised.Lock()
 	n := len(raised.m)

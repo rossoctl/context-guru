@@ -1862,7 +1862,6 @@ func prevRatioThread(st store.Store, session, threadID string) (tokens, bytes in
 	return tn, bn
 }
 
-// prevBilledInputThread reads back what RecordBilledInputThread stored, or 0 (unknown).
 // raiseProvenPoint applies the rule of compactionpoint.RaiseIfProvenWrong: a session that grew past
 // the assumed point gets the old table point for its model. It changes o and tr.Limits, so the
 // pipeline and the host (Trace.Limits.ForAccountant) read the same C. Fail open: any odd input
@@ -1873,7 +1872,7 @@ func raiseProvenPoint(o *Opts, tr *Trace, st store.Store, session string) {
 	}
 	cur := compactionpoint.Point{Abs: o.CompactionPoint, Source: compactionpoint.ClaudeAssumed}
 	model := gjson.GetBytes(o.Body, "model").String()
-	p, raised := compactionpoint.RaiseIfProvenWrong(cur, model, session, prevBilledInputThread(st, session, tr.Thread.ID))
+	p, raised := compactionpoint.RaiseIfProvenWrong(cur, model, o.Window, session, prevBilledInputThread(st, session, tr.Thread.ID))
 	if !raised {
 		return
 	}
@@ -1883,6 +1882,7 @@ func raiseProvenPoint(o *Opts, tr *Trace, st store.Store, session string) {
 	tr.Limits = limitsOf(*o)
 }
 
+// prevBilledInputThread reads back what RecordBilledInputThread stored, or 0 (unknown).
 func prevBilledInputThread(st store.Store, session, threadID string) int {
 	if st == nil {
 		return 0

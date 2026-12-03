@@ -31,7 +31,7 @@ func AssumeHosted(client Client, model string, window int) (Point, bool) {
 	if client != ClientClaude {
 		return Point{}, false
 	}
-	return ClaudeCode{Read: true}.Assume(model, window)
+	return ClaudeCode{Read: true}.assume(model, window, true)
 }
 
 // nativeLongWindow is true for a Claude model with a native 1M window. A "[1m]" id is the opt-in
@@ -54,6 +54,11 @@ func (c ClaudeCode) defaultWindow(model string, window int) int {
 // Assume is C for a Claude Code model when the user changed nothing. ok is false when the
 // assumption does not apply (see above): the caller then uses the old table.
 func (c ClaudeCode) Assume(model string, window int) (Point, bool) {
+	return c.assume(model, window, false)
+}
+
+// assume is Assume. hosted only changes the note: a hosted host has no client files at all.
+func (c ClaudeCode) assume(model string, window int, hosted bool) (Point, bool) {
 	if !c.Read || !nativeLongWindow(model, window) {
 		return Point{}, false
 	}
@@ -66,6 +71,8 @@ func (c ClaudeCode) Assume(model string, window int) (Point, bool) {
 	}
 	why := "the client's hard-coded 400,000 (no server flags, or the cached flag gave nothing for this model)"
 	switch {
+	case hosted:
+		why = "the client's hard-coded 400,000 (hosted: no client files to read)"
 	case h.NoServerFlags:
 		why = "the client's hard-coded 400,000 (an env var stops the client from using server flags)"
 	case h.FromFlag:

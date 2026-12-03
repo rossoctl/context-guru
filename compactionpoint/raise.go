@@ -5,9 +5,10 @@ import "sync"
 // This file is the rule "a session that grows past the assumed point proves it wrong" (#1629).
 //
 // THE RULE. A request whose point is a ClaudeAssumed one gets the old table point for its model
-// when its session's previous billed input (main thread) is above RaiseFactor x the assumed point,
-// with no compaction in between. After that the session keeps the old point, also after the
-// transcript shrinks.
+// (as an absolute number, source ClaudeRaised) when the previous billed input of the request's own
+// thread is above RaiseFactor x the assumed point, with no compaction in between. A subagent thread
+// counts on its own: it is its own client conversation. After the first raise the SESSION keeps the
+// old point, also after the transcript shrinks, and every thread of it gets it.
 //
 // WHY A FACTOR. The point is in billed tokens. The client counts its own tokens, and one real
 // session billed 1.186 times the client's count (see ClientToBilled). A client that compacts at
@@ -32,10 +33,16 @@ var raised = struct {
 }{m: map[string]struct{}{}}
 
 // RaiseIfProvenWrong gives the point a request must use. p is the resolved point, session the
-// request's session id and prevBilled the previous billed input of the session's main thread
-// (0 = unknown). When the rule fires it gives the old table point for model and true.
-func RaiseIfProvenWrong(p Point, model, session string, prevBilled int) (Point, bool) {
+// request's session id, window the model's window and prevBilled the previous billed input of the
+// request's thread (0 = unknown). When the rule fires it gives the old table point for model, as
+// an absolute number with source ClaudeRaised, and true.
+func RaiseIfProvenWrong(p Point, model string, window int, session string, prevBilled int) (Point, bool) {
 	if p.Source != ClaudeAssumed || p.Abs <= 0 || session == "" {
+		return p, false
+	}
+	old := For(model)
+	abs := old.Tokens(window)
+	if abs <= 0 {
 		return p, false
 	}
 	raised.Lock()
@@ -50,7 +57,9 @@ func RaiseIfProvenWrong(p Point, model, session string, prevBilled int) (Point, 
 		}
 		raised.m[session] = struct{}{}
 	}
-	return For(model), true
+	return Point{Frac: old.Frac, Abs: abs, Source: ClaudeRaised,
+		Note: "raised: this session grew past the assumed Claude Code point, so the old table point (" +
+			string(old.Source) + ") is used"}, true
 }
 
 // forgetRaised empties the set. Tests only.

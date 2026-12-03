@@ -1,6 +1,7 @@
 package compactionpoint
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -67,16 +68,26 @@ func (c *ClaudeCode) applyFlag(b []byte) {
 	if !ws.IsObject() {
 		return
 	}
-	got := map[string]int{}
+	// At most maxFlagModels entries are kept: the first ones in key order, so the subset is the same on every run.
+	all := map[string]int{}
+	var keys []string
 	ws.ForEach(func(k, v gjson.Result) bool {
 		n := v.Int()
-		if v.Type != gjson.Number || float64(n) != v.Float() || n < minN || n > maxN ||
-			len(k.String()) > 64 || len(got) >= maxFlagModels {
+		if v.Type != gjson.Number || float64(n) != v.Float() || n < minN || n > maxN || len(k.String()) > 64 {
 			return true
 		}
-		got[k.String()] = int(n)
+		all[k.String()] = int(n)
+		keys = append(keys, k.String())
 		return true
 	})
+	sort.Strings(keys)
+	got := map[string]int{}
+	for _, k := range keys {
+		if len(got) >= maxFlagModels {
+			break
+		}
+		got[k] = all[k]
+	}
 	if len(got) > 0 {
 		c.FlagWindows = got
 	}

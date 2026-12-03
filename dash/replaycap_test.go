@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
 
@@ -1130,5 +1131,39 @@ func TestReplayLedgerThroughSQLReadsTheVerdict(t *testing.T) {
 	}
 	if l.ClosedClientCompaction != 1 {
 		t.Fatalf("closed by client compaction = %d, want 1 (the client_compaction column was not read)", l.ClosedClientCompaction)
+	}
+}
+
+// A conversation whose rows run from the assumed point to the raised one (#1629) is walked with the
+// NEWEST stored point, the raised one, in both walks. The ledger lists it as an absolute ceiling.
+func TestWalksReadTheRaisedPointNotTheAssumedOne(t *testing.T) {
+	table := func(string, int) compactionpoint.Point {
+		return compactionpoint.Point{Frac: 1, Source: compactionpoint.WindowFallback}
+	}
+	conv := []capRow{
+		{Model: "claude-opus-5", CPoint: 367_000, CPointSource: string(compactionpoint.ClaudeAssumed)},
+		{Model: "claude-opus-5", CPoint: 1_000_000, CPointSource: string(compactionpoint.ClaudeRaised)},
+	}
+	if p := capConversationPoint(conv, table, 1_000_000); p.Source != compactionpoint.ClaudeRaised || p.Abs != 1_000_000 {
+		t.Errorf("replay cap walk: %+v", p)
+	}
+	crow := []compactRow{
+		{Model: "claude-opus-5", CPoint: 367_000, CPointSource: string(compactionpoint.ClaudeAssumed)},
+		{Model: "claude-opus-5", CPoint: 1_000_000, CPointSource: string(compactionpoint.ClaudeRaised)},
+	}
+	if p := episodeConversationPoint(crow, 1_000_000, table); p.Source != compactionpoint.ClaudeRaised || p.Abs != 1_000_000 {
+		t.Errorf("episode walk: %+v", p)
+	}
+	// An absolute client-side C is listed as a configured-kind ceiling, not as a fraction of the window.
+	rows := []capRow{
+		capTestRow(1, 100_000, 50_000, 100_000, "extract_llm", 1),
+		capTestRow(2, 110_000, 50_000, 140_000, "extract_llm", 1),
+	}
+	for i := range rows {
+		rows[i].Model, rows[i].CPoint, rows[i].CPointSource = "m1", 367_000, string(compactionpoint.ClaudeAssumed)
+	}
+	led := walkReplayCap(rows, fixedWindow(1_000_000))
+	if led.CeilingConfigured["m1"] != 367_000 || len(led.CeilingFrac) != 0 {
+		t.Errorf("ledger ceilings: configured=%v frac=%v", led.CeilingConfigured, led.CeilingFrac)
 	}
 }

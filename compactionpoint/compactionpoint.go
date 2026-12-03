@@ -123,6 +123,10 @@ const (
 	// native 1M window (N, 400,000 by default). It is an absolute number in billed tokens, and it is
 	// stored on the request row like Configured. It is a guess, not a measurement (assumed.go).
 	ClaudeAssumed Source = "claude_assumed"
+	// ClaudeRaised: a session past its assumed point proved the assumption wrong, so it uses the old
+	// table point as an absolute number (raise.go). Absolute and stored on the row like ClaudeAssumed,
+	// so the dashboard walks and the accountant read the same C.
+	ClaudeRaised Source = "claude_raised"
 	// Operator: the operator stated it per model in the MODEL_PRICES table (compaction_point, billed
 	// tokens). It beats the bootstrap table. It is a statement, not an observation: the operator owns it.
 	Operator Source = "operator"
@@ -165,7 +169,7 @@ func (p Point) FromClient() bool {
 // IsClientSource is the ONE rule for "this source carries an absolute C that a row stores". The
 // request-row writer and the dash walks use it.
 func IsClientSource(src string) bool {
-	return Source(src) == Configured || Source(src) == ClientDefault || Source(src) == ClaudeAssumed
+	return Source(src) == Configured || Source(src) == ClientDefault || Source(src) == ClaudeAssumed || Source(src) == ClaudeRaised
 }
 
 // table is matched by SUBSTRING against the normalized model id, LONGEST pattern first, so
@@ -246,6 +250,11 @@ func Recorded(model string, abs int, src string) Point {
 		if abs > 0 {
 			return Point{Abs: abs, Source: ClientDefault,
 				Note: "the client's own default auto-compact threshold, recorded on the request row"}
+		}
+	case ClaudeRaised:
+		if abs > 0 {
+			return Point{Abs: abs, Source: ClaudeRaised,
+				Note: "the old table point, used because the session grew past the assumed point, recorded on the request row"}
 		}
 	case ClaudeAssumed:
 		if abs > 0 {
