@@ -14,8 +14,12 @@ import (
 	"bytes"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rossoctl/context-guru/components"
@@ -42,6 +46,9 @@ type Config struct {
 	Cache CacheConfig `yaml:"cache"`
 	// Expand tunes how expanded content comes back; see ExpandConfig.
 	Expand ExpandConfig `yaml:"expand"`
+	// Events turns on the structural event stream (accountant/events, accountant#85): one
+	// OTel log record per request and per keep-alive ping, to a collector. Off by default.
+	Events EventsConfig `yaml:"events"`
 }
 
 // ExpandConfig is the `expand:` block: how content the agent expanded with
@@ -429,6 +436,77 @@ func (c CacheConfig) validate() error {
 	return nil
 }
 
+// EventsConfig is the `events:` block: the structural event stream of accountant/events
+// (accountant#85). The proxy emits one OTel log record for each request and each keep-alive ping to
+// the collector at Endpoint. Every identifier in a record is a keyed hash (the HMAC key is read from
+// HashKeyFile), so the stream carries no raw session, thread or user id.
+//
+// Off by default. When Enabled is true, Endpoint, HashKeyFile and HashKeyID are required: the stream
+// cannot send a record without a collector to send it to, nor hash an id without a key.
+type EventsConfig struct {
+	// Enabled turns the event stream on. Off by default: with it off the proxy makes no connection
+	// and builds no exporter.
+	Enabled bool `yaml:"enabled"`
+	// Endpoint is the collector base URL for OTLP/HTTP logs. https only, except an http loopback
+	// host (so a test collector works and the bearer token never crosses the network in clear).
+	Endpoint string `yaml:"endpoint"`
+	// Token is the bearer token the collector asks for, if any. Sent as Authorization: Bearer.
+	Token string `yaml:"token"`
+	// HashKeyFile is the path to the HMAC key (at least 32 bytes) that keys every id_hash (§5). The
+	// key never leaves the host; only the hashes do.
+	HashKeyFile string `yaml:"hash_key_file"`
+	// HashKeyID names the key in HashKeyFile (§6.1). A key rotation uses a new id, so hashes made
+	// with different keys never join. It must match ^[a-z0-9][a-z0-9_.-]{0,31}$.
+	HashKeyID string `yaml:"hash_key_id"`
+}
+
+// eventsHashKeyIDPattern is the hash_key_id format of accountant/events (docs/events/events.md §6.1).
+// Kept here so the config load rejects a bad value with a clear message, without the config package
+// importing the events module.
+var eventsHashKeyIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,31}$`)
+
+// validate rejects an events block that cannot work, the same way CacheConfig.validate does. A
+// disabled block is left alone: `enabled: false` with a parked endpoint and key is legitimate.
+func (c EventsConfig) validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(c.Endpoint) == "" {
+		return fmt.Errorf("config: events: endpoint is required when events.enabled is true")
+	}
+	if err := CheckCollectorURL(c.Endpoint); err != nil {
+		return fmt.Errorf("config: events: %w", err)
+	}
+	if strings.TrimSpace(c.HashKeyFile) == "" {
+		return fmt.Errorf("config: events: hash_key_file is required when events.enabled is true " +
+			"(every id in a record is a keyed hash, so the stream needs a key)")
+	}
+	if !eventsHashKeyIDPattern.MatchString(c.HashKeyID) {
+		return fmt.Errorf("config: events: hash_key_id %q must match %s", c.HashKeyID, eventsHashKeyIDPattern)
+	}
+	return nil
+}
+
+// CheckCollectorURL accepts an https URL, and http only for a loopback host, so a bearer token
+// never crosses the network in clear text (R44). Exported so every host-side exporter
+// (proxyapp/metricspush, proxyapp/eventsexport) shares one copy of this rule instead of each
+// keeping its own.
+func CheckCollectorURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("%q is not a collector URL", raw)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("the collector URL must use https (http only for a loopback host): %q", raw)
+}
+
 // ObserveConfig is the `observe:` block.
 type ObserveConfig struct {
 	// MaxQueue bounds the off-path measurement queue (0 = 256). A full queue drops,
@@ -472,6 +550,9 @@ func LoadBytes(b []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.Cache.validate(); err != nil {
+		return nil, err
+	}
+	if err := c.Events.validate(); err != nil {
 		return nil, err
 	}
 	return &c, nil

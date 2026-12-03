@@ -40,9 +40,12 @@ require (
 	modernc.org/sqlite v1.56.0
 )
 
-require github.com/rossoctl/accountant/metrics v0.18.0
-
-require github.com/rossoctl/accountant/host v0.18.0
+require (
+	github.com/rossoctl/accountant/events v0.18.0
+	github.com/rossoctl/accountant/host v0.18.0
+	github.com/rossoctl/accountant/metrics v0.18.0
+	go.opentelemetry.io/otel/sdk/log v1.47.0
+)
 
 require (
 	github.com/andybalholm/brotli v1.2.2 // indirect
