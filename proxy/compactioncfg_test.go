@@ -319,3 +319,30 @@ func TestReadBobCompactAcceptsADotElementInTheSystemPath(t *testing.T) {
 		t.Errorf("got %+v", b)
 	}
 }
+
+// Options.ClaudeReader reaches Settings.Pick: the point comes from the reader and not from the fixed
+// ClaudeCompact value, and a file change shows after the gate time (#1629).
+func TestOptionsClaudeReaderReachesThePick(t *testing.T) {
+	home := t.TempDir()
+	writeCfg(t, filepath.Join(home, ".claude", "settings.json"), `{"autoCompactWindow":"300000"}`)
+	reader := NewClaudeReader(envOf(nil), home)
+	clk := time.Unix(2_000_000, 0)
+	reader.Now = func() time.Time { return clk }
+	// ClaudeCompact says 200k. The reader must win over it.
+	h := &Handler{opts: Options{ClaudeReader: reader, ClaudeCompact: compactionpoint.ClaudeCode{EnvWindow: "200k"}}}
+	cc := reqWithAgent("claude-cli/2.1.334 (external, cli)")
+	body := []byte(`{"model":"claude-opus-5"}`)
+	p := h.compactionPointFor(cc, identify(cc), body, 1_000_000, nil, "")
+	want, _ := compactionpoint.ClaudeCode{SettingsWindow: "300000"}.Resolve("claude-opus-5", 1_000_000)
+	if p.Source != compactionpoint.Configured || p.Tokens(1_000_000) != want.Tokens(1_000_000) {
+		t.Fatalf("the reader's file did not reach Pick: %+v", p)
+	}
+	writeCfg(t, filepath.Join(home, ".claude", "settings.json"), `{"autoCompactWindow":"500000"}`)
+	if q := h.compactionPointFor(cc, identify(cc), body, 1_000_000, nil, ""); q.Tokens(1_000_000) != p.Tokens(1_000_000) {
+		t.Errorf("inside the gate the old value stays: %+v", q)
+	}
+	clk = clk.Add(compactionpoint.RereadAfter)
+	if q := h.compactionPointFor(cc, identify(cc), body, 1_000_000, nil, ""); q.Tokens(1_000_000) == p.Tokens(1_000_000) {
+		t.Errorf("after the gate the new file is read: %+v", q)
+	}
+}
