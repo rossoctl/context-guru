@@ -17,9 +17,22 @@ import (
 // too low only fires earlier and claims less saving. So when the user changed nothing, the lower
 // figure is the safe guess. A session that proves it wrong raises it (raise.go).
 //
-// FALLBACK. The assumption needs a read that ran (ClaudeCode.Read), so the off switch
-// (OffEnv) and a host with no reader get the old table. A model with a window under 1M, a model
+// FALLBACK. A local host needs a read that ran (ClaudeCode.Read), so the off switch (OffEnv) and a
+// local host with no reader get the old table. A host with no client files at all (hosted) gets
+// the 400,000 default through AssumeHosted. A model with a window under 1M, a model
 // that is not a Claude model, a "[1m]" opt-in id and an unknown window get the old table.
+
+// AssumeHosted is Assume for a host that has no reader and no client files (a hosted proxy). It sees
+// no flag and no env, so N is the client's 400,000. The off switch (OffEnv) is a local env var and
+// is not visible here: an operator turns the assumption off for a model by stating compaction_point
+// for it, which wins. Only Claude Code (ClientClaude) is assumed; a raised session is handled by
+// RaiseIfProvenWrong as for any host.
+func AssumeHosted(client Client, model string, window int) (Point, bool) {
+	if client != ClientClaude {
+		return Point{}, false
+	}
+	return ClaudeCode{Read: true}.Assume(model, window)
+}
 
 // nativeLongWindow is true for a Claude model with a native 1M window. A "[1m]" id is the opt-in
 // 1M mode of a 200k model: the client does not cap it.

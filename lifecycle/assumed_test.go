@@ -45,8 +45,16 @@ func TestCompactionSourceAssumesForClaudeCode(t *testing.T) {
 		t.Errorf("other client: %+v", p)
 	}
 	hosted := CompactionSource{Settings: src.Settings}
-	if p := hosted.For(ctx, claudeClient(), "claude-opus-5", 1_000_000); p.Source != compactionpoint.Assumed {
+	if p := hosted.For(ctx, claudeClient(), "claude-opus-5", 1_000_000); p.Source != compactionpoint.ClaudeAssumed || p.Tokens(1_000_000) != 367_000 {
 		t.Errorf("hosted: %+v", p)
+	}
+	if p := hosted.For(ctx, claudeClient(), "claude-haiku-4-5", 200_000); p.Source != compactionpoint.Measured {
+		t.Errorf("hosted 200k: %+v", p)
+	}
+	hctx := context.WithValue(ctx, ctxKey{}, true)
+	hostedOp := CompactionSource{Operator: statedCP{"claude-opus-5": 900_000}}
+	if p := hostedOp.For(hctx, claudeClient(), "claude-opus-5", 1_000_000); p.Source != compactionpoint.Operator {
+		t.Errorf("hosted operator statement must win: %+v", p)
 	}
 	// The user's setting wins, and the operator's statement wins over the assumption.
 	set := readerOn(fstest.MapFS{"home/u/.claude/settings.json": &fstest.MapFile{Data: []byte(`{"autoCompactWindow":"1m"}`)}}, nil)

@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"fmt"
+	"github.com/rossoctl/context-guru/apply"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -103,8 +104,12 @@ func TestCompactionPointForUsesTheStartupReadInLocalClaudeCodeOnly(t *testing.T)
 		}
 	}
 	hosted := &Handler{opts: Options{ClaudeCompact: compactionpoint.ClaudeCode{EnvWindow: "200k"}, Tenants: &TenantSource{}}}
-	if p := hosted.compactionPointFor(cc, identify(cc), body, 1_000_000); p.Source != compactionpoint.Assumed {
+	// A hosted proxy has no user setting. It assumes Claude Code's default cap (#1629).
+	if p := hosted.compactionPointFor(cc, identify(cc), body, 1_000_000); p.Source != compactionpoint.ClaudeAssumed || p.Tokens(1_000_000) != 367_000 {
 		t.Errorf("hosted: %+v", p)
+	}
+	if p := hosted.compactionPointFor(reqWithAgent("curl/8"), identify(reqWithAgent("curl/8")), body, 1_000_000); p.Source != compactionpoint.Assumed {
+		t.Errorf("hosted, another client: %+v", p)
 	}
 	if p := (&Handler{}).compactionPointFor(cc, identify(cc), body, 1_000_000); p.Source != compactionpoint.Assumed {
 		t.Errorf("nothing set: %+v", p)
@@ -317,5 +322,19 @@ func TestReadBobCompactAcceptsADotElementInTheSystemPath(t *testing.T) {
 	env := envOf(map[string]string{"BOB_SHELL_CLI_SYSTEM_SETTINGS_PATH": dir + "/./s.json"})
 	if b := ReadBobCompact(env, ""); b.Threshold != "0.7" {
 		t.Errorf("got %+v", b)
+	}
+}
+
+// The row stores the C the library ran the request with, a raised session included (#1629).
+func TestNoteTraceCopiesTheLimitsOntoTheRow(t *testing.T) {
+	c := &capture{}
+	c.noteCompactionPoint(367_000, string(compactionpoint.ClaudeAssumed))
+	c.noteTrace(apply.Trace{Limits: compactionpoint.Limits{Tokens: 1_000_000, Source: compactionpoint.Assumed}})
+	if c.cpoint != 1_000_000 || c.cpointSrc != string(compactionpoint.Assumed) {
+		t.Errorf("row C %d %q", c.cpoint, c.cpointSrc)
+	}
+	c.noteTrace(apply.Trace{})
+	if c.cpoint != 1_000_000 {
+		t.Errorf("a trace with no limits must not clear C: %d", c.cpoint)
 	}
 }

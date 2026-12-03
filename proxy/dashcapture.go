@@ -307,6 +307,10 @@ func (c *capture) noteTrace(tr apply.Trace) {
 		return
 	}
 	c.trace = tr
+	// The row stores the C the library ran the request with (a raised session included). A copy.
+	if tr.Limits.Source != "" && tr.Limits.Tokens > 0 {
+		c.cpoint, c.cpointSrc = tr.Limits.Tokens, string(tr.Limits.Source)
+	}
 	if tr.Run == nil || c.rec == nil { // no dashboard: nothing marks a saving unique
 		return
 	}

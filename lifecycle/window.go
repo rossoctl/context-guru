@@ -65,10 +65,16 @@ func (s CompactionSource) For(ctx context.Context, cl agent.Client, model string
 		return ResolveCompactionPoint(ctx, s.Operator, model, window)
 	}
 	// Assumption (#1629): a Claude Code model with a native 1M window, no setting, nothing learned.
+	// A local host reads the user's files. A hosted host has none and assumes the client's default.
+	client := compactionpoint.ClientOf(cl)
+	assume := compactionpoint.AssumeHosted
 	if s.UserSettings {
-		if p, ok := s.Settings.Assume(compactionpoint.ClientOf(cl), model, window); ok {
-			return p
+		assume = func(c compactionpoint.Client, m string, w int) (compactionpoint.Point, bool) {
+			return s.Settings.Assume(c, m, w)
 		}
+	}
+	if p, ok := assume(client, model, window); ok {
+		return p
 	}
 	return ResolveCompactionPoint(ctx, s.Operator, model, window)
 }

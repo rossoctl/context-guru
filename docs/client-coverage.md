@@ -83,8 +83,9 @@ different text, so only Claude Code has rules for these, and Codex has its own q
   `_FOUNDRY`, `_ANTHROPIC_AWS`, `_ANTHROPIC_GOOGLE_CLOUD`, `_MANTLE`, `_GATEWAY`,
   `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`) or the flag gives nothing. The proxy reads
   its own env, not the env of the Claude Code process. Coverage: Claude Code covered; Codex, OpenCode,
-  Pi and Bob fallback (no assumption, the old table); a 200k Claude model fallback; a hosted proxy,
-  a host with no reader and the off switch fallback. The fallback is the old table.
+  Pi and Bob fallback (no assumption, the old table); a 200k Claude model fallback; a local host with
+  no reader and the off switch fallback. A hosted proxy assumes 400,000 with no flag and no env. An
+  operator stated `compaction_point` wins over the assumption in both. The fallback is the old table.
 - **Callers with no request** (`dash` declaration rows, `record` reconstruction) pass the zero
   `Client`. They get the fallback. `respfacts.Spawns` also passes it, but its caller does have the
   request's `Client`: the stream readers belong to another change, which threads it through.
