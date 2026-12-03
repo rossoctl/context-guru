@@ -212,10 +212,11 @@ More:
 ### Known limitation: Claude Code's compaction point
 
 - Claude Code does not tell the proxy where it compacts.
-- Context Guru uses three sources, in this order:
+- Context Guru uses four sources, in this order:
   1. Your Claude Code settings.
   2. The point it learns from the client's own compactions.
-  3. A default of **400k** for Claude Code's 1M models (since Claude Code 2.1.334).
+  3. A `compaction_point` that the operator states for the model.
+  4. A default of **400k** for Claude Code's 1M models (since Claude Code 2.1.334).
 - **Blind spot:** Claude Code may move its default back up, for example from 400k to 1M. Context Guru then keeps the 400k point.
   - With the summarizer on (`high`, `xhigh`), it summarizes at about 330k. This is earlier than needed.
   - The client never compacts, so nothing corrects the point.

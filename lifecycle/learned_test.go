@@ -118,9 +118,8 @@ func TestLearnerClockIsInjected(t *testing.T) {
 	}
 }
 
-// A learned point beats the 400k assumption for a native-1M Claude model, and the raise rule (which only
-// moves a ClaudeAssumed point) leaves a learned point alone, also for a session far above it (#1629).
-func TestLearnedBeatsTheAssumptionAndTheRaiseRuleLeavesItAlone(t *testing.T) {
+// A learned point beats the 400k assumption for a native-1M Claude model (#1629).
+func TestLearnedBeatsTheAssumption(t *testing.T) {
 	st := store.NewMemory(store.Options{})
 	cl := claudeClientV("2.1.334")
 	src := CompactionSource{LearnStore: st, Route: "anthropic:messages"} // hosted shape: assumption on, no files

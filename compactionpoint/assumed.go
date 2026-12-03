@@ -15,7 +15,7 @@ import (
 //
 // WHY ASSUME. A point set too high never fires the summarizer, and nobody sees it. A point set
 // too low only fires earlier and claims less saving. So when the user changed nothing, the lower
-// figure is the safe guess. A session that proves it wrong raises it (raise.go).
+// figure is the safe guess.
 //
 // FALLBACK. A local host needs a read that ran (ClaudeCode.Read), so the off switch (OffEnv) and a
 // local host with no reader get the old table. A host with no client files at all (hosted) gets
@@ -79,6 +79,5 @@ func (c ClaudeCode) assume(model string, window int, hosted bool) (Point, bool) 
 	}
 	return Point{Frac: float64(abs) / float64(window), Abs: abs, Source: ClaudeAssumed,
 		Note: "assumed, not observed: Claude Code 2.1.334 caps a native 1M window at N, here " + why +
-			"; threshold = (min(window, N) - 20,000) - 13,000, taken as billed tokens by a factor of 1.0 that is NOT measured. " +
-			"A session that grows past it raises it."}, true
+			"; threshold = (min(window, N) - 20,000) - 13,000, taken as billed tokens by a factor of 1.0 that is NOT measured."}, true
 }
