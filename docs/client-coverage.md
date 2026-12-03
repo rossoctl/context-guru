@@ -78,7 +78,7 @@ different text, so only Claude Code has rules for these, and Codex has its own q
   the agent packages makes those packages import `compactionpoint`, and `compactionpoint` import
   them: a cycle. Moving only the file readers would split the env names and file keys from the
   types they fill.
-- **Claude Code assumed compaction point** (`compactionpoint`, `hint.go`, `assumed.go`, `raise.go`).
+- **Claude Code assumed compaction point** (`compactionpoint`, `hint.go`, `assumed.go`).
   Source: Claude Code 2.1.334 bundle. A native 1M window is capped at N. N is the server flag
   `tengu_glimmering_blanket` (cached in `~/.claude.json`, `cachedGrowthBookFeatures`, valid 300,000
   to 1,000,000) or 400,000 when an env var stops server flags (`CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`,
@@ -88,6 +88,8 @@ different text, so only Claude Code has rules for these, and Codex has its own q
   Pi and Bob fallback (no assumption, the old table); a 200k Claude model fallback; a local host with
   no reader and the off switch fallback. A hosted proxy assumes 400,000 with no flag and no env. An
   operator stated `compaction_point` wins over the assumption in both. The fallback is the old table.
+  Known blind spot: if Claude Code moves its default back up (400k to 1M), the assumed point stays
+  and the client never compacts, so nothing corrects it. A user fixes it with `autoCompactWindow`.
 - **Callers with no request** (`dash` declaration rows, `record` reconstruction) pass the zero
   `Client`. They get the fallback. `respfacts.Spawns` also passes it, but its caller does have the
   request's `Client`: the stream readers belong to another change, which threads it through.

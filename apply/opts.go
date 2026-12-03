@@ -89,7 +89,7 @@ type Opts struct {
 	// mechanism acts. 0 = unknown, and components fall back to Window. See
 	// compactionpoint for the definition and why it is not the window.
 	CompactionPoint int
-	// CompactionPointSource is "measured" | "assumed" | "configured" | "client_default" | "operator" | "window_fallback".
+	// CompactionPointSource is "measured" | "assumed" | "configured" | "client_default" | "learned" | "claude_assumed" | "operator" | "window_fallback".
 	CompactionPointSource string
 	// CompactionPointKind is Point.Kind() of the point the two fields above came from. "" reads as fractional.
 	CompactionPointKind compactionpoint.Kind

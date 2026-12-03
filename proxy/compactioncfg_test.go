@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dash"
@@ -354,9 +353,8 @@ func TestOptionsClaudeReaderReachesThePick(t *testing.T) {
 }
 
 // THE ROW, read back from the database (#1629). A request of a Claude Code model with a native 1M
-// window and no setting stores the assumed C. After the session grows past 1.25 x C, the next row
-// stores the raised C, and the dashboard walk would read that row, not the first one.
-func TestRowStoresTheAssumedThenTheRaisedPoint(t *testing.T) {
+// window and no setting stores the assumed C.
+func TestRowStoresTheAssumedPoint(t *testing.T) {
 	agg := metrics.NewAggregator()
 	cfg, err := config.LoadBytes([]byte("preset: conservative\n"))
 	if err != nil {
@@ -381,8 +379,7 @@ func TestRowStoresTheAssumedThenTheRaisedPoint(t *testing.T) {
 	})
 	srv := httptest.NewServer(h.Mux())
 	defer srv.Close()
-	// A session id unique to the run: the raised set is process-wide.
-	sess := fmt.Sprintf("raise-row-%d", time.Now().UnixNano())
+	sess := fmt.Sprintf("assumed-row-%d", time.Now().UnixNano())
 	post := func() {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/compact?provider=anthropic",
@@ -404,20 +401,5 @@ func TestRowStoresTheAssumedThenTheRaisedPoint(t *testing.T) {
 	first := rows(1)[0]
 	if first.CompactionPoint != 367_000 || first.CompactionPointSource != string(compactionpoint.ClaudeAssumed) {
 		t.Fatalf("first row: %d %q", first.CompactionPoint, first.CompactionPointSource)
-	}
-	apply.RecordBilledInputThread(st, first.SessionID, first.ThreadID, 500_000)
-	post()
-	var raised *dash.Event
-	for _, e := range rows(2) {
-		if e.CompactionPointSource == string(compactionpoint.ClaudeRaised) {
-			raised = e
-		}
-	}
-	if raised == nil || raised.CompactionPoint != 1_000_000 {
-		t.Fatalf("the raised row must store the raised C, got rows %+v", rows(2))
-	}
-	// What the dashboard rebuilds from the stored pair is the raised point, absolute.
-	if p := compactionpoint.Recorded("claude-opus-5", raised.CompactionPoint, raised.CompactionPointSource); p.Source != compactionpoint.ClaudeRaised || p.Abs != 1_000_000 {
-		t.Errorf("Recorded: %+v", p)
 	}
 }

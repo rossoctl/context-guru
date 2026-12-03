@@ -600,7 +600,6 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	tr.TouchAlias = alias
 	loadSessionState(st, sessionID)
 	o.resolveThread(tr, sessionID)
-	raiseProvenPoint(&o, tr, st, sessionID)
 	var restore restorePlan
 	if !bypass {
 		restore = planRestore(pipe, st, sessionID, string(provider), client,
@@ -1860,26 +1859,6 @@ func prevRatioThread(st store.Store, session, threadID string) (tokens, bytes in
 		return 0, 0
 	}
 	return tn, bn
-}
-
-// raiseProvenPoint applies the rule of compactionpoint.RaiseIfProvenWrong: a session that grew past
-// the assumed point gets the old table point for its model. It changes o and tr.Limits, so the
-// pipeline and the host (Trace.Limits.ForAccountant) read the same C. Fail open: any odd input
-// leaves both as they are.
-func raiseProvenPoint(o *Opts, tr *Trace, st store.Store, session string) {
-	if compactionpoint.Source(o.CompactionPointSource) != compactionpoint.ClaudeAssumed || o.CompactionPoint <= 0 {
-		return
-	}
-	cur := compactionpoint.Point{Abs: o.CompactionPoint, Source: compactionpoint.ClaudeAssumed}
-	model := gjson.GetBytes(o.Body, "model").String()
-	p, raised := compactionpoint.RaiseIfProvenWrong(cur, model, o.Window, session, prevBilledInputThread(st, session, tr.Thread.ID))
-	if !raised {
-		return
-	}
-	o.CompactionPoint = p.Tokens(o.Window)
-	o.CompactionPointSource = string(p.Source)
-	o.CompactionPointKind = p.Kind()
-	tr.Limits = limitsOf(*o)
 }
 
 // prevBilledInputThread reads back what RecordBilledInputThread stored, or 0 (unknown).

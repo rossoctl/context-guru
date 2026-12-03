@@ -30,7 +30,7 @@ import (
 //
 // THE ENV IS THE PROXY'S OWN. The host passes its own environment, not the environment of the
 // Claude Code process. They match when the plugin starts the proxy from the user's shell. When
-// they differ, N can be wrong. A session that grows past the assumed point raises it (raise.go).
+// they differ, N can be wrong.
 
 const (
 	// FlagName is the cached server flag (Claude Code 2.1.334 bundle).

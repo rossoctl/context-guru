@@ -118,9 +118,8 @@ func TestLearnerClockIsInjected(t *testing.T) {
 	}
 }
 
-// A learned point beats the 400k assumption for a native-1M Claude model, and the raise rule (which only
-// moves a ClaudeAssumed point) leaves a learned point alone, also for a session far above it (#1629).
-func TestLearnedBeatsTheAssumptionAndTheRaiseRuleLeavesItAlone(t *testing.T) {
+// A learned point beats the 400k assumption for a native-1M Claude model (#1629).
+func TestLearnedBeatsTheAssumption(t *testing.T) {
 	st := store.NewMemory(store.Options{})
 	cl := claudeClientV("2.1.334")
 	src := CompactionSource{LearnStore: st, Route: "anthropic:messages"} // hosted shape: assumption on, no files
@@ -132,13 +131,5 @@ func TestLearnedBeatsTheAssumptionAndTheRaiseRuleLeavesItAlone(t *testing.T) {
 	p := src.For(context.Background(), cl, "claude-opus-5", 1_000_000)
 	if p.Source != compactionpoint.Learned || p.Abs != 500_000 {
 		t.Fatalf("a learned point must beat the assumption: %+v", p)
-	}
-	got, raised := compactionpoint.RaiseIfProvenWrong(p, "claude-opus-5", 1_000_000, "learned-raise-test", 900_000)
-	if raised || got != p {
-		t.Errorf("the raise rule must not move a learned point: %+v raised=%v", got, raised)
-	}
-	// The assumed point of the same session still raises: the rule is intact for its own source.
-	if _, raised := compactionpoint.RaiseIfProvenWrong(before, "claude-opus-5", 1_000_000, "learned-raise-test-2", 900_000); !raised {
-		t.Error("the assumed point must still be raised")
 	}
 }

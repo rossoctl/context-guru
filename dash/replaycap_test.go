@@ -1134,24 +1134,24 @@ func TestReplayLedgerThroughSQLReadsTheVerdict(t *testing.T) {
 	}
 }
 
-// A conversation whose rows run from the assumed point to the raised one (#1629) is walked with the
-// NEWEST stored point, the raised one, in both walks. The ledger lists it as an absolute ceiling.
-func TestWalksReadTheRaisedPointNotTheAssumedOne(t *testing.T) {
+// A conversation whose rows run from the assumed point to a learned one (#1629) is walked with the
+// NEWEST stored point, the learned one, in both walks. The ledger lists it as an absolute ceiling.
+func TestWalksReadTheLearnedPointNotTheAssumedOne(t *testing.T) {
 	table := func(string, int) compactionpoint.Point {
 		return compactionpoint.Point{Frac: 1, Source: compactionpoint.WindowFallback}
 	}
 	conv := []capRow{
 		{Model: "claude-opus-5", CPoint: 367_000, CPointSource: string(compactionpoint.ClaudeAssumed)},
-		{Model: "claude-opus-5", CPoint: 1_000_000, CPointSource: string(compactionpoint.ClaudeRaised)},
+		{Model: "claude-opus-5", CPoint: 500_000, CPointSource: string(compactionpoint.Learned)},
 	}
-	if p := capConversationPoint(conv, table, 1_000_000); p.Source != compactionpoint.ClaudeRaised || p.Abs != 1_000_000 {
+	if p := capConversationPoint(conv, table, 1_000_000); p.Source != compactionpoint.Learned || p.Abs != 500_000 {
 		t.Errorf("replay cap walk: %+v", p)
 	}
 	crow := []compactRow{
 		{Model: "claude-opus-5", CPoint: 367_000, CPointSource: string(compactionpoint.ClaudeAssumed)},
-		{Model: "claude-opus-5", CPoint: 1_000_000, CPointSource: string(compactionpoint.ClaudeRaised)},
+		{Model: "claude-opus-5", CPoint: 500_000, CPointSource: string(compactionpoint.Learned)},
 	}
-	if p := episodeConversationPoint(crow, 1_000_000, table); p.Source != compactionpoint.ClaudeRaised || p.Abs != 1_000_000 {
+	if p := episodeConversationPoint(crow, 1_000_000, table); p.Source != compactionpoint.Learned || p.Abs != 500_000 {
 		t.Errorf("episode walk: %+v", p)
 	}
 	// An absolute client-side C is listed as a configured-kind ceiling, not as a fraction of the window.
