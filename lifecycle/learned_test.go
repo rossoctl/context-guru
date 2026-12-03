@@ -133,12 +133,4 @@ func TestLearnedBeatsTheAssumptionAndTheRaiseRuleLeavesItAlone(t *testing.T) {
 	if p.Source != compactionpoint.Learned || p.Abs != 500_000 {
 		t.Fatalf("a learned point must beat the assumption: %+v", p)
 	}
-	got, raised := compactionpoint.RaiseIfProvenWrong(p, "claude-opus-5", 1_000_000, "learned-raise-test", 900_000)
-	if raised || got != p {
-		t.Errorf("the raise rule must not move a learned point: %+v raised=%v", got, raised)
-	}
-	// The assumed point of the same session still raises: the rule is intact for its own source.
-	if _, raised := compactionpoint.RaiseIfProvenWrong(before, "claude-opus-5", 1_000_000, "learned-raise-test-2", 900_000); !raised {
-		t.Error("the assumed point must still be raised")
-	}
 }

@@ -307,7 +307,7 @@ func (c *capture) noteTrace(tr apply.Trace) {
 		return
 	}
 	c.trace = tr
-	// C is what the library ran the request with, a raised session included (Trace.Limits). A copy.
+	// C is what the library ran the request with (Trace.Limits). A copy.
 	// finish() stores it on the row when its source is a client source (IsClientSource).
 	if tr.Limits.Source != "" && tr.Limits.Tokens > 0 {
 		c.cpoint, c.cpointSrc = tr.Limits.Tokens, string(tr.Limits.Source)
@@ -581,7 +581,7 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	e.AgentCompaction = c.agentComp
 	e.ClientCompaction, e.ClientCompactionKnown = c.compVerdict, c.compKnown
 	// Only an absolute C is stored: the user's setting, the client's own default (#963), the assumed
-	// Claude Code point or the raised one (#1629). The table value scales with the window and is read back
+	// Claude Code point or the learned one (#1629). The table value scales with the window and is read back
 	// from the table, so an old row and a new table row read alike (compactionpoint.Recorded).
 	if compactionpoint.IsClientSource(c.cpointSrc) && c.cpoint > 0 {
 		e.CompactionPoint, e.CompactionPointSource = c.cpoint, c.cpointSrc

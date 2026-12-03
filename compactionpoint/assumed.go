@@ -25,8 +25,7 @@ import (
 // AssumeHosted is Assume for a host that has no reader and no client files (a hosted proxy). It sees
 // no flag and no env, so N is the client's 400,000. The off switch (OffEnv) is a local env var and
 // is not visible here: an operator turns the assumption off for a model by stating compaction_point
-// for it, which wins. Only Claude Code (ClientClaude) is assumed; a raised session is handled by
-// RaiseIfProvenWrong as for any host.
+// for it, which wins. Only Claude Code (ClientClaude) is assumed.
 func AssumeHosted(client Client, model string, window int) (Point, bool) {
 	if client != ClientClaude {
 		return Point{}, false
