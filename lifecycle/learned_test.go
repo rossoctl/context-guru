@@ -13,7 +13,7 @@ import (
 	"github.com/rossoctl/context-guru/store"
 )
 
-func claudeClient(version string) agent.Client {
+func claudeClientV(version string) agent.Client {
 	h := http.Header{}
 	h.Set("User-Agent", "claude-cli/"+version+" (external, cli)")
 	return agent.Identify(h)
@@ -32,7 +32,7 @@ func learnCompactions(t *testing.T, st store.Store, cl agent.Client, model strin
 
 func TestFinishLearnsFromTheTurnBeforeACompaction(t *testing.T) {
 	st := store.NewMemory(store.Options{})
-	cl := claudeClient("2.1.334")
+	cl := claudeClientV("2.1.334")
 	learnCompactions(t, st, cl, "claude-opus-5", 367_000, 366_500, 367_500)
 	src := CompactionSource{LearnStore: st, Route: "anthropic:messages"}
 	p := src.For(context.Background(), cl, "claude-opus-5", 1_000_000)
@@ -43,14 +43,14 @@ func TestFinishLearnsFromTheTurnBeforeACompaction(t *testing.T) {
 	if q := (CompactionSource{LearnStore: st, Route: "bedrock:messages"}).For(context.Background(), cl, "claude-opus-5", 1_000_000); q.Source == compactionpoint.Learned {
 		t.Error("another route must not use it")
 	}
-	if q := src.For(context.Background(), claudeClient("2.2.0"), "claude-opus-5", 1_000_000); q.Source == compactionpoint.Learned {
+	if q := src.For(context.Background(), claudeClientV("2.2.0"), "claude-opus-5", 1_000_000); q.Source == compactionpoint.Learned {
 		t.Error("another client version must not use it")
 	}
 }
 
 func TestFinishDoesNotLearnFromAnOrdinaryTurnOrAFailedForward(t *testing.T) {
 	st := store.NewMemory(store.Options{})
-	cl := claudeClient("2.1.334")
+	cl := claudeClientV("2.1.334")
 	key := compactionpoint.LearnKeyFor(cl, "claude-opus-5", "anthropic:messages")
 	for i := 0; i < 5; i++ {
 		s := "s" + strconv.Itoa(i)
@@ -66,7 +66,7 @@ func TestFinishDoesNotLearnFromAnOrdinaryTurnOrAFailedForward(t *testing.T) {
 
 func TestLearnedValuesAreNotSharedAcrossTenants(t *testing.T) {
 	a, b := store.NewMemory(store.Options{}), store.NewMemory(store.Options{})
-	cl := claudeClient("2.1.334")
+	cl := claudeClientV("2.1.334")
 	learnCompactions(t, a, cl, "claude-opus-5", 367_000, 367_000, 367_000)
 	hosted := func(st store.Store) compactionpoint.Point {
 		return CompactionSource{LearnStore: st, Route: "anthropic:messages"}.For(context.Background(), cl, "claude-opus-5", 1_000_000)
@@ -81,7 +81,7 @@ func TestLearnedValuesAreNotSharedAcrossTenants(t *testing.T) {
 
 func TestTheSettingWinsOverALearnedValueAndTheDisagreementIsCounted(t *testing.T) {
 	st := store.NewMemory(store.Options{})
-	cl := claudeClient("2.1.334")
+	cl := claudeClientV("2.1.334")
 	learnCompactions(t, st, cl, "claude-opus-5", 367_000, 367_000, 367_000)
 	src := CompactionSource{
 		UserSettings: true, LearnStore: st, Route: "anthropic:messages",
@@ -99,7 +99,7 @@ func TestTheSettingWinsOverALearnedValueAndTheDisagreementIsCounted(t *testing.T
 
 func TestNoSettingUsesLearnedBeforeTheOperatorTable(t *testing.T) {
 	st := store.NewMemory(store.Options{})
-	cl := claudeClient("2.1.334")
+	cl := claudeClientV("2.1.334")
 	learnCompactions(t, st, cl, "claude-opus-5", 367_000, 367_000, 367_000)
 	src := CompactionSource{UserSettings: true, LearnStore: st, Route: "anthropic:messages"}
 	if p := src.For(context.Background(), cl, "claude-opus-5", 1_000_000); p.Source != compactionpoint.Learned {
@@ -109,11 +109,36 @@ func TestNoSettingUsesLearnedBeforeTheOperatorTable(t *testing.T) {
 
 func TestLearnerClockIsInjected(t *testing.T) {
 	st := store.NewMemory(store.Options{})
-	cl := claudeClient("2.1.334")
+	cl := claudeClientV("2.1.334")
 	learnCompactions(t, st, cl, "claude-opus-5", 367_000, 367_000, 367_000)
 	late := compactionpoint.Learner{Now: func() time.Time { return time.Now().Add(compactionpoint.LearnedTTL + time.Hour) }}
 	src := CompactionSource{LearnStore: st, Route: "anthropic:messages", Learner: late}
 	if p := src.For(context.Background(), cl, "claude-opus-5", 1_000_000); p.Source == compactionpoint.Learned {
 		t.Errorf("a record over 7 days old must not count: %+v", p)
+	}
+}
+
+// A learned point beats the 400k assumption for a native-1M Claude model, and the raise rule (which only
+// moves a ClaudeAssumed point) leaves a learned point alone, also for a session far above it (#1629).
+func TestLearnedBeatsTheAssumptionAndTheRaiseRuleLeavesItAlone(t *testing.T) {
+	st := store.NewMemory(store.Options{})
+	cl := claudeClientV("2.1.334")
+	src := CompactionSource{LearnStore: st, Route: "anthropic:messages"} // hosted shape: assumption on, no files
+	before := src.For(context.Background(), cl, "claude-opus-5", 1_000_000)
+	if before.Source != compactionpoint.ClaudeAssumed {
+		t.Fatalf("nothing learned: the assumption applies, got %+v", before)
+	}
+	learnCompactions(t, st, cl, "claude-opus-5", 500_000, 501_000, 499_000)
+	p := src.For(context.Background(), cl, "claude-opus-5", 1_000_000)
+	if p.Source != compactionpoint.Learned || p.Abs != 500_000 {
+		t.Fatalf("a learned point must beat the assumption: %+v", p)
+	}
+	got, raised := compactionpoint.RaiseIfProvenWrong(p, "claude-opus-5", 1_000_000, "learned-raise-test", 900_000)
+	if raised || got != p {
+		t.Errorf("the raise rule must not move a learned point: %+v raised=%v", got, raised)
+	}
+	// The assumed point of the same session still raises: the rule is intact for its own source.
+	if _, raised := compactionpoint.RaiseIfProvenWrong(before, "claude-opus-5", 1_000_000, "learned-raise-test-2", 900_000); !raised {
+		t.Error("the assumed point must still be raised")
 	}
 }

@@ -39,6 +39,7 @@ import (
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/metrics"
 	"github.com/rossoctl/context-guru/proxy"
+	"github.com/rossoctl/context-guru/proxyapp/eventsexport"
 	"github.com/rossoctl/context-guru/proxyapp/metricspush"
 	"github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/tenant"
@@ -751,6 +752,34 @@ func Main(hooks Hooks) {
 	if sinks.savings != nil || sinks.inference != nil {
 		kaKeepAlive.metrics.Store(&sinks) // the keeper's pings book into the same metrics
 	}
+	// The structural event stream (accountant/events, accountant#85). Off unless events.enabled. It
+	// reuses the SAME persisted service.instance.id the metrics push keeps (eventsInstanceID reads
+	// the file metricspush already wrote), so one process reports one instance id to both exporters.
+	// SCOPE: Sub-plan A builds the scaffold only; eventsEmitter is constructed but nothing emits
+	// through it yet. Sub-plan C wires Emitter.Request/Ping/Signal.
+	eventsInstanceIDValue := ""
+	if cfg.Events.Enabled {
+		// Only read (and, on first run, create) the persisted machine-id file when the stream is
+		// actually on; an idle `events.enabled: false` proxy must not touch disk for this.
+		eventsInstanceIDValue = eventsInstanceID(*dashDB)
+	}
+	eventsEmitter, stopEvents, err := eventsexport.Start(context.Background(), eventsexport.Config{
+		Enabled:     cfg.Events.Enabled,
+		Endpoint:    cfg.Events.Endpoint,
+		Token:       cfg.Events.Token,
+		HashKeyFile: cfg.Events.HashKeyFile,
+		HashKeyID:   cfg.Events.HashKeyID,
+		InstanceID:  eventsInstanceIDValue,
+		Kind:        "context-guru",
+		Version:     buildinfo.Version,
+	})
+	if err != nil {
+		// Fail open: the event stream is an observability extra, never on the request path, so a
+		// setup problem must not stop the proxy from serving traffic.
+		slog.Warn("context-guru: events stream is off; the proxy runs without it", "err", err)
+	}
+	defer stopEventsStream(stopEvents) // flush the last records; alongside stopMetrics in the chain
+	_ = eventsEmitter                  // Sub-plan A: constructed, not yet wired to emit (Sub-plan C)
 	popts := proxy.Options{
 		BaseConfig:    baseConfig,
 		BuildConfig:   buildTenantConfig,

@@ -77,6 +77,13 @@ func TestLimitsEveryConstructorKeepsTheLegacyPair(t *testing.T) {
 		add("bob set", p, ok)
 		p, ok = Codex{Limit: "150000"}.Resolve(w)
 		add("codex", p, ok)
+		ac := ClaudeCode{Read: true}
+		p, ok = ac.Assume("claude-opus-5", w)
+		add("claude assumed", p, ok)
+		raisedPt, rok := RaiseIfProvenWrong(Point{Abs: 367_000, Source: ClaudeAssumed}, "claude-opus-5", w, "limits-test-"+string(rune('a'+w/200_000)), 900_000)
+		add("claude raised", raisedPt, rok)
+		add("recorded raised", Recorded("claude-opus-5", 1_000_000, string(ClaudeRaised)), true)
+		add("recorded assumed", Recorded("claude-opus-5", 367_000, string(ClaudeAssumed)), true)
 		add("operator", Resolve("claude-opus-5", 300_000, w), true)
 		add("table haiku", For("claude-haiku-4-5"), true)
 		add("table opus", For("claude-opus-5"), true)

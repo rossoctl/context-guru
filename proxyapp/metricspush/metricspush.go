@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rossoctl/context-guru/config"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
@@ -75,8 +76,8 @@ func Start(ctx context.Context, cfg Config) (metric.MeterProvider, Shutdown, err
 			"no metrics are reported")
 		return noopmetric.NewMeterProvider(), func(context.Context) error { return nil }, nil
 	}
-	if err := checkURL(endpoint); err != nil {
-		return nil, nil, err
+	if err := config.CheckCollectorURL(endpoint); err != nil {
+		return nil, nil, fmt.Errorf("push: %q is not a usable collector URL (https, or http for a loopback host; R44)", host(endpoint))
 	}
 
 	inner := newJSONExporter(strings.TrimRight(endpoint, "/")+"/v1/metrics", cfg.Token, exportTimeout)
@@ -107,24 +108,6 @@ func Start(ctx context.Context, cfg Config) (metric.MeterProvider, Shutdown, err
 
 	log.Info("metrics push is on", "collector", host(endpoint), "interval", interval.String())
 	return provider, provider.Shutdown, nil
-}
-
-// checkURL accepts an https URL. It accepts http only for a loopback host, so a test collector
-// works and a token never crosses the network in clear text (R44).
-func checkURL(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return fmt.Errorf("push: %q is not a collector URL", raw)
-	}
-	switch u.Scheme {
-	case "https":
-		return nil
-	case "http":
-		if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()) {
-			return nil
-		}
-	}
-	return fmt.Errorf("push: the collector URL must use https (R44): %q", host(raw))
 }
 
 // host drops the path and the query, so a log line never carries a secret.

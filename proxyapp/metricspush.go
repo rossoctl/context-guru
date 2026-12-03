@@ -126,3 +126,27 @@ func stopProvider(shutdown func(context.Context) error) {
 	defer cancel()
 	_ = shutdown(ctx)
 }
+
+// eventsInstanceID returns the SAME persisted service.instance.id the metrics push uses. It reads the
+// file metricspush.MachineID already wrote (machineIDPath), so one process reports one instance id to
+// both the metrics push and the event stream rather than keeping a second file. With an in-memory
+// dashboard there is no folder to keep it in, so each exporter gets its own per-run id, which is a
+// small, bounded cost on a dev run.
+func eventsInstanceID(dashDB string) string {
+	id, err := metricspush.MachineID(machineIDPath(dashDB))
+	if err != nil {
+		slog.Warn("context-guru: the events instance id is not kept; this run uses a new one", "err", err)
+	}
+	return id
+}
+
+// stopEventsStream flushes the last event records and stops the stream. A hung collector delays it by
+// 3 seconds at most, the same bound stopProvider uses. A nil shutdown (events off) is a no-op.
+func stopEventsStream(shutdown func(context.Context) error) {
+	if shutdown == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = shutdown(ctx)
+}

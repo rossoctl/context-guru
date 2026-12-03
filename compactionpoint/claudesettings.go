@@ -64,6 +64,8 @@ func ReadClaudeIn(getenv func(string) string, home, goos, cwd string, open Open)
 		return ClaudeCode{}
 	}
 	c := ClaudeCode{
+		Read:           true,
+		NoServerFlags:  noServerFlags(getenv),
 		EnvWindow:      short(getenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW")),
 		EnvPct:         short(getenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")),
 		EnvDisableAuto: short(getenv("DISABLE_AUTO_COMPACT")),
@@ -79,11 +81,13 @@ func ReadClaudeIn(getenv func(string) string, home, goos, cwd string, open Open)
 	if dir == "" && home != "" {
 		if b := readSmall(open, filepath.Join(home, ".claude.json")); b != nil {
 			c.applyEnabled(b)
+			c.applyFlag(b)
 		}
 		paths = append(paths, filepath.Join(home, ".claude", "settings.json"))
 	} else if dir != "" && filepath.IsAbs(dir) {
 		if b := readSmall(open, filepath.Join(dir, ".claude.json")); b != nil {
 			c.applyEnabled(b)
+			c.applyFlag(b)
 		}
 		paths = append(paths, filepath.Join(dir, "settings.json"))
 	}

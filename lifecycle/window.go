@@ -60,7 +60,7 @@ type CompactionSource struct {
 // For is C for one request of client cl (agent.Identify, from the headers, computed once) to model,
 // with window from ResolveWindow. Order: the user's own setting for that client, when it changes C;
 // else the point learned from the client's own compactions (#1629); else the operator's compaction_point;
-// else the built-in table. A client with no setting, or no
+// else the assumption (a Claude Code model with a native 1M window, #1629); else the built-in table. A client with no setting, or no
 // User-Agent, gets the operator's value or the table. Fail open: an odd value gives the table.
 func (s CompactionSource) For(ctx context.Context, cl agent.Client, model string, window int) compactionpoint.Point {
 	key := compactionpoint.LearnKeyFor(cl, model, s.Route)
@@ -74,7 +74,23 @@ func (s CompactionSource) For(ctx context.Context, cl agent.Client, model string
 	if p, ok := s.Learner.Point(s.LearnStore, key, window); ok {
 		return p
 	}
-	return ResolveCompactionPoint(ctx, s.Operator, model, window)
+	// The operator's own statement beats a guess.
+	if n, found := modelinfo.OperatorCompactionPoint(s.Operator, ctx, model); found && n > 0 {
+		return compactionpoint.Resolve(model, n, window)
+	}
+	// Assumption (#1629): a Claude Code model with a native 1M window, no setting, nothing learned.
+	// A local host reads the user's files. A hosted host has none and assumes the client's default.
+	client := compactionpoint.ClientOf(cl)
+	assume := compactionpoint.AssumeHosted
+	if s.UserSettings {
+		assume = func(c compactionpoint.Client, m string, w int) (compactionpoint.Point, bool) {
+			return s.Settings.Assume(c, m, w)
+		}
+	}
+	if p, ok := assume(client, model, window); ok {
+		return p
+	}
+	return compactionpoint.For(model)
 }
 
 // LearnRoute is the route part of a learned point's key: the provider and the wire of the upstream path.

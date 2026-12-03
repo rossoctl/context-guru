@@ -49,7 +49,7 @@ func TestDeferSpendOps(t *testing.T) {
 
 type flatPricer struct{}
 
-func (flatPricer) PriceAt(_ string, _ time.Time, t accountant.Tier, _ int64) (float64, bool) {
+func (flatPricer) PriceAt(_ string, _ time.Time, t accountant.Tier, _ accountant.RequestContext) (float64, bool) {
 	switch t {
 	case accountant.TierCacheRead:
 		return 0.3e-6, false

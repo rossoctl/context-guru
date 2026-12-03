@@ -36,6 +36,12 @@ func legacyPoint(ctx context.Context, local bool, set compactionpoint.Settings, 
 	if n, found := modelinfo.OperatorCompactionPoint(op, ctx, model); found {
 		stated = n
 	}
+	// New in #1629: a hosted host assumes Claude Code's default cap when nothing is stated.
+	if !local && stated == 0 {
+		if p, ok := compactionpoint.AssumeHosted(legacyClient(cl), model, window); ok {
+			return p
+		}
+	}
 	return compactionpoint.Resolve(model, stated, window)
 }
 
@@ -124,7 +130,7 @@ func TestCompactionSourcePerClient(t *testing.T) {
 		t.Errorf("no client: %+v", p)
 	}
 	hosted := CompactionSource{Settings: set}
-	if p := hosted.For(ctx, id("claude-cli/2.1.319 (external, cli)"), "claude-opus-5", 1_000_000); p.Source != compactionpoint.Assumed {
+	if p := hosted.For(ctx, id("claude-cli/2.1.319 (external, cli)"), "claude-opus-5", 1_000_000); p.Source != compactionpoint.ClaudeAssumed {
 		t.Errorf("hosted: %+v", p)
 	}
 }
