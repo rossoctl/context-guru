@@ -7,7 +7,7 @@ go 1.26.4
 require github.com/maximhq/bifrost/core v1.7.0
 
 // accountant prices context operations. The proxy and the dashboard import it, and the tests import its shared test cases.
-require github.com/rossoctl/accountant v0.17.0
+require github.com/rossoctl/accountant v0.18.0
 
 require (
 	github.com/alexaandru/go-sitter-forest/c v1.9.4
@@ -42,7 +42,8 @@ require (
 
 require (
 	github.com/rossoctl/accountant/events v0.18.0
-	github.com/rossoctl/accountant/metrics v0.17.0
+	github.com/rossoctl/accountant/host v0.18.0
+	github.com/rossoctl/accountant/metrics v0.18.0
 	go.opentelemetry.io/otel/sdk/log v1.47.0
 )
 
@@ -73,7 +74,7 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/tidwall/match v1.1.1 // indirect
-	github.com/tidwall/pretty v1.2.1 // indirect
+	github.com/tidwall/pretty v1.3.0 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
 	github.com/valyala/fasthttp v1.71.0 // indirect

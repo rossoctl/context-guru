@@ -202,14 +202,11 @@ func TestApplyClientSignal(t *testing.T) {
 
 func TestManualPingBlock(t *testing.T) {
 	last, ttl := t0, 5*time.Minute
-	if got := ManualPingBlock(false, last, ttl, last.Add(4*time.Minute)); got != "" {
+	if got := ManualPingBlock(last, ttl, last.Add(4*time.Minute)); got != "" {
 		t.Fatalf("a warm entry may be pinged, got %q", got)
 	}
-	if got := ManualPingBlock(false, last, ttl, last.Add(5*time.Minute)); got != ManualBlockCold {
+	if got := ManualPingBlock(last, ttl, last.Add(5*time.Minute)); got != ManualBlockCold {
 		t.Fatalf("at the TTL edge the entry is cold, got %q", got)
-	}
-	if got := ManualPingBlock(true, last, ttl, last.Add(10*time.Minute)); got != ManualBlockAtOneHour {
-		t.Fatalf("a live 1-hour touch comes before the cold gate, got %q", got)
 	}
 }
 

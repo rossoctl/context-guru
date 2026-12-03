@@ -34,9 +34,10 @@ func ResolveCompactionPoint(ctx context.Context, r modelinfo.Resolver, model str
 }
 
 // CompactionSource is everything a host knows for the choice of C. A host fills it from its own
-// flags, env and files and calls For for each request. The host reads the user's settings files
-// itself (compactionpoint.ReadClaude, ReadBob, ReadCodex take an injected opener), because only
-// the host can open them.
+// flags, env and files and calls For for each request. The Claude settings come from a
+// compactionpoint.ClaudeReader in Settings, which re-reads at most every 5 minutes (#1629). Bob and
+// Codex settings are still read once by the host (ReadBob, ReadCodex take an injected opener). The
+// host passes the opener, because only the host can open files.
 type CompactionSource struct {
 	// UserSettings is true when the user's own client settings apply: a local host, for a request
 	// of a client. A hosted host never has them (false).

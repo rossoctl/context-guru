@@ -96,7 +96,7 @@ tests:
           - exp_labels: {severity: warning, proxy: cortex}
             exp_annotations:
               summary: "cortex saves less than it costs"
-              description: "Net saving (saved - added) has been below zero for 24 hours."
+              description: "Net saving (saved - added, plus the interaction net) has been below zero for 24 hours."
 
   - name: NetSavingNegative stays quiet when saved exceeds added
     interval: 1m
@@ -109,6 +109,62 @@ tests:
       - eval_time: 25h
         alertname: NetSavingNegative
         exp_alerts: []
+
+  # Issue #1467: a rescued request's interaction net was dropped by the central alert, so a proxy
+  # that looked net-positive on saved - added alone could still cost more than it saves overall.
+  - name: NetSavingNegative fires when the interaction net tips an otherwise-positive net below zero
+    interval: 1m
+    input_series:
+      - series: 'llm_savings_saved_usd_total{proxy="cortex",machine="m1",component="mask"}'
+        values: '0+3x1600'
+      - series: 'llm_savings_added_usd_total{proxy="cortex",machine="m1",component="mask"}'
+        values: '0+1x1600'
+      # Interaction carries no component: 1/min net saved - 5/min net added = -4/min, more than
+      # enough to flip the +2/min of saved - added negative.
+      - series: 'llm_savings_interaction_usd_total{proxy="cortex",machine="m1",direction="saved"}'
+        values: '0+1x1600'
+      - series: 'llm_savings_interaction_usd_total{proxy="cortex",machine="m1",direction="added"}'
+        values: '0+5x1600'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: NetSavingNegative
+        exp_alerts:
+          - exp_labels: {severity: warning, proxy: cortex}
+            exp_annotations:
+              summary: "cortex saves less than it costs"
+              description: "Net saving (saved - added, plus the interaction net) has been below zero for 24 hours."
+
+  # A proxy with no interaction data at all (not yet upgraded, or no rescued request in range) must
+  # not be dropped by the `+` between the two recording rules.
+  - name: NetSavingNegative still evaluates a proxy with no interaction series at all
+    interval: 1m
+    input_series:
+      - series: 'llm_savings_saved_usd_total{proxy="cortex",machine="m1",component="mask"}'
+        values: '0+1x1600'
+      - series: 'llm_savings_added_usd_total{proxy="cortex",machine="m1",component="mask"}'
+        values: '0+2x1600'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: NetSavingNegative
+        exp_alerts:
+          - exp_labels: {severity: warning, proxy: cortex}
+            exp_annotations:
+              summary: "cortex saves less than it costs"
+              description: "Net saving (saved - added, plus the interaction net) has been below zero for 24 hours."
+
+  # proxy:llm_savings_interaction_net_usd:rate5m pads a direction with no series as zero, not as
+  # a dropped sample, so a proxy that only ever adds (or only ever saves) interaction still shows.
+  - name: interaction net recording rule pads a missing direction with zero
+    interval: 1m
+    input_series:
+      - series: 'llm_savings_interaction_usd_total{proxy="cortex",machine="m1",direction="saved"}'
+        values: '0+6x10'
+    promql_expr_test:
+      - expr: proxy:llm_savings_interaction_net_usd:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'proxy:llm_savings_interaction_net_usd:rate5m{proxy="cortex"}'
+            value: 0.1
 
   # ---- Unpriced ratio --------------------------------------------------------------------------
   - name: ManyUnpricedRequests fires above 10 percent

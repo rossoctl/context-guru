@@ -63,23 +63,6 @@ func WindowsApply(cause string, subagent bool) bool {
 	return true
 }
 
-// LongWait reports whether a thread that waits for cause waits long enough for the old 1-hour-on-wait
-// ping (#1243): the MAIN agent, waiting for a person, a teammate, background work, or a cause the proxy
-// cannot name.
-//
-// Deprecated: since v0.7.12 nothing calls it. 1-hour-on-wait is fallback D (onehour.go) and sends no ping.
-// Removed in the release after v0.7.12 (N+1).
-func LongWait(cause string, subagent bool) bool {
-	if subagent {
-		return false
-	}
-	switch cause {
-	case waitcause.WaitingHuman, waitcause.WaitingBackground, waitcause.WaitingTeammate, waitcause.WaitingUnknown, "":
-		return true
-	}
-	return false
-}
-
 // WaitPings is the ping count for a thread that waits for cause. With WaitPlan off it is MaxPings.
 func (p Policy) WaitPings(cause string, subagent bool) int {
 	base := p.MaxPings

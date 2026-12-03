@@ -25,6 +25,25 @@ groups:
       - record: proxy:llm_savings_added_usd:rate5m
         expr: sum by (proxy) (rate(llm_savings_added_usd_total[5m]))
 
+      # Net of the interaction counter: tokens no operation owns on a rescued request (issue
+      # #1467). It carries only a direction label, no component, so it cannot join
+      # proxy_component:llm_savings_net_usd:rate5m; it is added at the proxy level instead.
+      # Each side is padded with the other's label values times zero (a proxy with only one
+      # direction in the window would otherwise drop out of the subtraction entirely).
+      - record: proxy:llm_savings_interaction_net_usd:rate5m
+        expr: |
+          (
+            sum by (proxy) (rate(llm_savings_interaction_usd_total{direction="saved"}[5m]))
+            or
+            sum by (proxy) (rate(llm_savings_interaction_usd_total{direction="added"}[5m])) * 0
+          )
+          -
+          (
+            sum by (proxy) (rate(llm_savings_interaction_usd_total{direction="added"}[5m]))
+            or
+            sum by (proxy) (rate(llm_savings_interaction_usd_total{direction="saved"}[5m])) * 0
+          )
+
       # Share of requests the accountant could not price (alert: many unpriced).
       - record: proxy:llm_savings_unpriced_ratio:rate5m
         expr: |

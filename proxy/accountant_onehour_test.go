@@ -58,24 +58,3 @@ func TestTheProxyNeverSetsReadSetsTTL(t *testing.T) {
 		}
 	}
 }
-
-// prefixRewritten is true after the agent's own compaction or when the thread forks another one, and
-// nowhere else. Nil-safe.
-func TestCapturePrefixRewritten(t *testing.T) {
-	var nilC *capture
-	if nilC.prefixRewritten() {
-		t.Error("a nil capture reports a rewritten prefix")
-	}
-	if (&capture{}).prefixRewritten() {
-		t.Error("a plain request reports a rewritten prefix")
-	}
-	if !(&capture{compKnown: true, compVerdict: "unknown"}).prefixRewritten() {
-		t.Error("a request after a client compaction does not report it")
-	}
-	if !(&capture{hasInherit: true}).prefixRewritten() {
-		t.Error("a forked thread does not report it")
-	}
-	if (&capture{compKnown: false, compVerdict: "unknown"}).prefixRewritten() {
-		t.Error("an unjudged request reports a compaction")
-	}
-}

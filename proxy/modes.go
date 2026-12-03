@@ -7,6 +7,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/logging"
 	"github.com/rossoctl/context-guru/lifecycle"
@@ -70,8 +71,6 @@ func (h *Handler) applyMode(r *reqInfo) ([]byte, time.Duration, apply.Trace) {
 	// The 1-hour modes (#1261): 1-hour-always, and 1-hour-on-wait (fallback D: a main thread writes at 1 hour
 	// from its first cold rebuild of a big prefix; keepalive.Keeper.OneHourFirst). Only for an account that opted in.
 	o.OneHourFirst = h.oneHourFirstFor(r)
-	// The keeper's record of the last free 1-hour ping, for a store that keeps nothing: apply asks it only then.
-	o.FreePing = h.freePing
 	res := apply.BodyOpts(r.ctx, r.tn.Pipe, r.tn.Store, o)
 	added := time.Since(start)
 	if res.Body == nil {
@@ -109,6 +108,7 @@ type reqInfo struct {
 	// See compactionpoint.
 	compactionPoint       int
 	compactionPointSource string
+	compactionPointKind   compactionpoint.Kind
 	// rates are the request model's per-token rates, so a component that calls that same
 	// model (model.source: incoming) can price its own calls at the right rates instead of
 	// a built-in constant. Zero when the pricer cannot name the model.
@@ -191,9 +191,6 @@ func (h *Handler) observe(r *reqInfo) {
 		// clean (a real request must never replay a decision that was never enforced),
 		// but the frozen decisions still have to accumulate across turns or the
 		// projection under-reports what enforcing would achieve.
-		// A read of the keeper's record of the last free 1-hour ping, so a Nop shadow store reads the entry as warm
-		// as the enforced path does (apply asks it only when the store keeps nothing).
-		oo.FreePing = h.freePing
 		apply.BodyOpts(logging.With(ctx, lg), info.tn.Pipe, info.tn.Shadow, oo)
 		// The pipeline already emitted mode-stamped reports through the emitter; the
 		// Aggregator routes anything stamped observe into the potential_* namespace. No
@@ -208,12 +205,7 @@ func (h *Handler) requestOf(r *reqInfo) lifecycle.Request {
 		Provider: r.provider, API: r.api, Body: r.body, Session: r.session, Tenant: r.tn.ID,
 		Models: r.models, Window: r.window, WindowExact: r.windowExact, CacheMode: h.opts.CacheMode,
 		CompactionPoint: r.compactionPoint, CompactionPointSource: r.compactionPointSource,
-		Tracker: h.tracker,
+		CompactionPointKind: r.compactionPointKind,
+		Tracker:             h.tracker,
 	}
-}
-
-// freePing is apply.Opts.FreePing: the keeper's record of the free 1-hour ping under the cold clock's alias. The
-// alias already names the tenant, so no tenant is passed. The proxy only forwards the fact.
-func (h *Handler) freePing(alias string) (int64, bool) {
-	return h.keeper.StoreOffPing(alias)
 }

@@ -108,10 +108,10 @@ func TestAccountantFigureInBaselineRescueIsNotBooked(t *testing.T) {
 // A spend call on another model is never priced with this request's rates.
 func TestOneModelRatesRefuseAnotherModel(t *testing.T) {
 	h := modelinfo.OneModel("a", accTestPrice)
-	if v, est := h.PriceAt("b", time.Time{}, accountant.TierInput, 10); v != 0 || !est {
+	if v, est := h.PriceAt("b", time.Time{}, accountant.TierInput, accountant.RequestContext{PromptTokens: 10}); v != 0 || !est {
 		t.Fatalf("got %v %v, want 0 true", v, est)
 	}
-	if v, _ := h.PriceAt("a", time.Time{}, accountant.TierInput, 10); v == 0 {
+	if v, _ := h.PriceAt("a", time.Time{}, accountant.TierInput, accountant.RequestContext{PromptTokens: 10}); v == 0 {
 		t.Fatal("own model not priced")
 	}
 }
