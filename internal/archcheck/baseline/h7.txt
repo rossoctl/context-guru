@@ -1,0 +1,3 @@
+# archcheck baseline for the "h7" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
+proxy/proxy.go 1
