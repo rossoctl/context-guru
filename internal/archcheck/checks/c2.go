@@ -37,10 +37,13 @@ func init() {
 	})
 }
 
-// c2Excluded are the module-relative directories that may read client headers. The host packages
-// are the list of internal/boundary (hostPackages): proxy, proxyapp, dash, all of cmd and all of
-// examples. agent and agent/<client> own the client rules. A library package that must read
-// a header takes the agent.Client value from its host instead.
+// c2Excluded are the module-relative directories that may read client headers: proxy, proxyapp,
+// dash, all of cmd, all of examples, and agent with agent/<client>, which own the client rules.
+// It matches the host list of internal/boundary (hostPackages) for these directories only. It is
+// stricter than boundary on purpose for internal/modelinfo/litellm, models/litellm and
+// dispatch/dispatchtest: boundary treats them as hosts because they send requests, but they are
+// not hosts of the client rules, so c2 judges them as library code. A library package that must
+// read a header takes the agent.Client value from its host instead.
 var c2Excluded = []string{"proxy", "proxyapp", "dash", "cmd", "examples", "agent"}
 
 func c2IsLibrary(pkgPath string) bool {

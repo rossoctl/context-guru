@@ -272,8 +272,8 @@ func CorrelationHeaders() []string {
 const UserAgentHeader = "User-Agent"
 
 // ClientHeaders lists the request headers that name or describe a client: its User-Agent and
-// originator, and every header that carries its session, thread, task or client mark. Only this
-// package and the agent packages may read them. Library code takes the Client that Identify
+// originator, and every header that carries its session, thread, task or client mark. Only the
+// agent packages and the host packages may read them. Library code takes the Client that Identify
 // returns. The vet check c2 (internal/archcheck) builds its list from this function, so a header
 // added to an agent package is covered when it is added here.
 func ClientHeaders() []string {
