@@ -133,12 +133,8 @@ func TestCostChecksSeeTheModule(t *testing.T) {
 			}
 		}
 	}
-	// H4 reads host files only, and A2 leaves the arithmetic of a host to H4.
-	for file := range h4.raw {
-		if !inHostScope(filepath.ToSlash(filepath.Dir(file))) {
-			t.Errorf("%s: H4 gave a finding outside the host packages", file)
-		}
-	}
+	// The scope of H4 is not checked here: the framework applies it, not H4's Run, and
+	// TestOutOfScopeAndTestFilesAreSkipped proves it.
 }
 
 func inHostScope(dir string) bool {

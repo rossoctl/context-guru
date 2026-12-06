@@ -575,10 +575,11 @@ func literalContext(info *types.Info, e ast.Expr) string {
 	describe(info, e, &o)
 	for _, n := range o.names {
 		switch {
+		case hasWord(n, moneyWords):
+			// A price name often holds a token word too, as in tokenPrice: it is a price.
+			return "a price"
 		case hasWord(n, tokenWords):
 			return "a token count"
-		case hasWord(n, moneyWords):
-			return "a price"
 		case hasWord(n, durationWords):
 			return "a duration"
 		}
