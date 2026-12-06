@@ -31,9 +31,13 @@ import (
 //  1. a string literal that equals a wire field name: `case "tool_use":`, `b.Type != "tool_use"`,
 //     `"stop_reason"` in a body that the host builds or scans;
 //  2. a gjson or sjson path argument with such a name in a segment: `Get("usage.input_tokens")`;
-//  3. a struct tag `json:"stop_reason"` on a struct that the same package decodes with
-//     json.Unmarshal or a json.Decoder (a struct that the host only encodes for a display is a
-//     dashboard key, not a read).
+//  3. a struct tag `json:"stop_reason"` on a struct that the same package decodes (a call whose
+//     name says unmarshal or decode: json, yaml or xml Unmarshal, a Decoder's Decode, a wrapper
+//     such as decodeJSON) and never encodes (a struct that the host also encodes for a display
+//     is a dashboard key, not a read).
+//
+// A write counts too: an sjson call, or a map[string]any body that the host builds, is a hit with
+// the verb "uses".
 //
 // The wire field names come from the library packages that parse provider bodies (h3SourceDirs):
 // the snake_case and camelCase string literals of their non-test files, plus "usage". The index
@@ -51,8 +55,9 @@ import (
 // What it cannot see (false negatives): a field name that is not in the index (a rare provider
 // field, a plain one-word field such as "choices" or "input"); a name built at run time or in a
 // constant of another package; a path in a plain []string that no gjson call takes in the same
-// expression; a name inside a longer literal such as a JSON snippet; a struct decoded in another
-// package; the JavaScript of dash/ui.
+// expression; a name inside a longer literal such as a JSON snippet (this holds for a JSON body
+// that a gjson call takes as its first argument, too); a struct decoded in another package, or
+// decoded by a function whose name does not say unmarshal or decode; the JavaScript of dash/ui.
 func init() {
 	archcheck.Register(archcheck.Check{
 		ID:   "h3",
@@ -85,16 +90,10 @@ var h3Skip = map[string]string{
 	"valid_json":        "a usage-gap label of respfacts",
 	"usage_at":          "a log attribute of respfacts",
 	"usage_keys":        "a log attribute of respfacts",
+	"usage_unaccounted": "a log record name of respfacts (cg.usage_unaccounted), not a provider field",
+	"run_in_background": "a parameter of a client's Bash tool that respfacts reads, not a provider field",
 	"top_level_keys":    "a log attribute of respfacts",
 	"expand_restore":    "the name of an operator of the accountant, not a provider field",
-	"cache_bp_blocks":   "a field of the stored request record (reqfacts.Meta), not of the provider body",
-	"cache_bp_messages": "a field of the stored request record",
-	"cache_bp_root":     "a field of the stored request record",
-	"cache_bp_system":   "a field of the stored request record",
-	"cache_bp_tools":    "a field of the stored request record",
-	"system_blocks":     "a field of the stored request record",
-	"thinking_mode":     "a field of the stored request record",
-	"thinking_budget":   "a field of the stored request record",
 }
 
 var (
@@ -138,6 +137,11 @@ func h3Qualifies(seg string) bool {
 	if _, skip := h3Skip[seg]; skip {
 		return false
 	}
+	return h3Shaped(seg)
+}
+
+// h3Shaped says whether a name has the shape of a field name, before the skip list applies.
+func h3Shaped(seg string) bool {
 	return h3Plain[seg] || h3Snake.MatchString(seg) || h3Camel.MatchString(seg)
 }
 
@@ -297,8 +301,10 @@ func runH3(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 	return nil
 }
 
-func h3Msg(f h3Field) string {
-	return fmt.Sprintf("host code reads provider field %s; parse it in a library package (%s) and pass the result", f.Name, f.File)
+// h3Msg is the message of a hit. verb is "reads" or, for a write (an sjson call, a map[string]any
+// body that the host builds), "uses".
+func h3Msg(f h3Field, verb string) string {
+	return fmt.Sprintf("host code %s provider field %s; parse it in a library package (%s) and pass the result", verb, f.Name, f.File)
 }
 
 // h3Host is the check on one file of a host package.
@@ -310,6 +316,7 @@ func h3Host(pass *analysis.Pass, file *ast.File, ix map[string]h3Field) []archch
 	// Literals that a gjson or sjson call takes as a path, and literals that are not a read.
 	pathArg := map[*ast.BasicLit]bool{}
 	skip := map[*ast.BasicLit]bool{}
+	write := map[*ast.BasicLit]bool{} // a literal that the host writes into a body
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
@@ -324,19 +331,26 @@ func h3Host(pass *analysis.Pass, file *ast.File, ix map[string]h3Field) []archch
 					continue
 				}
 				switch pkg {
-				case "github.com/tidwall/gjson", "github.com/tidwall/sjson":
+				case "github.com/tidwall/gjson":
 					pathArg[l] = true
+				case "github.com/tidwall/sjson":
+					pathArg[l] = true
+					write[l] = true
 				case "net/url", "net/http":
 					skip[l] = true
 				}
 			}
 		case *ast.CompositeLit:
-			if m, ok := h3Under(info.TypeOf(x)).(*types.Map); ok && !h3IsInterface(m.Elem()) {
+			if m, ok := h3Under(info.TypeOf(x)).(*types.Map); ok {
 				for _, e := range x.Elts {
 					if kv, ok := e.(*ast.KeyValueExpr); ok {
 						for _, side := range []ast.Expr{kv.Key, kv.Value} {
 							if l, ok := side.(*ast.BasicLit); ok {
-								skip[l] = true
+								if h3IsInterface(m.Elem()) {
+									write[l] = true // a body that the host builds
+								} else {
+									skip[l] = true // a lookup table
+								}
 							}
 						}
 					}
@@ -354,10 +368,14 @@ func h3Host(pass *analysis.Pass, file *ast.File, ix map[string]h3Field) []archch
 		if err != nil {
 			continue
 		}
+		verb := "reads"
+		if write[l] {
+			verb = "uses"
+		}
 		if pathArg[l] {
 			for _, seg := range h3Segments(s) {
 				if f, ok := ix[seg]; ok {
-					out = append(out, archcheck.Finding{Pos: l.Pos(), Msg: h3Msg(f)})
+					out = append(out, archcheck.Finding{Pos: l.Pos(), Msg: h3Msg(f, verb)})
 					break
 				}
 			}
@@ -365,7 +383,7 @@ func h3Host(pass *analysis.Pass, file *ast.File, ix map[string]h3Field) []archch
 		}
 		if name := h3NameOf(s); name != "" {
 			if f, ok := ix[name]; ok {
-				out = append(out, archcheck.Finding{Pos: l.Pos(), Msg: h3Msg(f)})
+				out = append(out, archcheck.Finding{Pos: l.Pos(), Msg: h3Msg(f, verb)})
 			}
 		}
 	}
@@ -390,7 +408,7 @@ func h3Host(pass *analysis.Pass, file *ast.File, ix map[string]h3Field) []archch
 			}
 			name, _, _ := strings.Cut(reflect.StructTag(raw).Get("json"), ",")
 			if f, ok := ix[name]; ok && name != "" {
-				out = append(out, archcheck.Finding{Pos: fld.Tag.Pos(), Msg: h3Msg(f)})
+				out = append(out, archcheck.Finding{Pos: fld.Tag.Pos(), Msg: h3Msg(f, "reads")})
 			}
 		}
 		return true
@@ -428,8 +446,9 @@ var (
 )
 
 // h3Decoded returns the struct types that the package decodes and never encodes. A decoded type is
-// the value passed to json.Unmarshal or to the Decode method of a json.Decoder, with each struct
-// type reachable from it through a field. An encoded type is a value that any call passes to a
+// a value that a call passes to a function whose name says unmarshal or decode (json, yaml and xml
+// Unmarshal, a Decoder's Decode, a wrapper such as decodeJSON), with each struct type reachable
+// from it through a field. An encoded type is a value that any call passes to a
 // function whose name says JSON, Marshal or Encode (json.Marshal, writeJSON, ...), with the same
 // reach. A struct that the host both decodes and encodes is its own record (an archive, an API
 // payload), and its tags are the dashboard's names, not a provider's.
@@ -483,24 +502,19 @@ func h3Decoded(pass *analysis.Pass) map[*types.Struct]bool {
 			default:
 				return true
 			}
-			isDecode := false
-			switch name {
-			case "Unmarshal":
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && h3CalleePkg(pass.TypesInfo, sel) == "encoding/json" && len(call.Args) == 2 {
-					reach(decoded, pass.TypesInfo.TypeOf(call.Args[1]))
-					isDecode = true
+			// A call whose name says unmarshal or decode decodes each pointer-like argument:
+			// json.Unmarshal, yaml.Unmarshal, xml.Unmarshal, (*json.Decoder).Decode and a wrapper such
+			// as decodeJSON(b, &v). The test comes first: "Unmarshal" holds "marshal", and
+			// "decodeJSON" holds "json". Any other name with json, marshal or encode in it encodes.
+			l := strings.ToLower(name)
+			switch {
+			case strings.Contains(l, "unmarshal") || strings.Contains(l, "decode"):
+				for _, a := range call.Args {
+					reach(decoded, pass.TypesInfo.TypeOf(a))
 				}
-			case "Decode":
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && h3CalleePkg(pass.TypesInfo, sel) == "encoding/json" && len(call.Args) == 1 {
-					reach(decoded, pass.TypesInfo.TypeOf(call.Args[0]))
-					isDecode = true
-				}
-			}
-			if !isDecode {
-				if l := strings.ToLower(name); strings.Contains(l, "json") || strings.Contains(l, "marshal") || strings.Contains(l, "encode") {
-					for _, a := range call.Args {
-						reach(encoded, pass.TypesInfo.TypeOf(a))
-					}
+			case strings.Contains(l, "json") || strings.Contains(l, "marshal") || strings.Contains(l, "encode"):
+				for _, a := range call.Args {
+					reach(encoded, pass.TypesInfo.TypeOf(a))
 				}
 			}
 			return true

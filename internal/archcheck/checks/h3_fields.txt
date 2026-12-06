@@ -40,7 +40,6 @@ previous_response_id	schema/wire.go
 prompt_tokens	providerusage/providerusage.go
 prompt_tokens_details	providerusage/providerusage.go
 reasoning_effort	reqfacts/meta.go
-run_in_background	respfacts/calls.go
 server_label	schema/toolname.go
 stop_reason	respfacts/calls.go
 tool_call_id	schema/requestcalls.go
@@ -56,4 +55,3 @@ tool_use_id	schema/requestcalls.go
 top_p	reqfacts/meta.go
 usage	respfacts/usage.go
 usageMetadata	respfacts/usage.go
-usage_unaccounted	respfacts/usage.go

@@ -7,6 +7,7 @@ import (
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"gopkg.in/yaml.v3"
 )
 
 // hits: a literal that equals a wire field, and a gjson or sjson path with one in a segment.
@@ -27,7 +28,7 @@ func paths(body []byte, s string) {
 	_ = gjson.Get(s, "choices.0.finish_reason")    // none: finish_reason is not in the fake index
 	_ = gjson.Get(s, "message.usage")              // want `reads provider field usage`
 	_ = gjson.Get(s, "a").Get("cache_control")     // want `reads provider field cache_control`
-	_, _ = sjson.Set(s, "usage.input_tokens", 1)   // want `reads provider field usage`
+	_, _ = sjson.Set(s, "usage.input_tokens", 1)   // want `uses provider field usage`
 	_ = gjson.Get(s, "usageMetadata")              // want `reads provider field usageMetadata`
 }
 
@@ -39,7 +40,7 @@ func jsonKey() []byte {
 
 // A map[string]any is a body the host builds: its keys are hits.
 func body() map[string]any {
-	return map[string]any{"max_tokens": 1, "type": "tool_use"} // want `reads provider field max_tokens` `reads provider field tool_use`
+	return map[string]any{"max_tokens": 1, "type": "tool_use"} // want `uses provider field max_tokens` `uses provider field tool_use`
 }
 
 // A struct that the package only decodes holds the provider's names.
@@ -93,6 +94,55 @@ func decodeOuter(d *json.Decoder) outer {
 	var o outer
 	_ = d.Decode(&o)
 	return o
+}
+
+// A struct that json decodes and yaml unmarshals too is still decoded: yaml.Unmarshal is no encode,
+// although its name holds "marshal".
+type both struct {
+	Stop string `json:"stop_reason"` // want `reads provider field stop_reason`
+}
+
+func decodeBoth(b []byte) both {
+	var v both
+	_ = json.Unmarshal(b, &v)
+	_ = yaml.Unmarshal(b, &v)
+	return v
+}
+
+// A struct that only a yaml Unmarshal and a wrapper named decode... take is decoded too.
+type viaWrapper struct {
+	Usage json.RawMessage `json:"usage"` // want `reads provider field usage`
+}
+
+func decodeJSON(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+func useWrapper(b []byte) viaWrapper {
+	var v viaWrapper
+	_ = decodeJSON(b, &v)
+	return v
+}
+
+type viaYAML struct {
+	Stop string `json:"stop_reason"` // want `reads provider field stop_reason`
+}
+
+func onlyYAML(b []byte) viaYAML {
+	var v viaYAML
+	_ = yaml.Unmarshal(b, &v)
+	return v
+}
+
+// A wrapper named encode... or write...JSON still encodes: the struct is its own record.
+type viaWriter struct {
+	Stop string `json:"stop_reason"`
+}
+
+func writeJSON(v any) {}
+
+func roundTripWriter(b []byte) {
+	var v viaWriter
+	_ = json.Unmarshal(b, &v)
+	writeJSON(v)
 }
 
 // near misses: no hit.

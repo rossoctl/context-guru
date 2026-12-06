@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -82,7 +83,7 @@ func TestH3Names(t *testing.T) {
 			t.Errorf("%q must qualify", seg)
 		}
 	}
-	for _, seg := range []string{"content", "type", "input", "messages", "usage_at", "cache_bp_root", "Usage", "a_"} {
+	for _, seg := range []string{"content", "type", "input", "messages", "usage_at", "usage_unaccounted", "run_in_background", "Usage", "a_"} {
 		if h3Qualifies(seg) {
 			t.Errorf("%q must not qualify", seg)
 		}
@@ -187,6 +188,51 @@ func TestH3SeesTheHostPackages(t *testing.T) {
 		}
 		if got := raw[file]; got < want {
 			t.Errorf("%s: the scan finds %d, the baseline lists %d: the check does not see this file", file, got, want)
+		}
+	}
+}
+
+// TestH3SkipEntriesAreLive fails when an h3Skip entry is no longer a candidate of the source
+// packages. A dead entry would stay in the list forever and hide nothing.
+func TestH3SkipEntriesAreLive(t *testing.T) {
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand := map[string]bool{}
+	for _, dir := range h3SourceDirs {
+		ents, err := os.ReadDir(filepath.Join(root, dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range ents {
+			n := e.Name()
+			if e.IsDir() || !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, dir, n), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range h3Strings(f) {
+				s, err := strconv.Unquote(l.Value)
+				if err != nil {
+					continue
+				}
+				for _, seg := range h3Segments(strings.Trim(s, "\" :")) {
+					if h3Shaped(seg) {
+						cand[seg] = true
+					}
+				}
+			}
+		}
+	}
+	for name := range h3Skip {
+		if !cand[name] {
+			t.Errorf("h3Skip lists %q, which no source package holds any more: remove the entry", name)
+		}
+		if !h3Shaped(name) {
+			t.Errorf("h3Skip lists %q, which the index would not take anyway: remove the entry", name)
 		}
 	}
 }
