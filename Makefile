@@ -95,6 +95,8 @@ archcheck: archcheck-build ## Run the architecture checks (go vet with the inter
 
 .PHONY: archcheck-update
 archcheck-update: archcheck-build ## Rewrite the archcheck baselines from the current tree (they may only shrink)
+	go run ./internal/archcheck/cmd/h1index
+	$(MAKE) --no-print-directory archcheck-build
 	$(ARCHCHECK) update
 
 .PHONY: lint

@@ -1,0 +1,571 @@
+# archcheck index of exported library constants for the h1 check. Generated.
+# Regenerate: make archcheck-update
+acadapter	ChangeNamespace	2	untyped string	"cg:"
+acadapter	OperatorPrefix	2	untyped string	"context-guru."
+accrec	BaseTTL	3	time.Duration	300000000000
+accrec	ComputePanicked	2	untyped string	"compute_panicked"
+accrec	DeferralUnplaced	2	untyped string	"deferral_unplaced"
+accrec	EndedChangeComponent	2	untyped string	"ended_change"
+accrec	GateActedWithoutFigure	2	untyped string	"acted_without_figure"
+accrec	GateCheckOther	2	untyped string	"check_other"
+accrec	GateCheckSpans	2	untyped string	"check_spans"
+accrec	GateCheckSum	2	untyped string	"check_sum"
+accrec	GateCheckUniqueChange	2	untyped string	"check_unique_change"
+accrec	GateDuplicateName	2	untyped string	"duplicate_name"
+accrec	GateFigureWithoutRow	2	untyped string	"figure_without_row"
+accrec	GateImplausibleSize	2	untyped string	"implausible_size"
+accrec	GateObserve	2	untyped string	"observe"
+accrec	GateOpsDropped	2	untyped string	"ops_dropped"
+accrec	GateUnpriced	2	untyped string	"unpriced"
+accrec	InteractionComponent	2	untyped string	"interaction"
+accrec	OneHourTTL	3	time.Duration	3600000000000
+accrec	PingStoreMax	3	untyped int	4096
+accrec	RejectedStatus	2	untyped string	"rejected_status"
+accrec	StateEvery	3	time.Duration	60000000000
+accrec	StateMaxAge	3	time.Duration	3600000000000
+accrec	StateVersion	3	untyped int	2
+accrec	SweepOperator	2	untyped string	"context-guru.extract_llm_sweep"
+accrec	ThinkingMaxAge	3	time.Duration	86400000000000
+accwire	OpAdjudicate	2	untyped string	"adjudicate"
+accwire	OpExpand	2	untyped string	"expand"
+accwire	OpExpandRestore	2	untyped string	"expand_restore"
+accwire	OpHeadTTL	2	untyped string	"headttl"
+accwire	OpKeeper	2	untyped string	"keeper"
+accwire	OpTailBreakpoint	2	untyped string	"tailbreakpoint"
+accwire	OpToolDefer	2	untyped string	"tooldefer"
+accwire	OperatorPrefix	2	untyped string	"context-guru."
+accwire	SpendParamEstimated	2	untyped string	"estimated"
+adapters/bifrost	BypassContextKey	2	github.com/maximhq/bifrost/core/schemas.BifrostContextKey	"context-guru-bypass"
+adapters/bifrost	SessionContextKey	2	github.com/maximhq/bifrost/core/schemas.BifrostContextKey	"context-guru-session"
+adjudicate	StrayAnswer	2	untyped string	"Context maintenance runs automatically in the background. No action is required from you, and you do not need to call this tool. Continue with the task."
+adjudicate	ToolName	2	untyped string	"context_guru_adjudicate"
+agent	ClientBob	2	untyped string	"bob"
+agent	ClientClaude	2	untyped string	"claude"
+agent	ClientCodex	2	untyped string	"codex"
+agent	ClientOpenCode	2	untyped string	"opencode"
+agent	ClientPi	2	untyped string	"pi"
+agent	HeaderRequestKind	2	untyped string	"x-context-guru-request-kind"
+agent	RequestKindCompaction	2	untyped string	"compaction"
+agent	TaskIDHeader	2	untyped string	"x-task-id"
+agent/bob	MaxModelWindows	3	untyped int	512
+agent/bob	ModelPath	2	untyped string	"/inference/v1/chat/completions"
+agent/bob	ProfilePath	2	untyped string	"/admin/v1/profile"
+agent/claudecode	AgentHeader	2	untyped string	"x-claude-code-agent-id"
+agent/claudecode	SubagentTypeField	2	untyped string	"subagent_type"
+agent/claudecode	ToolSearch	2	untyped string	"ToolSearch"
+agent/codex	Name	2	untyped string	"codex"
+agent/codex	ParentThreadHeader	2	untyped string	"x-codex-parent-thread-id"
+agent/codex	SessionHeader	2	untyped string	"session-id"
+agent/codex	ThreadHeader	2	untyped string	"thread-id"
+agent/opencode	ParentSessionHeader	2	untyped string	"x-opencode-parent-session-id"
+agent/opencode	SessionHeader	2	untyped string	"x-opencode-session-id"
+agent/pi	ClientHeader	2	untyped string	"x-context-guru-client"
+agent/pi	Value	2	untyped string	"pi"
+apply	AnthropicDefaultCacheTTL	3	time.Duration	300000000000
+apply	BypassHeader	2	untyped string	"x-context-guru-bypass"
+apply	CacheLifetimeExact	3	github.com/rossoctl/context-guru/apply.CacheLifetimeKind	1
+apply	CacheLifetimeMinimum	3	github.com/rossoctl/context-guru/apply.CacheLifetimeKind	2
+apply	CacheLifetimeUnknown	3	github.com/rossoctl/context-guru/apply.CacheLifetimeKind	0
+apply	OpenAIMinimumCacheTTL	3	time.Duration	1800000000000
+apply	SessionHeader	2	untyped string	"x-context-guru-session"
+apply	TTLEphemeral1h	2	untyped string	"ephemeral_1h"
+apply	TTLEphemeral5m	2	untyped string	"ephemeral_5m"
+apply	TraceTextCap	3	untyped int	4000
+campaign	AutoK	3	untyped int	6
+campaign	AutoX	3	untyped int	240
+campaign	BenefitScale	4	untyped float	237/250
+campaign	Cliff	4	untyped float	593/2
+campaign	FidPFirst	4	untyped float	89/10000
+campaign	Late	4	untyped float	1
+campaign	PingDur	4	untyped float	2
+campaign	PingScale	4	untyped float	673/500
+cheapmodel	DefaultMaxTokens	3	untyped int	4096
+cheapmodel	PrefixAskMaxTokens	3	untyped int	16000
+cmd/cg-cache-campaign	MaxUpload	3	untyped int	245760
+compactionpoint	Assumed	2	github.com/rossoctl/context-guru/compactionpoint.Source	"assumed"
+compactionpoint	BobDefaultThreshold	4	untyped float	1/2
+compactionpoint	BobFallbackWindow	3	untyped int	200000
+compactionpoint	ClaudeAssumed	2	github.com/rossoctl/context-guru/compactionpoint.Source	"claude_assumed"
+compactionpoint	ClientBob	2	github.com/rossoctl/context-guru/compactionpoint.Client	"bob"
+compactionpoint	ClientClaude	2	github.com/rossoctl/context-guru/compactionpoint.Client	"claude"
+compactionpoint	ClientCodex	2	github.com/rossoctl/context-guru/compactionpoint.Client	"codex"
+compactionpoint	ClientDefault	2	github.com/rossoctl/context-guru/compactionpoint.Source	"client_default"
+compactionpoint	ClientNone	2	github.com/rossoctl/context-guru/compactionpoint.Client	""
+compactionpoint	ClientToBilled	4	untyped float	1
+compactionpoint	Configured	2	github.com/rossoctl/context-guru/compactionpoint.Source	"configured"
+compactionpoint	DefaultN	3	untyped int	400000
+compactionpoint	FlagName	2	untyped string	"tengu_glimmering_blanket"
+compactionpoint	KindAbsolute	2	github.com/rossoctl/context-guru/compactionpoint.Kind	"absolute"
+compactionpoint	KindFractional	2	github.com/rossoctl/context-guru/compactionpoint.Kind	"fractional"
+compactionpoint	KindNone	2	github.com/rossoctl/context-guru/compactionpoint.Kind	""
+compactionpoint	Learned	2	github.com/rossoctl/context-guru/compactionpoint.Source	"learned"
+compactionpoint	LearnedTTL	3	time.Duration	604800000000000
+compactionpoint	Measured	2	github.com/rossoctl/context-guru/compactionpoint.Source	"measured"
+compactionpoint	MinLearned	3	untyped int	3
+compactionpoint	MinObserved	3	untyped int	100000
+compactionpoint	OffEnv	2	untyped string	"CONTEXT_GURU_CLIENT_COMPACT_CONFIG"
+compactionpoint	Operator	2	github.com/rossoctl/context-guru/compactionpoint.Source	"operator"
+compactionpoint	RereadAfter	3	time.Duration	300000000000
+compactionpoint	WindowFallback	2	github.com/rossoctl/context-guru/compactionpoint.Source	"window_fallback"
+components	CachePhaseCold	3	github.com/rossoctl/context-guru/components.CachePhase	3
+components	CachePhasePreExpiry	3	github.com/rossoctl/context-guru/components.CachePhase	2
+components	CachePhaseUnknown	3	github.com/rossoctl/context-guru/components.CachePhase	0
+components	CachePhaseWarm	3	github.com/rossoctl/context-guru/components.CachePhase	1
+components	CacheStateAny	2	untyped string	"any"
+components	CacheStatePreExpiry	2	untyped string	"pre_expiry"
+components	DefaultPreExpiry	3	time.Duration	60000000000
+components	FieldBool	2	untyped string	"bool"
+components	FieldEnum	2	untyped string	"enum"
+components	FieldFloat	2	untyped string	"float"
+components	FieldInt	2	untyped string	"int"
+components	FieldString	2	untyped string	"string"
+components	FieldStrings	2	untyped string	"strings"
+components	MaxRateTiers	3	untyped int	3
+components	ModeObserve	2	github.com/rossoctl/context-guru/components.Mode	"observe"
+components	ModeSync	2	github.com/rossoctl/context-guru/components.Mode	"sync"
+components/dsl	LossNone	3	github.com/rossoctl/context-guru/components/dsl.Lossiness	0
+components/dsl	LossTail	3	github.com/rossoctl/context-guru/components/dsl.Lossiness	1
+components/dsl	LossWhole	3	github.com/rossoctl/context-guru/components/dsl.Lossiness	2
+components/offload	EventAwaitedCheckpoint	2	untyped string	"awaited_checkpoint"
+components/offload	EventFreshSummary	2	untyped string	"fresh_summary"
+components/offload	EventGatedReplayedCheckpoint	2	untyped string	"gated_replayed_checkpoint"
+components/offload	EventReserveExhaustedReplayedCheckpoint	2	untyped string	"reserve_exhausted_replayed_checkpoint"
+components/offload	EventReusedCheckpoint	2	untyped string	"reused_checkpoint"
+components/offload	EventSummaryDeferredToStash	2	untyped string	"summary_deferred_to_stash"
+components/offload	EventSummaryStarted	2	untyped string	"summary_started"
+components/offload	GateAlreadyMarked	2	untyped string	"already_marked"
+components/offload	GateKeptVerbatim	2	untyped string	"kept_verbatim_after_expand"
+components/offload	KeepAliveReasonCheckpointExists	2	github.com/rossoctl/context-guru/components/offload.KeepAliveSubstituteReason	"checkpoint_exists"
+components/offload	KeepAliveReasonConcurrencyFull	2	github.com/rossoctl/context-guru/components/offload.KeepAliveSubstituteReason	"concurrency_full"
+components/offload	KeepAliveReasonInFlight	2	github.com/rossoctl/context-guru/components/offload.KeepAliveSubstituteReason	"in_flight"
+components/offload	KeepAliveReasonNoCandidate	2	github.com/rossoctl/context-guru/components/offload.KeepAliveSubstituteReason	"no_candidate"
+components/offload	KeepAliveReasonNone	2	github.com/rossoctl/context-guru/components/offload.KeepAliveSubstituteReason	""
+components/offload	PingNone	2	github.com/rossoctl/context-guru/components/offload.PingChoice	"none"
+components/offload	PingPlain	2	github.com/rossoctl/context-guru/components/offload.PingChoice	"plain"
+components/offload	PingSummary	2	github.com/rossoctl/context-guru/components/offload.PingChoice	"summary"
+components/offload	PingSweep	2	github.com/rossoctl/context-guru/components/offload.PingChoice	"sweep"
+components/offload	RecheckContentChanged	2	untyped string	"content_changed"
+components/offload	RecheckConversationShorter	2	untyped string	"conversation_shorter"
+components/offload	RecheckExpanded	2	untyped string	"expanded"
+components/offload	RecheckOutputGone	2	untyped string	"output_gone"
+components/offload	RecheckReferenced	2	untyped string	"referenced_later"
+components/offload	RefreshCostExtra	2	untyped string	"extra"
+components/offload	RefreshCostFull	2	untyped string	"full"
+components/offload	SweepReasonAlreadyAsked	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	"already_asked"
+components/offload	SweepReasonBelowMin	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	"below_min_inventory"
+components/offload	SweepReasonConcurrencyFull	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	"concurrency_full"
+components/offload	SweepReasonModelDeclined	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	"model_declined"
+components/offload	SweepReasonNoAsker	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	"no_asker"
+components/offload	SweepReasonNoCandidate	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	"no_candidate"
+components/offload	SweepReasonNoInventory	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	"no_inventory"
+components/offload	SweepReasonNone	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	""
+components/offload	SweepReasonPanic	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	"panic"
+components/offload	SweepReasonV3Rule	2	github.com/rossoctl/context-guru/components/offload.SweepPingReason	"v3_rule"
+components/reformat	LookbackBlocks	3	untyped int	20
+config	DefaultHeadTTLMinBytes	3	untyped int	200000
+config	DefaultHeadTTLMinTokens	3	untyped int	50000
+config	DefaultKeepAliveBackgroundExtraPings	3	untyped int	3
+config	DefaultKeepAliveHumanExtraPings	3	untyped int	1
+config	DefaultKeepAliveIdle	3	untyped int	240
+config	DefaultKeepAliveIdle1h	3	int	3540
+config	DefaultKeepAliveMaxBodyBytes	3	untyped int	33554432
+config	DefaultKeepAliveMaxPings	3	untyped int	2
+config	DefaultKeepAliveMaxPings1h	3	untyped int	1
+config	DefaultKeepAliveMaxUSDPerPing	4	untyped float	1/2
+config	DefaultKeepAliveMinPrefix	3	untyped int	80000
+config	DefaultKeepAliveOneHourRebuildTokens	3	untyped int	150000
+config	DefaultKeepAliveOpenAIIdle	3	int	1680
+config	DefaultKeepAliveToolWaitMaxPings	3	untyped int	8
+config	DefaultKeepAliveToolWaitMinPrefix	3	untyped int	20000
+config	DefaultStrategy	2	untyped string	"auto"
+config	DialectAnthropic	2	untyped string	"anthropic"
+config	DialectBob	2	untyped string	"bob"
+config	DialectOpenAI	2	untyped string	"openai"
+config	HeadTTLBytesPerToken	3	untyped int	4
+config	KindMCPTool	2	untyped string	"mcp_tool"
+config	KindServerTool	2	untyped string	"server_tool"
+config	KindSkill	2	untyped string	"skill"
+config	KindSkillListing	2	untyped string	"skill_listing"
+config	KindTool	2	untyped string	"tool"
+config	MaxHeadTTLMinBytes	3	untyped int	1073741824
+config	MaxKeepAliveWaitPings	3	untyped int	11
+config	ToolfilterComponent	2	untyped string	"toolfilter"
+dispatch	MaxResponseBytes	3	untyped int	1048576
+dispatch	PurposeCheapModel	2	untyped string	"cheapmodel.complete"
+dispatch	PurposeKeepAlivePing	2	untyped string	"keepalive.ping"
+expand	InjectAlways	2	untyped string	"always"
+expand	InjectAuto	2	untyped string	"auto"
+expand	InjectNever	2	untyped string	"never"
+expand	SummaryMarker	2	untyped string	"⟪cg⟫"
+expand	ToolName	2	untyped string	"context_guru_expand"
+inband	MaxExpandRounds	3	untyped int	3
+internal/coref	Closed	2	github.com/rossoctl/context-guru/internal/coref.Class	"closed"
+internal/coref	Opaque	2	github.com/rossoctl/context-guru/internal/coref.Class	"opaque"
+internal/coref	Open	2	github.com/rossoctl/context-guru/internal/coref.Class	"open"
+internal/coref	Unreferenced	2	github.com/rossoctl/context-guru/internal/coref.Class	"unreferenced"
+internal/datadep	PagePath	2	untyped string	"docs/data-dependence.md"
+internal/datadep	RegenCommand	2	untyped string	"go run ./cmd/gen-datadep"
+internal/deferred	Header	2	untyped string	"The following deferred tools are now available via ToolSearch."
+internal/deferred	MaxNameLen	3	untyped int	128
+internal/extract	AdjudicationHeadChars	3	untyped int	90
+internal/extract	AggroHigh	2	github.com/rossoctl/context-guru/internal/extract.Aggressiveness	"high"
+internal/extract	AggroLow	2	github.com/rossoctl/context-guru/internal/extract.Aggressiveness	"low"
+internal/extract	AggroMedium	2	github.com/rossoctl/context-guru/internal/extract.Aggressiveness	"medium"
+internal/extract	FileEvidenceMarker	2	untyped string	"file_read=yes"
+internal/extract	SpentOutputsKey	2	untyped string	"spent_outputs"
+internal/inbandtest	CCDone	2	untyped string	"data: [DONE]\n\n"
+internal/modelinfo	AnthropicCacheLifetime1h	3	time.Duration	3600000000000
+internal/modelinfo	AnthropicCacheLifetime5m	3	time.Duration	300000000000
+internal/modelinfo	AnthropicCacheReadFrac	4	untyped float	1/10
+internal/modelinfo	AnthropicCacheReadFracFableMythos51	4	untyped float	1/40
+internal/modelinfo	AnthropicCacheReadFracOpusSonnet55	4	untyped float	1/20
+internal/modelinfo	AnthropicCacheTTL1h	3	time.Duration	3600000000000
+internal/modelinfo	AnthropicCacheTTL5m	3	time.Duration	300000000000
+internal/modelinfo	AnthropicCacheWrite1hFrac	4	untyped float	2
+internal/modelinfo	AnthropicCacheWrite5mFrac	4	untyped float	5/4
+internal/modelinfo	AnthropicDefaultKeepAliveIdle1h	3	time.Duration	3540000000000
+internal/modelinfo	AnthropicDefaultKeepAliveMaxPings1h	3	untyped int	1
+internal/modelinfo	AnthropicMaxKeepAliveMaxPings1h	3	untyped int	3
+internal/modelinfo	FamilyFable	2	untyped string	"fable"
+internal/modelinfo	FamilyHaiku	2	untyped string	"haiku"
+internal/modelinfo	FamilyOpus	2	untyped string	"opus"
+internal/modelinfo	FamilySonnet	2	untyped string	"sonnet"
+internal/modelinfo	MaxTiers	3	untyped int	3
+internal/modelinfo	MinCacheableHaiku	3	untyped int	4096
+internal/modelinfo	MinCacheableSmall	3	untyped int	1024
+internal/modelinfo	OpenAIDefaultKeepAliveIdle	3	time.Duration	1680000000000
+internal/modelinfo	OpenAIMinimumCacheTTL	3	time.Duration	1800000000000
+internal/modelinfo	RealTokensPerO200k	4	untyped float	6/5
+internal/modelinfo	USD	2	untyped string	"USD"
+internal/modelinfo/litellm	LiteLLMPricesURL	2	untyped string	"https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+internal/record	AttrCacheRead	2	untyped string	"gen_ai.usage.cache_read.input_tokens"
+internal/record	AttrCacheWrite	2	untyped string	"gen_ai.usage.cache_creation.input_tokens"
+internal/record	AttrEffort	2	untyped string	"gen_ai.request.effort"
+internal/record	AttrFirstByteMS	2	untyped string	"cg.first_byte_ms"
+internal/record	AttrFreshInput	2	untyped string	"cg.usage.fresh_input_tokens"
+internal/record	AttrIncomplete	2	untyped string	"cg.incomplete"
+internal/record	AttrInputMsgs	2	untyped string	"gen_ai.input.messages"
+internal/record	AttrInputTokens	2	untyped string	"gen_ai.usage.input_tokens"
+internal/record	AttrMaxTokens	2	untyped string	"gen_ai.request.max_tokens"
+internal/record	AttrModel	2	untyped string	"gen_ai.request.model"
+internal/record	AttrOIInputMime	2	untyped string	"input.mime_type"
+internal/record	AttrOIInputValue	2	untyped string	"input.value"
+internal/record	AttrOIModelName	2	untyped string	"llm.model_name"
+internal/record	AttrOIOutputMime	2	untyped string	"output.mime_type"
+internal/record	AttrOIOutputValue	2	untyped string	"output.value"
+internal/record	AttrOIProvider	2	untyped string	"llm.provider"
+internal/record	AttrOISpanKind	2	untyped string	"openinference.span.kind"
+internal/record	AttrOITokenCacheNew	2	untyped string	"llm.token_count.prompt_details.cache_write"
+internal/record	AttrOITokenCacheRead	2	untyped string	"llm.token_count.prompt_details.cache_read"
+internal/record	AttrOITokenComplete	2	untyped string	"llm.token_count.completion"
+internal/record	AttrOITokenPrompt	2	untyped string	"llm.token_count.prompt"
+internal/record	AttrOITokenTotal	2	untyped string	"llm.token_count.total"
+internal/record	AttrOperation	2	untyped string	"gen_ai.operation.name"
+internal/record	AttrOutputMsgs	2	untyped string	"gen_ai.output.messages"
+internal/record	AttrOutputSchema	2	untyped string	"gen_ai.request.output_schema"
+internal/record	AttrOutputTokens	2	untyped string	"gen_ai.usage.output_tokens"
+internal/record	AttrOutputType	2	untyped string	"gen_ai.output.type"
+internal/record	AttrProviderName	2	untyped string	"gen_ai.provider.name"
+internal/record	AttrRecordedBy	2	untyped string	"cg.recorded_by"
+internal/record	AttrResponseSize	2	untyped string	"cg.response_bytes"
+internal/record	AttrRounds	2	untyped string	"cg.upstream_rounds"
+internal/record	AttrSessionID	2	untyped string	"session.id"
+internal/record	AttrStopReason	2	untyped string	"cg.response.stop_reason"
+internal/record	AttrSystem	2	untyped string	"gen_ai.system"
+internal/record	AttrToolArgs	2	untyped string	"full_command"
+internal/record	AttrToolCallID	2	untyped string	"gen_ai.tool.call.id"
+internal/record	AttrToolDefs	2	untyped string	"gen_ai.tool.definitions"
+internal/record	AttrToolLifted	2	untyped string	"cg.tool.from_body"
+internal/record	AttrToolName	2	untyped string	"tool_name"
+internal/record	AttrTurnDerived	2	untyped string	"cg.turn.derived"
+internal/record	AttrTurnMethod	2	untyped string	"cg.turn.method"
+internal/record	AttrTurnPrior	2	untyped string	"cg.turn.prior_to_observation"
+internal/record	AttrTurnPrompt	2	untyped string	"cg.turn.prompt"
+internal/record	AttrTurnPromptLen	2	untyped string	"cg.turn.prompt_length"
+internal/record	AttrTurnRoot	2	untyped string	"cg.turn.conversation_root"
+internal/record	AttrTurnSequence	2	untyped string	"cg.turn.sequence"
+internal/record	AttrUpstreamMS	2	untyped string	"cg.upstream_ms"
+internal/record	CollectorVersion	2	untyped string	"cg-record/0.2.0"
+internal/record	IncompleteNoBody	2	untyped string	"no_body_on_path"
+internal/record	IncompleteNoUsage	2	untyped string	"no_usage_on_response"
+internal/record	IncompleteNone	2	untyped string	""
+internal/record	IncompleteRetainCap	2	untyped string	"retain_bound"
+internal/record	IncompleteTeeCap	2	untyped string	"tee_cap_reached"
+internal/record	IncompleteTruncated	2	untyped string	"rounds_truncated"
+internal/record	MinRootCalls	3	untyped int	3
+internal/record	OISpanKindChain	2	untyped string	"CHAIN"
+internal/record	OISpanKindLLM	2	untyped string	"LLM"
+internal/record	PartText	2	untyped string	"text"
+internal/record	PartToolCall	2	untyped string	"tool_call"
+internal/record	PartToolResponse	2	untyped string	"tool_call_response"
+internal/record	Placeholder	2	untyped string	"«redacted»"
+internal/record	RedactedEmail	2	untyped string	"«redacted:email»"
+internal/record	RedactedName	2	untyped string	"«redacted:name»"
+internal/record	RedactedOwner	2	untyped string	"«redacted:owner»"
+internal/record	RedactedRepo	2	untyped string	"«redacted:repo»"
+internal/record	RedactedTerm	2	untyped string	"«redacted:term»"
+internal/record	RedactedUsername	2	untyped string	"«redacted:username»"
+internal/record	ResClient	2	untyped string	"cg.client.name"
+internal/record	ResService	2	untyped string	"service.name"
+internal/record	ResServiceVer	2	untyped string	"service.version"
+internal/record	ResTenant	2	untyped string	"cg.tenant.id"
+internal/record	RootShare	4	untyped float	1/20
+internal/record	ServiceNameProxy	2	untyped string	"context-guru-proxy"
+internal/record	SpanDerivedTurn	2	untyped string	"cg.turn.derived"
+internal/record	SpanKindClient	2	untyped string	"SPAN_KIND_CLIENT"
+internal/record	StatusError	3	untyped int	2
+internal/record	StatusOK	3	untyped int	1
+internal/record	TurnMethodBodyRecon	2	untyped string	"request_body_reconstruction"
+internal/redact	Redacted	2	untyped string	"«redacted»"
+internal/skills	Header	2	untyped string	"The following skills are available for use with the Skill tool:"
+internal/skills	ReminderEnd	2	untyped string	"</system-reminder>"
+internal/skills	RemovePrefix	2	untyped string	"skill__"
+internal/tokens	MaxBilledRatio	4	untyped float	8
+keepalive	CompactRaceMargin	3	time.Duration	2000000000
+keepalive	DefaultBackgroundExtraPings	3	untyped int	3
+keepalive	DefaultHumanExtraPings	3	untyped int	1
+keepalive	DefaultMaxUSDPerPing	4	untyped float	1/2
+keepalive	DefaultOneHourRebuildTokens	3	untyped int	150000
+keepalive	DefaultOverrideUntil	3	time.Duration	3600000000000
+keepalive	DefaultToolWaitMaxPings	3	untyped int	8
+keepalive	DefaultToolWaitMinPrefix	3	untyped int	20000
+keepalive	EvictReasonBytes	2	untyped string	"bytes"
+keepalive	EvictReasonCount	2	untyped string	"count"
+keepalive	LargeManualHoldBytes	3	untyped int	8388608
+keepalive	LegacyMaxBodyBytes	3	untyped int	8388608
+keepalive	ManualBlockCold	2	untyped string	"cold"
+keepalive	ManualHoldMax	3	time.Duration	300000000000
+keepalive	ManualHoldMax1h	3	time.Duration	3540000000000
+keepalive	ManualHoldMaxBytesPerTenant	3	untyped int	33554432
+keepalive	ManualHoldMaxPerTenant	3	untyped int	16
+keepalive	ManualPingMinGap	3	time.Duration	30000000000
+keepalive	ManualStrategyID	2	untyped string	"manual"
+keepalive	MaxBodyBytes	3	untyped int	33554432
+keepalive	MaxBytes	3	untyped int	134217728
+keepalive	MaxHold1h	3	time.Duration	14160000000000
+keepalive	MaxOverrideHold	3	time.Duration	3600000000000
+keepalive	MaxOverrideIdle	3	time.Duration	290000000000
+keepalive	MaxOverrideIdle1h	3	time.Duration	3590000000000
+keepalive	MaxOverridePings	3	untyped int	11
+keepalive	MaxOverridePings1h	3	untyped int	3
+keepalive	MaxOverrideUntil	3	time.Duration	43200000000000
+keepalive	MaxOverridesPerTenant	3	untyped int	64
+keepalive	MaxOverridesTotal	3	untyped int	512
+keepalive	MaxSessionIDBytes	3	untyped int	200
+keepalive	MaxSessions	3	untyped int	512
+keepalive	MaxTurnKeys	3	untyped int	20000
+keepalive	MaxWaitPings	3	untyped int	11
+keepalive	MinOverrideIdle	3	time.Duration	60000000000
+keepalive	MinOverridePings	3	untyped int	1
+keepalive	OneHourIdleFloor	3	time.Duration	300000000000
+keepalive	OneHourStateExpiry	3	time.Duration	4200000000000
+keepalive	OverrideArmsPerHour	3	untyped int	30
+keepalive	ReasonBelowLimits	2	untyped string	"below limits"
+keepalive	ReasonDone	2	untyped string	"done"
+keepalive	ReasonExpired	2	untyped string	"expired"
+keepalive	ReasonNoEntry	2	untyped string	"no entry"
+keepalive	ReasonNotOptedIn	2	untyped string	"not opted in"
+keepalive	ReasonNotWorth	2	untyped string	"not worth it"
+keepalive	ReasonOverBudget	2	untyped string	"over budget"
+keepalive	ReasonPingsUsed	2	untyped string	"pings used"
+keepalive	ReasonStopped	2	untyped string	"stopped"
+keepalive	ReasonTooLarge	2	untyped string	"too large"
+keepalive	ReasonUnavailable	2	untyped string	"unavailable"
+keepalive	ReasonUnsupported	2	untyped string	"unsupported"
+keepalive	VerdictNotWorth	3	github.com/rossoctl/context-guru/keepalive.Verdict	2
+keepalive	VerdictOK	3	github.com/rossoctl/context-guru/keepalive.Verdict	0
+keepalive	VerdictOverCap	3	github.com/rossoctl/context-guru/keepalive.Verdict	1
+kvcache	ActionExpire	2	github.com/rossoctl/context-guru/kvcache.Action	"expire"
+kvcache	ActionPing1h	2	github.com/rossoctl/context-guru/kvcache.Action	"ping_1h"
+kvcache	ActionPing5m	2	github.com/rossoctl/context-guru/kvcache.Action	"ping_5m"
+kvcache	ActionWrite1h	2	github.com/rossoctl/context-guru/kvcache.Action	"write_1h"
+kvcache	ActionWrite5m	2	github.com/rossoctl/context-guru/kvcache.Action	"write_5m"
+kvcache	ActionWrite5mPing1h	2	github.com/rossoctl/context-guru/kvcache.Action	"write_5m_ping_1h"
+kvcache	BucketAfternoon	2	github.com/rossoctl/context-guru/kvcache.Bucket	"afternoon"
+kvcache	BucketEvening	2	github.com/rossoctl/context-guru/kvcache.Bucket	"evening"
+kvcache	BucketMorning	2	github.com/rossoctl/context-guru/kvcache.Bucket	"morning"
+kvcache	BucketNight	2	github.com/rossoctl/context-guru/kvcache.Bucket	"night"
+kvcache	ClusterActuallyDone	2	github.com/rossoctl/context-guru/kvcache.StopReasonCluster	"actually_done"
+kvcache	ClusterLooksDoneIsnt	2	github.com/rossoctl/context-guru/kvcache.StopReasonCluster	"looks_done_isnt"
+kvcache	ClusterStillWorking	2	github.com/rossoctl/context-guru/kvcache.StopReasonCluster	"still_working"
+kvcache	DefaultBudgetMaxK	3	untyped int	8
+kvcache	DefaultCacheReadMultiple	4	untyped float	1/10
+kvcache	DefaultMaxPings	3	untyped int	2
+kvcache	DefaultMinPrefix	3	untyped int	20000
+kvcache	DefaultP1h	4	untyped float	1/2
+kvcache	DefaultP5m	4	untyped float	1/2
+kvcache	DefaultPingIdle	3	time.Duration	280000000000
+kvcache	DefaultPingIdle1h	3	time.Duration	3360000000000
+kvcache	DefaultPingInputTokens	3	untyped int	7
+kvcache	DefaultPingOutputTokens	3	untyped int	1
+kvcache	DefaultWrite1hMultiple	4	untyped float	2
+kvcache	DefaultWrite5mMultiple	4	untyped float	5/4
+kvcache	Horizon1h	3	time.Duration	3600000000000
+kvcache	Horizon5m	3	time.Duration	300000000000
+kvcache	LatencyMinN	3	untyped int	20
+kvcache	LevelGlobal	2	untyped string	"global"
+kvcache	LevelModel	2	untyped string	"model"
+kvcache	LevelNone	2	untyped string	"none"
+kvcache	LevelUser	2	untyped string	"user"
+kvcache	LevelUserBucket	2	untyped string	"user+model+bucket"
+kvcache	LevelUserModel	2	untyped string	"user+model"
+kvcache	MaxKeepAlivePings	3	untyped int	11
+kvcache	OverrideAll	2	untyped string	"*"
+kvcache	SourcePriceList	2	untyped string	"price_list"
+kvcache	StrategyExtend1h	2	untyped string	"keepalive-5m-to-1h"
+kvcache	StrategyFixed1h	2	untyped string	"fixed-1h"
+kvcache	StrategyFixed5m	2	untyped string	"fixed-5m"
+kvcache	StrategyHistorical	2	untyped string	"historical-probability"
+kvcache	StrategyKeepAlive1h	2	untyped string	"keepalive-1h"
+kvcache	StrategyKeepAlive1hOnce	2	untyped string	"keepalive-1h-once"
+kvcache	StrategyKeepAlive5m	2	untyped string	"keepalive-5m"
+kvcache	StrategyKeepAlive5mOnce	2	untyped string	"keepalive-5m-once"
+kvcache	StrategyKeepAlive5mPingsPrefix	2	untyped string	"keepalive-5m-x"
+kvcache	StrategyKeepAliveBudget	2	untyped string	"keepalive-budget"
+kvcache	StrategyNoCache	2	untyped string	"no-cache"
+kvcache	StrategyObserved	2	untyped string	"observed-policy"
+kvcache	StrategyOptimal	2	untyped string	"optimal"
+kvcache	StrategyReplay	2	untyped string	"replay"
+kvcache	StrategyStickySession1h	2	untyped string	"sticky-session-1h"
+kvcache	StrategyStopReasonGated	2	untyped string	"stop-reason-gated"
+kvcache	TTL1h	2	github.com/rossoctl/context-guru/kvcache.TTL	"ephemeral_1h"
+kvcache	TTL5m	2	github.com/rossoctl/context-guru/kvcache.TTL	"ephemeral_5m"
+kvcache	TTLNone	2	github.com/rossoctl/context-guru/kvcache.TTL	""
+kvcache	TTLSourceConfigured	2	untyped string	"configured"
+kvcache	TTLSourceObserved	2	untyped string	"observed"
+kvcache	TTLSourceUnknown	2	untyped string	"unknown"
+lifecycle	GateDetected	2	untyped string	"detected"
+lifecycle	GateOversizeBypass	2	untyped string	"oversize_bypass"
+modes	DefaultMaxKeys	3	untyped int	4096
+modes	DefaultMaxQueue	3	untyped int	256
+modes	DefaultWorkers	3	untyped int	1
+modes	StaleAfter	3	time.Duration	21600000000000
+predictive	GBSBase	3	untyped int	37
+predictive	H1	3	untyped int	48
+predictive	H2	3	untyped int	64
+predictive	NAll	3	untyped int	109
+predictive	NCat	3	untyped int	12
+predictive	NGBS	3	untyped int	72
+predictive	NIn	3	untyped int	37
+predictive	NOut	3	untyped int	10
+predictive	RuleModel	2	untyped string	"model"
+predictive	RuleNone	2	untyped string	"none"
+predictive	RulePlan	2	untyped string	"plan"
+predictive	SpecSchema	2	untyped string	"cg.cache.campaign/2"
+respfacts	MissAbsent	3	github.com/rossoctl/context-guru/respfacts.Miss	2
+respfacts	MissNoBody	3	github.com/rossoctl/context-guru/respfacts.Miss	1
+respfacts	MissNone	3	github.com/rossoctl/context-guru/respfacts.Miss	0
+respfacts	MissUnparsed	3	github.com/rossoctl/context-guru/respfacts.Miss	4
+respfacts	MissUnreadable	3	github.com/rossoctl/context-guru/respfacts.Miss	5
+respfacts	MissZero	3	github.com/rossoctl/context-guru/respfacts.Miss	3
+schema	CacheAwareSummaryHeader	2	untyped string	"=== Compacted Context (cache-aware summary) ==="
+schema	LookbackBlocks	3	untyped int	20
+schema	MaxBreakpoints	3	untyped int	4
+schema	RuleAnsweredToolUse	2	untyped string	"answered-tool-use"
+schema	RuleNonEmptyContent	2	untyped string	"non-empty-content"
+schema	RulePairedToolResult	2	untyped string	"paired-tool-result"
+schema	RuleSystemPosition	2	untyped string	"system-position"
+schema	SummaryHeader	2	untyped string	"=== History Summary ==="
+schema	WireAnthropic	2	untyped string	"anthropic"
+schema	WireOpenAI	2	untyped string	"openai"
+schema	WireResponses	2	untyped string	"responses"
+session	MaxExplicitLen	3	untyped int	128
+store	BilledPrefix	2	untyped string	"cg:bin:"
+store	BilledThreadPrefix	2	untyped string	"cg:bint:"
+store	DefaultDiskRetention	3	time.Duration	2592000000000000
+store	DefaultMaxEntries	3	untyped int	5000
+store	DefaultStashMaxBytes	3	untyped int	268435456
+store	DefaultStashTTL	3	time.Duration	1800000000000
+store	DefaultStateTTL	3	time.Duration	86400000000000
+store	DefaultTTL	3	time.Duration	10000000000000
+store	FrozenPrefix	2	untyped string	"cg:frz:"
+store	KeptPrefix	2	untyped string	"cg:keep:"
+store	LearnedPrefix	2	untyped string	"cg:cpl:"
+store	LenPrefix	2	untyped string	"cg:len:"
+store	OneHourStatePrefix	2	untyped string	"cg:1hs:"
+store	OwnPrefix	2	untyped string	"cg:own:"
+store	RatioThreadPrefix	2	untyped string	"cg:ratio:"
+store	RestorePrefix	2	untyped string	"cg:rst:"
+store	ResultPrefix	2	untyped string	"cg:res:"
+store	SeenPrefix	2	untyped string	"cg:seen:"
+store	SumPrefix	2	untyped string	"cg:sum:"
+store	SweepDropPrefix	2	untyped string	"cg:swd:"
+store	SweepExpandPrefix	2	untyped string	"cg:swx:"
+store	SweepHeldPrefix	2	untyped string	"cg:swh:"
+store	SweepKeepPrefix	2	untyped string	"cg:swk:"
+store	TTLPrefix	2	untyped string	"cg:ttl:"
+store	ToolDeferPrefix	2	untyped string	"cg:tdf:"
+store	ToolSearchOffPrefix	2	untyped string	"cg:tso:"
+store	UsagePrefix	2	untyped string	"cg:use:"
+store	XResultPrefix	2	untyped string	"cg:xres:"
+tenant	CampaignSourceLive	2	untyped string	"suggest-live"
+tenant	CampaignSourceUpload	2	untyped string	"upload"
+tenant	CampaignStatusActive	2	untyped string	"active"
+tenant	CampaignStatusArchived	2	untyped string	"archived"
+tenant	ChangeAccount	2	untyped string	"account"
+tenant	ChangeStrategy	2	untyped string	"strategy"
+tenant	CodeTTL	3	time.Duration	300000000000
+tenant	DefaultCacheTTL	3	time.Duration	30000000000
+tenant	DefaultConfigYAML	2	untyped string	"pipeline: [format, dedup, toon, cmdfilter, searchfold, textclean, extract, toolfilter]\ncomponents:\n  extract:\n    min_tokens: 400\nmode: sync\n"
+tenant	DefaultStrategyTZ	2	untyped string	"Asia/Jerusalem"
+tenant	DefaultWebSessionTTL	3	time.Duration	2592000000000000
+tenant	MaxCodeAttempts	3	untyped int	5
+tenant	MaxFeedbackChars	3	untyped int	4000
+tenant	MinAgentKeyLen	3	untyped int	20
+tenant	MinFeedbackChars	3	untyped int	50
+tenant	MinPasswordLen	3	untyped int	8
+tenant	PurposeLogin	2	github.com/rossoctl/context-guru/tenant.CodePurpose	"login"
+tenant	PurposeRegister	2	github.com/rossoctl/context-guru/tenant.CodePurpose	"register"
+tenant	PurposeReset	2	github.com/rossoctl/context-guru/tenant.CodePurpose	"reset"
+tenant	RoleManager	2	github.com/rossoctl/context-guru/tenant.Role	"manager"
+tenant	RoleUser	2	github.com/rossoctl/context-guru/tenant.Role	"user"
+tenant	TargetAll	2	untyped string	"all"
+tenant	TargetList	2	untyped string	"list"
+tenant	TokenPrefix	2	untyped string	"cg_live_"
+thinkcount	DefaultMax	3	untyped int	20000
+thread	AgentHeader	2	untyped string	"x-claude-code-agent-id"
+thread	Primary	2	untyped string	""
+thread	SourceHeader	2	github.com/rossoctl/context-guru/thread.Source	"header"
+thread	SourcePrefix	2	github.com/rossoctl/context-guru/thread.Source	"prefix"
+thread	SourceSession	2	github.com/rossoctl/context-guru/thread.Source	"session"
+tooldefer	ClientProbeRoute	2	untyped string	"#client-search"
+tooldefer	ClientSearchName	2	untyped string	"context_guru_tools"
+tooldefer	Fail	3	github.com/rossoctl/context-guru/tooldefer.Verdict	2
+tooldefer	FailTTL	3	time.Duration	900000000000
+tooldefer	FileName	2	untyped string	"context-guru-tooldefer.db"
+tooldefer	MaxSessions	3	untyped int	64
+tooldefer	MinTokens	3	untyped int	200
+tooldefer	Pass	3	github.com/rossoctl/context-guru/tooldefer.Verdict	1
+tooldefer	ProbeTTL	3	time.Duration	86400000000000
+tooldefer	ProjectSessions	3	untyped int	10
+tooldefer	PurposeProbe	2	untyped string	"tooldefer.probe"
+tooldefer	ReasonBreak	2	untyped string	"break"
+tooldefer	ReasonUnknownDescription	2	untyped string	"unknown_description"
+tooldefer	SearchName	2	untyped string	"tool_search_tool_bm25"
+tooldefer	SearchType	2	untyped string	"tool_search_tool_bm25_20251119"
+tooldefer	TierFresh	3	github.com/rossoctl/context-guru/tooldefer.Tier	0
+tooldefer	TierRead	3	github.com/rossoctl/context-guru/tooldefer.Tier	1
+tooldefer	TierWrite	3	github.com/rossoctl/context-guru/tooldefer.Tier	2
+tooldefer	TierWrite1h	3	github.com/rossoctl/context-guru/tooldefer.Tier	3
+tooldefer	Unknown	3	github.com/rossoctl/context-guru/tooldefer.Verdict	0
+tooldefer	UserSessions	3	untyped int	3
+waitcause	MaxScanBytes	3	untyped int	8388608
+waitcause	MaxScanMessages	3	untyped int	20000
+waitcause	PromptNone	2	untyped string	"none"
+waitcause	PromptOther	2	untyped string	"other"
+waitcause	PromptPermission	2	untyped string	"permission"
+waitcause	PromptQuestion	2	untyped string	"question"
+waitcause	WaitingBackground	2	untyped string	"background"
+waitcause	WaitingDone	2	untyped string	"done"
+waitcause	WaitingHuman	2	untyped string	"human"
+waitcause	WaitingOwnTool	2	untyped string	"own_tool"
+waitcause	WaitingRetry	2	untyped string	"retry"
+waitcause	WaitingTeammate	2	untyped string	"teammate"
+waitcause	WaitingUnknown	2	untyped string	"unknown"
+waitcause	WakeBackground	2	untyped string	"background"
+waitcause	WakeHuman	2	untyped string	"human"
+waitcause	WakeRetry	2	untyped string	"retry"
+waitcause	WakeSystem	2	untyped string	"system"
+waitcause	WakeTeammate	2	untyped string	"teammate"
+waitcause	WakeToolResult	2	untyped string	"tool_result"
+waitcause	WakeUnknown	2	untyped string	"unknown"
