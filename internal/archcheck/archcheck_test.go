@@ -223,6 +223,17 @@ func TestAllFlagPrintsEveryFinding(t *testing.T) {
 	}
 }
 
+func TestReportWithNoReportModeCheck(t *testing.T) {
+	var out strings.Builder
+	// The only check is in block mode: nothing runs, and the command says so.
+	if err := printReport(t.TempDir(), "no-such-vettool", &out, []Check{toy}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "no check is in report mode") {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
 func TestBaselineFormatParseRoundTrip(t *testing.T) {
 	b := Baseline{"proxy/b.go": 2, "dash/a.go": 1}
 	got, err := ParseBaseline(b.Format("toy"))

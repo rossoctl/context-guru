@@ -55,13 +55,17 @@ func Update(root, self string) error {
 // "go vet" skips a package whose result it has in its cache, and then the tool prints nothing.
 // The tool flags are part of what "go vet" hashes. The "-<id>.stamp" flag gets a new value on each
 // run, so each run is a new cache entry and the tool always runs. The cost is one analysis pass
-// of the whole tree and no rebuild. self is the
-// path of the vettool binary. root is the module root.
+// of the whole tree and no rebuild. self is the path of the vettool binary. root is the module
+// root.
 func PrintReport(root, self string, out io.Writer) error {
+	return printReport(root, self, out, Checks())
+}
+
+func printReport(root, self string, out io.Writer, checks []Check) error {
 	token := strconv.FormatInt(time.Now().UnixNano(), 36)
 	args := []string{"vet", "-vettool=" + self}
 	n := 0
-	for _, c := range Checks() {
+	for _, c := range checks {
 		if c.Mode == Report {
 			args = append(args, "-"+c.ID+".all", "-"+c.ID+".stamp="+token)
 			n++

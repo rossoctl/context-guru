@@ -165,3 +165,25 @@ var wireCap = 65000
 
 // A literal in a string is not a number.
 var text = "0.948 and 80000"
+
+// A comparison with == or != is a unit too, and so is a week in milliseconds.
+func unitCompare(ms, sec int64) bool {
+	return ms%604800000 == 0 || sec == 86400 || sec != 3600 || ms/604800000 > 2
+}
+
+// An uppercase exponent is a power of ten, as the lowercase one is.
+var upperExp = 1e5
+
+// A return in an http handler literal is a status code.
+var handler = func(w http.ResponseWriter, r *http.Request) int { return 200 }
+
+// A return in a literal with no handler signature and no status word is a hit.
+var plain = func() int { return 200 } // want `the number 200 looks calibrated`
+
+// The init clause of an if names the port.
+func initPort(x int) bool {
+	if port := 8080; port > x {
+		return true
+	}
+	return false
+}

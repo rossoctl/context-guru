@@ -25,22 +25,26 @@ import (
 // power of ten written with an exponent (1e5, 1e-10: a rounding scale or a tolerance).
 //
 // An integer literal of three digits or more is a hit, except:
-//   - 100, 1000, 1e6 and 1e9 (percent and unit conversions);
-//   - 3600, 86400, 604800 and the same in milliseconds, as an operand of * / % or a comparison,
-//     and 60000 as an operand of * / % (time unit conversions);
+//   - 100 and every power of 1000 (1000, 1e6, 1e9 ... : percent and unit conversions);
+//   - 3600, 86400, 604800 and the same in milliseconds, as an operand of * / % or of a comparison
+//     (< <= > >= == !=), and 60000 as an operand of * / % only (time unit conversions);
 //   - a power of 2 (128, 256, 4096 ...);
 //   - a hex, binary or octal literal (bit masks, wire values, file modes);
 //   - an operand of << (byte sizes such as 10<<20);
-//   - an HTTP status code (100 to 599) in a status context: an argument of WriteHeader, Error or
-//     Redirect, or a statement that names a "status" or a "code";
-//   - a port, in a statement that names a "port" or an "addr";
+//   - an HTTP status code (100 to 599) in a status context: an argument of WriteHeader, Error,
+//     Redirect or NotFound, a statement that names a "status" or a "code", or a return in an http
+//     handler (a function with an http.ResponseWriter parameter);
+//   - a number in a statement that names a "port", an "addr" or a "listen" (the condition and the
+//     init clause of an if, switch or for count as the statement);
 //   - an N in "N * time.Unit" when the product is at most one minute, or when the statement names
 //     a "timeout" (a transport wait);
 //   - an argument of a percentile function (pctl, percentile, quantile), and a literal in a
 //     list named buckets, edges or ladder (display bins and histogram bounds are host code);
 //   - an argument of make, an array length, an argument of time.Date;
-//   - an argument of a flag definition (flag.Int, fs.Duration, cmd.Flags().IntVar ...): the
-//     default is process wiring.
+//   - a literal anywhere inside the arguments of a flag definition (flag.Int, fs.Duration,
+//     cmd.Flags().IntVar ...): the default is process wiring. The check is loose: the receiver
+//     is the flag package, any name that has "flag" or ends in "fs", or a Flags() call, and a
+//     literal nested at any depth in the call counts.
 //
 // One finding for each literal. H1 already reports a const or var whose value copies a library
 // constant. H2 skips the literal of such a declaration, so one line never gets two findings.
@@ -188,7 +192,15 @@ func h2InPercentile(stack []ast.Node) bool {
 	return false
 }
 
-var unitValues = map[float64]bool{3600: true, 86400: true, 604800: true, 3.6e6: true, 8.64e7: true}
+// unitValues holds the time units in seconds (hour, day, week) and the same in milliseconds.
+var unitValues = func() map[float64]bool {
+	m := map[float64]bool{}
+	for _, sec := range []float64{3600, 86400, 604800} {
+		m[sec] = true
+		m[sec*1000] = true
+	}
+	return m
+}()
 
 // h2UnitValue: a time unit in seconds or milliseconds, in arithmetic or a comparison.
 func h2UnitValue(f float64, stack []ast.Node) bool {
@@ -202,7 +214,7 @@ func h2UnitValue(f float64, stack []ast.Node) bool {
 	switch be.Op {
 	case token.MUL, token.QUO, token.REM:
 		return true
-	case token.GEQ, token.GTR, token.LSS, token.LEQ:
+	case token.GEQ, token.GTR, token.LSS, token.LEQ, token.EQL, token.NEQ:
 		// A minute in milliseconds in a comparison is more often a limit than a unit.
 		return f != 60000
 	}
@@ -224,7 +236,7 @@ func h2PlainFloat(f float64, text string) bool {
 	if math.Abs(e-r) >= 1e-9 {
 		return false
 	}
-	if strings.ContainsAny(text, "eE") && strings.HasPrefix(text, "1e") {
+	if strings.HasPrefix(strings.ToLower(text), "1e") {
 		return true
 	}
 	return int(r)%3 == 0
@@ -371,7 +383,37 @@ func h2StatusContext(lit *ast.BasicLit, stack []ast.Node) bool {
 			break
 		}
 	}
-	return h2Names(stack, "status", "code")
+	return h2Names(stack, "status", "code") || h2HandlerReturn(stack)
+}
+
+// h2HandlerReturn: a return in an http handler, a function (declared or literal) with an
+// http.ResponseWriter parameter, gives a status code.
+func h2HandlerReturn(stack []ast.Node) bool {
+	returns := false
+	for i := len(stack) - 1; i >= 0; i-- {
+		var ft *ast.FuncType
+		switch f := stack[i].(type) {
+		case *ast.ReturnStmt:
+			returns = true
+			continue
+		case *ast.FuncDecl:
+			ft = f.Type
+		case *ast.FuncLit:
+			ft = f.Type
+		default:
+			continue
+		}
+		if !returns || ft.Params == nil {
+			return false
+		}
+		for _, p := range ft.Params.List {
+			if sel, ok := p.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "ResponseWriter" {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 var camelWord = regexp.MustCompile(`[A-Z]+[a-z0-9]*|[a-z0-9]+`)
@@ -385,13 +427,13 @@ scan:
 	for i := len(stack) - 1; i >= 0; i-- {
 		switch s := stack[i].(type) {
 		case *ast.IfStmt:
-			scope = nodes(s.Cond)
+			scope = append(nodes(s.Init), nodes(s.Cond)...)
 			break scan
 		case *ast.SwitchStmt:
-			scope = nodes(s.Tag)
+			scope = append(nodes(s.Init), nodes(s.Tag)...)
 			break scan
 		case *ast.ForStmt:
-			scope = nodes(s.Cond)
+			scope = append(nodes(s.Init), nodes(s.Cond)...)
 			break scan
 		case *ast.RangeStmt:
 			scope = nodes(s.X)
@@ -409,12 +451,18 @@ scan:
 			}
 			break scan
 		case *ast.ReturnStmt:
+			// The nearest function says what the return means: its name (a declaration) and its
+			// signature (a declaration or a literal).
 			for j := i - 1; j >= 0; j-- {
 				if fd, ok := stack[j].(*ast.FuncDecl); ok {
 					if h2HasWord(fd.Name.Name, words) {
 						return true
 					}
 					scope = nodes(fd.Type)
+					break
+				}
+				if fl, ok := stack[j].(*ast.FuncLit); ok {
+					scope = nodes(fl.Type)
 					break
 				}
 			}
