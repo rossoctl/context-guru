@@ -171,7 +171,8 @@ func unitCompare(ms, sec int64) bool {
 	return ms%604800000 == 0 || sec == 86400 || sec != 3600 || ms/604800000 > 2
 }
 
-// An uppercase exponent is a power of ten, as the lowercase one is.
+// A power of ten with an exponent is exempt. gofmt writes the exponent in lowercase, so this
+// literal is 1e5. TestH2Floats covers the uppercase form 1E5.
 var upperExp = 1e5
 
 // A return in an http handler literal is a status code.
