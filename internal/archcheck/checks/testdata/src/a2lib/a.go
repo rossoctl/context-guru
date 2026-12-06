@@ -20,10 +20,11 @@ func arithmetic(tokens int, price priceTable, row accountant.Row, savedUSD, tota
 
 const cacheTTL = 300 * time.Second // want `300 is a cache lifetime next to a duration: 300 \* time.Second`
 
-func literals(ctx context.Context, tokens int, price float64, ttl, idle time.Duration, secs, status int, hit float64, d time.Duration) {
+func literals(ctx context.Context, tokens int, tokenPrice, price float64, ttl, idle time.Duration, secs, status int, hit float64, d time.Duration) {
 	_ = price * 1.25                           // want `1.25 is a cache price multiple next to a price`
 	_ = 0.1 * price                            // want `0.1 is a cache price multiple next to a price`
 	_ = float64(tokens) * 2.0                  // want `2.0 is a cache price multiple next to a token count`
+	_ = tokenPrice * 2.0                       // want `2.0 is a cache price multiple next to a price`
 	_ = ttl > 3600*time.Second                 // want `3600 is a cache lifetime next to a duration`
 	_ = idle >= time.Duration(280)*time.Second // want `280 is a ping time next to a duration`
 	_ = secs > 240                             // want `240 is a ping time next to a duration`
