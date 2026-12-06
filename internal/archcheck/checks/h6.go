@@ -29,8 +29,8 @@ import (
 // A host package cannot see who else imports an internal package. So the check reads an index,
 // h6_index.txt, which is embedded in the binary: for each internal package, "public" or
 // "host-only". "make archcheck-update" rewrites it. The index takes the union of the imports under
-// the default build tags and under cg_skeleton and cg_record, because a public package may import
-// an internal one only under a tag.
+// four tag sets: none, cg_skeleton, cg_record, and both. A public package may import an internal
+// one only under a tag.
 //
 // A stale index fails the vet run through the second check, h6index. It runs in block mode, in
 // every package, and reports an internal package that the index lacks, and an import of an

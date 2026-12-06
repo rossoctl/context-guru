@@ -190,6 +190,18 @@ func RelDir(pkgPath string) string {
 	return strings.TrimPrefix(p, "/")
 }
 
+// InTestdata says whether a module-relative directory has a path element named testdata. The Go
+// tool skips such a directory. A name that only contains the word, such as internal/mytestdatabase,
+// does not match.
+func InTestdata(dir string) bool {
+	for _, el := range strings.Split(dir, "/") {
+		if el == "testdata" {
+			return true
+		}
+	}
+	return false
+}
+
 func inScope(c Check, dir string) bool {
 	if len(c.Scope) == 0 {
 		return true

@@ -298,7 +298,7 @@ func h1IsAlias(pass *analysis.Pass, e ast.Expr) bool {
 // h1Fresh runs on a library package. It reports each exported constant of the file that the
 // index lacks or lists with another value. So a stale index fails the vet run, not only a test.
 func h1Fresh(pass *analysis.Pass, file *ast.File, dir string) []archcheck.Finding {
-	if dir == "" || h1index.IsHost(dir, []string{"internal/archcheck"}) || strings.Contains(dir, "testdata") {
+	if dir == "" || h1index.IsHost(dir, []string{"internal/archcheck"}) || archcheck.InTestdata(dir) {
 		return nil
 	}
 	var out []archcheck.Finding

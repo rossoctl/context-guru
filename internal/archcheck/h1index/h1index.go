@@ -51,7 +51,7 @@ func Generate(root string, hosts []string) (string, error) {
 		if dir == "" {
 			continue
 		}
-		if IsHost(dir, hosts) || IsHost(dir, []string{"internal/archcheck"}) || strings.Contains(dir, "testdata") {
+		if IsHost(dir, hosts) || IsHost(dir, []string{"internal/archcheck"}) || archcheck.InTestdata(dir) {
 			continue
 		}
 		scope := p.Types.Scope()

@@ -152,7 +152,7 @@ func TestH6SeesTheHostPackages(t *testing.T) {
 	}
 	c := h6Check(t, "h6")
 	files := map[string]int{}
-	raw, exempted := map[string]int{}, map[string]int{}
+	raw, exempted := map[string]int{}, map[string]int{} // raw: no exemptions; exempted: exemptions applied
 	for _, scope := range c.Scope {
 		err := filepath.WalkDir(filepath.Join(root, scope), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -167,8 +167,8 @@ func TestH6SeesTheHostPackages(t *testing.T) {
 			}
 			files[scope]++
 			rel, _ := filepath.Rel(root, path)
-			raw[filepath.ToSlash(rel)] = len(h6Hits(f, true))
-			exempted[filepath.ToSlash(rel)] = len(h6Hits(f, false))
+			exempted[filepath.ToSlash(rel)] = len(h6Hits(f, true))
+			raw[filepath.ToSlash(rel)] = len(h6Hits(f, false))
 			return nil
 		})
 		if err != nil {
@@ -179,12 +179,12 @@ func TestH6SeesTheHostPackages(t *testing.T) {
 		}
 	}
 	for file, want := range base {
-		if got := raw[file]; got < want {
+		if got := exempted[file]; got < want {
 			t.Errorf("%s: the scan finds %d, the baseline lists %d: the check does not see this file", file, got, want)
 		}
 	}
 	for _, known := range []string{"proxy/recexport.go", "proxyapp/metricspush.go"} {
-		if exempted[known] == 0 {
+		if raw[known] == 0 {
 			t.Errorf("%s: the scan without the exemptions finds no host-only import: the classifier does not work on real paths", known)
 		}
 	}
