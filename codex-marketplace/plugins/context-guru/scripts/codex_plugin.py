@@ -836,8 +836,8 @@ def _catalog_entries(path):
 def auto_review_model_gap():
     """Return True when auto-review would ask for a model the gateway may not serve.
 
-    That is: approvals_reviewer is "auto_review" and the current model's catalog entry has no
-    auto_review_model_override. Reads local files only.
+    That is: approvals_reviewer is "auto_review" (or the older name "guardian_subagent")
+    and the current model's catalog entry has no auto_review_model_override. Reads local files only.
     """
     values = _top_level_values(main_config(), {"approvals_reviewer", "model", "model_catalog_json"})
     # "guardian_subagent" is the older name for "auto_review" in Codex.
