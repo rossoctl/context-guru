@@ -62,3 +62,39 @@ func elemWrite(st store.Store, m schemas.ChatMessage) {
 func marked(st store.Store, m schemas.ChatMessage) {
 	st.Put("ok", []byte(schema.MessageText(m))) //arch:ok m1 the row for keepsraw is being changed in another PR
 }
+
+type rec2 struct{ text, count string }
+
+func fieldKeep(st store.Store, m schemas.ChatMessage) {
+	var r rec2
+	r.text = schema.MessageText(m)
+	st.Put("f", []byte(r.text)) // want `keeps it \(store.Put\)`
+}
+
+// A chain of 6 assignments in reverse order: each round of the fixed point moves the content one step.
+func chain(st store.Store, m schemas.ChatMessage) {
+	var b, c, d, e, f string
+	for i := 0; i < 2; i++ {
+		f = e
+		e = d
+		d = c
+		c = b
+		b = schema.MessageText(m)
+	}
+	st.Put("c", []byte(f)) // want `keeps it \(store.Put\)`
+}
+
+// Mutual recursion: the keep is found through the cycle.
+func ping(st store.Store, s string, n int) {
+	if n > 0 {
+		pong(st, s, n-1)
+		return
+	}
+	st.Put("p", []byte(s))
+}
+
+func pong(st store.Store, s string, n int) { ping(st, s, n) }
+
+func viaCycle(st store.Store, m schemas.ChatMessage) {
+	pong(st, schema.MessageText(m), 2) // want `keeps it \(pong \(it keeps the argument\)\)`
+}

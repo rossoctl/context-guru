@@ -2,8 +2,10 @@ package checks
 
 import (
 	"go/types"
+	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -195,6 +197,14 @@ func TestM1SeesTheComponents(t *testing.T) {
 func TestM1ListsAreLive(t *testing.T) {
 	pkgs := m1Load(t, m1SchemasPkg, m1SchemaPkg, m1StorePkg, m1CompPkg, m1GjsonPkg)
 	byPath := map[string]*types.Package{}
+	fileOf := func(pkg string, o types.Object) string { // the base name of the declaring file
+		for _, p := range pkgs {
+			if p.PkgPath == pkg {
+				return filepath.Base(p.Fset.Position(o.Pos()).Filename)
+			}
+		}
+		return ""
+	}
 	for _, p := range pkgs {
 		if p.Types == nil {
 			t.Fatalf("package %s did not load: %v", p.PkgPath, p.Errors)
@@ -221,6 +231,9 @@ func TestM1ListsAreLive(t *testing.T) {
 		for i := 0; i < st.NumFields(); i++ {
 			if st.Field(i).Name() == f.Field {
 				found = true
+				if got := fileOf(f.Pkg, st.Field(i)); got != f.From {
+					t.Errorf("%s.%s.%s is declared in %s, the list says %s", f.Pkg, f.Owner, f.Field, got, f.From)
+				}
 			}
 		}
 		if !found {
@@ -233,17 +246,24 @@ func TestM1ListsAreLive(t *testing.T) {
 			t.Errorf("package %s not loaded", f.Pkg)
 			continue
 		}
-		if pk.Scope().Lookup(f.Name) == nil {
+		obj := pk.Scope().Lookup(f.Name)
+		if obj == nil {
 			// A method: look it up on ToolCall.
 			tc := pk.Scope().Lookup("ToolCall")
 			if tc == nil {
 				t.Errorf("%s has no %s", f.Pkg, f.Name)
 				continue
 			}
-			ms := types.NewMethodSet(tc.Type())
-			if ms.Lookup(pk, f.Name) == nil {
-				t.Errorf("%s has no function or method %s", f.Pkg, f.Name)
+			if sel := types.NewMethodSet(tc.Type()).Lookup(pk, f.Name); sel != nil {
+				obj = sel.Obj()
 			}
+		}
+		if obj == nil {
+			t.Errorf("%s has no function or method %s", f.Pkg, f.Name)
+			continue
+		}
+		if got := fileOf(f.Pkg, obj); got != f.From {
+			t.Errorf("%s.%s is declared in %s, the list says %s", f.Pkg, f.Name, got, f.From)
 		}
 	}
 	for _, name := range []string{"Put", "PutStash", "MarkSticky"} {
@@ -292,5 +312,30 @@ func TestM1HashAndMetadataTypes(t *testing.T) {
 		if m1Hashy.MatchString(n) {
 			t.Errorf("%q must not look like a hash", n)
 		}
+	}
+}
+
+// TestM1BuildIndexRejectsABadKind: a row whose kind is no allowed value stops "make
+// archcheck-update" with the file name, before an index is written that every vet run would reject.
+func TestM1BuildIndexRejectsABadKind(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "data-dependence", "components")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	row := "---\nname: x\nkind: content (tools only)\nwhere: w\noff: o\nmetadata_only: m\neverything: e\ndecided_by: d\n---\nReason.\n"
+	if err := os.WriteFile(filepath.Join(dir, "x.md"), []byte(row), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m1BuildIndex(root)
+	if err == nil || !strings.Contains(err.Error(), "x.md") || !strings.Contains(err.Error(), "content (tools only)") {
+		t.Fatalf("want an error that names the file and the kind, got %v", err)
+	}
+	row = strings.Replace(row, "content (tools only)", "**metadata**", 1)
+	if err := os.WriteFile(filepath.Join(dir, "x.md"), []byte(row), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m1BuildIndex(root); err != nil {
+		t.Fatalf("a bold kind is fine: %v", err)
 	}
 }

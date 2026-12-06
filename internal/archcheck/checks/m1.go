@@ -57,10 +57,15 @@ import (
 //
 // A content value stays content as it passes through a string operation, a conversion, a slice or
 // an index, a call, a variable, a range or a composite literal (inside one function, plus the
-// parameters of same-package functions, up to a fixed point). It stops being content when it
+// parameters of same-package functions). Each function is run to a fixed point (a safety cap of
+// m1MaxRounds rounds), and the keep of a parameter is a fixed point over the calls. A recursive
+// call counts as "keeps nothing" and "returns no content", so the part of a result that only a
+// cycle (mutual recursion) can supply is missed; a result that leaned on such a cut is not cached.
+// It stops being content when it
 // becomes metadata: a value of bool or number type (a len, a count, a comparison, a token count
 // from schema.TextTokens), or the result of a hash (crypto/*, hash/*, or a function whose name says
-// hash, digest, checksum, fingerprint or contentkey). A short hash of content is metadata
+// hash, digest, checksum, fingerprint or contentkey; a function of this package with such a name
+// turns a text into metadata, and a whole message is judged by the body of the function). A short hash of content is metadata
 // (docs/data-dependence.md, "Terms"). So len(x.Text) and sha1.Sum([]byte(text)) are not a read.
 //
 // Which file belongs to which component. The file that calls components.Register("name", ...)
@@ -85,6 +90,10 @@ import (
 // common.go) that reads content itself and keeps it without a call from a component file; a file
 // whose name has no stem prefix (cache_aware_async.go for cache_aware_summarizer); text kept
 // through a wrapper in another package.
+//
+// A false hit it can make: out[i] = content, *p = content and a.b.c = content make the whole
+// variable (out, p, a) hold content, so a later keep of another part of it is reported. A write
+// p.f = content to a field of a plain variable p is tracked by the field: a keep of p.g is not a hit.
 func init() {
 	archcheck.Register(archcheck.Check{
 		ID:    "m1",
@@ -105,6 +114,9 @@ const (
 	m1GjsonPkg   = "github.com/tidwall/gjson"
 	m1StorePkg   = m1Module + "/store"
 	m1CompPkg    = m1Module + "/components"
+	// m1MaxRounds is the safety cap of the assignment fixed point in one function. A function
+	// reaches the fixed point long before it; the cap only ends a pathological body.
+	m1MaxRounds = 64
 	// m1MsgLabel is the label of a value that is a whole message, not a field read.
 	m1MsgLabel = "a chat message"
 	// m1ParamLabel starts the label of a seed that stands for a parameter, in a summary.
@@ -165,6 +177,9 @@ func m1BuildIndex(root string) (string, error) {
 	lines := make([]string, 0, len(rows))
 	for _, r := range rows {
 		kind := strings.Trim(r.Fields["kind"], "*` ")
+		if kind != "none" && kind != "metadata" && kind != "content" {
+			return "", fmt.Errorf("%s: Kind %q, want one of none, metadata, content", r.File, r.Fields["kind"])
+		}
 		lines = append(lines, r.Fields["name"]+"\t"+kind)
 	}
 	sort.Strings(lines)
@@ -230,6 +245,12 @@ type m1Comp struct {
 	RegPos  token.Pos
 }
 
+// m1FieldKey names a field of a variable, for a write such as p.f = content.
+type m1FieldKey struct {
+	obj   types.Object
+	field string
+}
+
 // m1Hit is one place where content is kept.
 type m1Hit struct {
 	Pos   token.Pos
@@ -250,12 +271,14 @@ type m1State struct {
 	// byFile holds the hits of one file, by base name.
 	byFile map[string][]m1Hit
 
-	kept     map[types.Object][]bool // the parameters that a function keeps
-	inProg   map[types.Object]bool
-	rets     map[types.Object]bool // whether a function returns content
-	retProg  map[types.Object]bool
-	stale    bool // the freshness of the index was judged
-	analyzed bool
+	kept      map[types.Object][]bool // the parameters that a function keeps
+	inProg    map[types.Object]bool
+	rets      map[types.Object]bool     // whether a function returns content
+	fieldVars map[m1FieldKey]*types.Var // a stand-in variable for each written field p.f
+	cuts      int                       // how often a recursive call was cut
+	retProg   map[types.Object]bool
+	stale     bool // the freshness of the index was judged
+	analyzed  bool
 }
 
 var (
@@ -275,6 +298,7 @@ func m1StateOf(pass *analysis.Pass) *m1State {
 		hits: map[string][]m1Hit{}, byFile: map[string][]m1Hit{},
 		kept: map[types.Object][]bool{}, inProg: map[types.Object]bool{},
 		rets: map[types.Object]bool{}, retProg: map[types.Object]bool{},
+		fieldVars: map[m1FieldKey]*types.Var{},
 	}
 	st.index()
 	m1States[pass.Pkg] = st
@@ -545,7 +569,15 @@ func (st *m1State) taint(e ast.Expr, tv map[types.Object]string) string {
 	switch x := e.(type) {
 	case *ast.Ident:
 		if o := st.info.ObjectOf(x); o != nil {
-			return tv[o]
+			if tv[o] != "" {
+				return tv[o]
+			}
+			// p used as a whole holds what was written to any of its fields.
+			for k, fv := range st.fieldVars {
+				if k.obj == o && tv[fv] != "" {
+					return tv[fv]
+				}
+			}
 		}
 	case *ast.ParenExpr:
 		return st.taint(x.X, tv)
@@ -556,6 +588,18 @@ func (st *m1State) taint(e ast.Expr, tv map[types.Object]string) string {
 	case *ast.SelectorExpr:
 		if m1IsMessageType(st.info.TypeOf(x.X)) {
 			return "" // a field of a message that is no content field (Role, Name, ToolCallID, ...)
+		}
+		if id, ok := x.X.(*ast.Ident); ok {
+			// p.f holds what p holds as a whole, or what was written to p.f. A write to another field does not count.
+			if o := st.info.ObjectOf(id); o != nil {
+				if tv[o] != "" {
+					return tv[o]
+				}
+				if fv := st.fieldVars[m1FieldKey{o, x.Sel.Name}]; fv != nil {
+					return tv[fv]
+				}
+				return ""
+			}
 		}
 		return st.taint(x.X, tv)
 	case *ast.IndexExpr:
@@ -588,10 +632,17 @@ func (st *m1State) taint(e ast.Expr, tv map[types.Object]string) string {
 		if fd, ok := st.funcs[callee]; ok && callee != nil {
 			serial = st.returnsContent(callee, fd)
 		}
+		_, own := st.funcs[callee]
+		hashyOwn := own && m1IsHash(callee)
 		for _, a := range x.Args {
-			if l := st.taint(a, tv); l != "" && (l != m1MsgLabel || serial) {
-				return l
+			l := st.taint(a, tv)
+			if l == "" || (l == m1MsgLabel && !serial) {
+				continue
 			}
+			if hashyOwn && l != m1MsgLabel {
+				continue // a hash helper of this package turns a text into metadata; a message is judged by the body
+			}
+			return l
 		}
 		// A method of a content value (strings.Builder aside): x.f(...) holds what x holds.
 		if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && st.info.Selections[sel] != nil {
@@ -654,6 +705,17 @@ func (st *m1State) rootVar(e ast.Expr) *types.Var {
 	}
 }
 
+// fieldVar returns the stand-in variable of a written field p.f.
+func (st *m1State) fieldVar(o types.Object, field string) *types.Var {
+	k := m1FieldKey{o, field}
+	if v, ok := st.fieldVars[k]; ok {
+		return v
+	}
+	v := types.NewVar(token.NoPos, nil, o.Name()+"."+field, types.Typ[types.String])
+	st.fieldVars[k] = v
+	return v
+}
+
 // scan finds, in a body, the places where content (from a read, or from a seed) is kept.
 func (st *m1State) scan(body *ast.BlockStmt, seeds map[types.Object]string) []m1Hit {
 	hits, _ := st.scanTV(body, seeds)
@@ -667,7 +729,22 @@ func (st *m1State) scanTV(body *ast.BlockStmt, seeds map[types.Object]string) ([
 		tv[o] = l
 	}
 	set := func(lhs ast.Expr, label string) bool {
-		// out[i] = x, p.f = x and *p = x make out and p hold content.
+		// p.f = x makes the field p.f hold content, not the other fields of p.
+		if sel, ok := lhs.(*ast.SelectorExpr); ok && label != "" && !m1IsMessageType(st.info.TypeOf(sel.X)) {
+			if id, ok := sel.X.(*ast.Ident); ok {
+				if o := st.info.ObjectOf(id); o != nil {
+					if _, isPkg := o.(*types.PkgName); !isPkg {
+						fv := st.fieldVar(o, sel.Sel.Name)
+						if tv[fv] != "" {
+							return false
+						}
+						tv[fv] = label
+						return true
+					}
+				}
+			}
+		}
+		// out[i] = x and *p = x make out and p hold content.
 		for {
 			switch y := lhs.(type) {
 			case *ast.IndexExpr:
@@ -696,7 +773,7 @@ func (st *m1State) scanTV(body *ast.BlockStmt, seeds map[types.Object]string) ([
 		tv[o] = label
 		return true
 	}
-	for round := 0; round < 4; round++ {
+	for round := 0; round < m1MaxRounds; round++ {
 		changed := false
 		ast.Inspect(body, func(n ast.Node) bool {
 			switch x := n.(type) {
@@ -804,8 +881,10 @@ func (st *m1State) returnsContent(obj types.Object, fd *ast.FuncDecl) bool {
 		return r
 	}
 	if st.retProg[obj] {
+		st.cuts++
 		return false
 	}
+	cuts := st.cuts
 	st.retProg[obj] = true
 	defer delete(st.retProg, obj)
 	_, tv := st.scanTV(fd.Body, nil)
@@ -823,7 +902,9 @@ func (st *m1State) returnsContent(obj types.Object, fd *ast.FuncDecl) bool {
 		}
 		return !found
 	})
-	st.rets[obj] = found
+	if st.cuts == cuts || len(st.retProg) == 1 { // a result that leaned on a cut call is not final: do not cache it, unless it is the outermost
+		st.rets[obj] = found
+	}
 	return found
 }
 
@@ -839,8 +920,10 @@ func (st *m1State) keptParams(obj types.Object, fd *ast.FuncDecl) []bool {
 	}
 	out := make([]bool, sig.Params().Len())
 	if st.inProg[obj] {
+		st.cuts++
 		return out
 	}
+	cuts := st.cuts
 	st.inProg[obj] = true
 	defer delete(st.inProg, obj)
 	for i := 0; i < sig.Params().Len(); i++ {
@@ -855,7 +938,9 @@ func (st *m1State) keptParams(obj types.Object, fd *ast.FuncDecl) []bool {
 			}
 		}
 	}
-	st.kept[obj] = out
+	if st.cuts == cuts || len(st.inProg) == 1 {
+		st.kept[obj] = out
+	}
 	return out
 }
 

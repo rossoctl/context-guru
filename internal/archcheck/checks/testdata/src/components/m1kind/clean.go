@@ -42,6 +42,31 @@ func hashes(st store.Store, m schemas.ChatMessage) {
 	st.Put("k", []byte(digestOf(m)))
 }
 
+// A hash helper of this package that takes a string: its result is metadata.
+func hashOfString(st store.Store, m schemas.ChatMessage) {
+	txt := schema.MessageText(m)
+	st.Put("d", []byte(digestOfString(txt)))
+}
+
+func digestOfString(txt string) string {
+	h := sha1.Sum([]byte(txt))
+	return hex.EncodeToString(h[:4])
+}
+
+// A write to one field does not make another field content.
+type rec struct {
+	text  string
+	count string
+}
+
+func fields(st store.Store, m schemas.ChatMessage) {
+	var r rec
+	r.text = schema.MessageText(m)
+	r.count = "3"
+	st.Put("c", []byte(r.count))
+	use(r.count)
+}
+
 func digestOf(m schemas.ChatMessage) string {
 	h := sha1.Sum([]byte(schema.MessageText(m)))
 	return hex.EncodeToString(h[:4])
