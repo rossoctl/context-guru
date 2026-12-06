@@ -30,13 +30,14 @@ import (
 //     http.ResponseWriter. The test is "in one place" with a client name when
 //     - it is an "if" condition or a "case" of a switch, and the branch returns, assigns or passes
 //     an agent.Client value, or names a client (an agent.Client* constant, or a constant string
-//     that equals a client name: claude, claude-code, bob, codex, opencode, pi), or
+//     that equals a client name from agent.ClientNames), or
 //     - it is one operand of "&&" or "||", and the other operand names a client.
 //  2. Any read of the route path in a library package (every package except the hosts proxy,
 //     proxyapp, dash and cmd, and except examples and agent): "library code reads the route path;
 //     take it from the host" (rule 5). The read is the URL.Path, URL.RawPath, URL.EscapedPath(),
 //     URL.RequestURI() or RequestURI of a net/http.Request. A test-support package (see
-//     c3IsTestSupport) is skipped for this rule only.
+//     c3IsTestSupport) is skipped for this rule only. A write of r.URL.Path counts as a read, as
+//     library code that writes the path also depends on it.
 //
 // Exempt: the route of an agent that owns it. The test of such a route compares the path with a
 // name from agent/bob (bob.ModelPath is Bob's model route, mounted at the host's root with the
@@ -60,16 +61,9 @@ func init() {
 	})
 }
 
-// c3ClientNames are the names a client has as a constant string. They come from the agent
-// package: the Client* constants (Client.Name) and the Client.Label of Claude Code.
-var c3ClientNames = map[string]bool{
-	strings.ToLower(agent.ClientClaude):   true,
-	strings.ToLower(agent.ClientBob):      true,
-	strings.ToLower(agent.ClientCodex):    true,
-	strings.ToLower(agent.ClientOpenCode): true,
-	strings.ToLower(agent.ClientPi):       true,
-	"claude-code":                         true,
-}
+// c3ClientNames are the names a client has as a constant string. They come from agent.ClientNames,
+// so this file names no client. A test fails when an agent.Client* constant is missing from it.
+var c3ClientNames = lowerSet(agent.ClientNames())
 
 // c3PathNames are the lower-case names of a string that holds a request path. "path" is generic,
 // so it counts only in a handler (see c3Handler).
@@ -231,6 +225,12 @@ func (w *c3Walker) pathTest(cond ast.Expr, stack []ast.Node) (string, bool) {
 				return false
 			}
 			if w.isStringsPredicate(n) && len(n.Args) > 0 && w.isPathValue(n.Args[0], stack) {
+				// strings.HasPrefix(path, bob.ModelPath): the route of Bob's gateway is exempt.
+				for _, a := range n.Args[1:] {
+					if w.isBobRoute(a) {
+						return false
+					}
+				}
 				text, found = types.ExprString(n.Args[0]), true
 				if len(n.Args) > 1 {
 					if c, ok := w.constString(n.Args[1]); ok {

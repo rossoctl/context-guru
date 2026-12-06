@@ -95,6 +95,9 @@ func bobGateway(w http.ResponseWriter, r *http.Request, route string) agent.Clie
 	if bob.IsProfile(r.Method, r.URL.Path) {
 		return agent.Client{Name: agent.ClientBob}
 	}
+	if strings.HasPrefix(route, bob.ModelPath) || strings.HasSuffix(r.URL.Path, bobModelPath) {
+		return agent.Client{Name: agent.ClientBob}
+	}
 	return agent.Client{}
 }
 
