@@ -1,0 +1,2 @@
+# archcheck baseline for the "h6index" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
