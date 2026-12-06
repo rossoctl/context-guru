@@ -26,7 +26,7 @@ var toy = Check{
 		for _, cg := range f.Comments {
 			for _, c := range cg.List {
 				if strings.Contains(c.Text, "FLAG") {
-					out = append(out, Finding{c.Pos(), "flagged"})
+					out = append(out, Finding{Pos: c.Pos(), Msg: "flagged"})
 				}
 			}
 		}

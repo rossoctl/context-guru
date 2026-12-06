@@ -56,6 +56,8 @@ var HostDirs = []string{"proxy", "proxyapp", "dash", "cmd/context-guru-proxy"}
 type Finding struct {
 	Pos token.Pos
 	Msg string
+	// Data is an opaque payload for the check's own Export hook. The base never reads it.
+	Data any
 }
 
 // Check is the registration of one check.
@@ -73,6 +75,17 @@ type Check struct {
 	Tests bool
 	// Run returns the raw findings of one file.
 	Run func(pass *analysis.Pass, file *ast.File) []Finding
+	// Skip, if set, says that a package is out of the check. It gets the package path. It runs
+	// before Scope, so a check with no Scope can leave out the packages outside the module.
+	Skip func(pkgPath string) bool
+	// FactTypes lists the fact types of the check. A check that sets Export needs it. Go's vet
+	// then also runs the check on the dependencies of a package, to compute their facts.
+	FactTypes []analysis.Fact
+	// Export, if set, runs once for each package that is not skipped or out of scope, after Run
+	// has run on every file. It gets the findings that no marker covers (the baseline is not
+	// applied). It may call pass.ExportPackageFact. It also runs in the counts mode of the
+	// update command, so a baseline always sees the same facts as a check run.
+	Export func(pass *analysis.Pass, kept []Finding)
 }
 
 //go:embed baseline/*.txt
@@ -185,11 +198,15 @@ func fileKey(dir, filename string) string {
 // a baseline.
 func NewAnalyzer(c Check, base Baseline) *analysis.Analyzer {
 	a := &analysis.Analyzer{
-		Name: c.ID,
-		Doc:  c.Doc,
+		Name:      c.ID,
+		Doc:       c.Doc,
+		FactTypes: c.FactTypes,
 	}
 	countsDir := a.Flags.String("counts", "", "write the per-file counts to this directory and report nothing (used by the update command)")
 	a.Run = func(pass *analysis.Pass) (any, error) {
+		if c.Skip != nil && c.Skip(pass.Pkg.Path()) {
+			return nil, nil
+		}
 		dir := RelDir(pass.Pkg.Path())
 		if !inScope(c, dir) {
 			return nil, nil
@@ -221,6 +238,13 @@ func NewAnalyzer(c Check, base Baseline) *analysis.Analyzer {
 				kept = append(kept, fd)
 			}
 			results = append(results, fileResult{f, key, kept})
+		}
+		if c.Export != nil {
+			var all []Finding
+			for _, r := range results {
+				all = append(all, r.findings...)
+			}
+			c.Export(pass, all)
 		}
 		if *countsDir != "" {
 			var counts []fileCount
