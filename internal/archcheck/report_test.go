@@ -62,7 +62,7 @@ func TestPrintReportSwallowsTheVetExitStatus(t *testing.T) {
 	if err := archcheck.PrintReport(root, self, &out); err != nil {
 		t.Fatalf("the report must not fail: %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "go vet exited with status") {
+	if !strings.Contains(out.String(), "go vet exited with status 1: a block-mode finding, a stale index or a build error (see above)") {
 		t.Fatalf("no note about the exit status:\n%s", out.String())
 	}
 }
