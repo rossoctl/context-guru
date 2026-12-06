@@ -23,7 +23,7 @@ const (
 // IsInternal says whether a module-relative directory is an internal package of the module. A
 // package of another module has a dot in its first path element, so it is never internal.
 func IsInternal(dir string) bool {
-	return strings.HasPrefix(dir, "internal/") && !strings.Contains(dir, "testdata")
+	return strings.HasPrefix(dir, "internal/") && !archcheck.InTestdata(dir)
 }
 
 // IsTool says whether an internal package is the archcheck tool itself. It is neither indexed nor
@@ -43,7 +43,7 @@ func IsPublic(dir string) bool {
 			return false
 		}
 	}
-	return !strings.Contains(dir, "testdata")
+	return !archcheck.InTestdata(dir)
 }
 
 // Generate loads the module at root and returns the index text: one line for each internal
@@ -51,16 +51,15 @@ func IsPublic(dir string) bool {
 //
 //	<module-relative dir> TAB public|host-only
 //
-// The second load uses one combined -tags=cg_skeleton,cg_record. A file with
-// cg_skeleton && !cg_record is not in either load, so its imports are missed. No such file exists
-// today.
+// It loads the packages once for each tag set (none, cg_skeleton, cg_record, both) and takes the
+// union of the import edges. So a file with cg_skeleton && !cg_record counts too.
 func Generate(root string) (string, error) {
 	// A package may import another one only under a build tag (cg_skeleton, cg_record). The vet run
 	// sees one tag set. The index must say "public" when any tag set gives a public use, so it
-	// takes the union of the edges of both sets.
+	// takes the union of the edges of all four sets.
 	byDir := map[string]*packages.Package{}
 	edges := map[string]map[string]bool{}
-	for _, flags := range [][]string{nil, {"-tags=cg_skeleton,cg_record"}} {
+	for _, flags := range [][]string{nil, {"-tags=cg_skeleton"}, {"-tags=cg_record"}, {"-tags=cg_skeleton,cg_record"}} {
 		cfg := &packages.Config{Mode: packages.NeedName | packages.NeedImports, Dir: root, BuildFlags: flags}
 		pkgs, err := packages.Load(cfg, "./...")
 		if err != nil {
