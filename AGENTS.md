@@ -23,7 +23,8 @@ The worktree's `.git` file points at shared metadata under the original checkout
 That location is outside the worktree's writable sandbox. Commands that update Git metadata
 (`git switch`, `git add`, `git commit`) therefore request escalation. If
 `approvals_reviewer = "auto_review"` is configured while the gateway cannot serve the exact
-`codex-auto-review` model, escalation fails with HTTP 403 before the command runs.
+`codex-auto-review` model, escalation fails with HTTP 403 before the command runs. With API-key
+auth, Codex asks for `gpt-5.6-luna` instead. The gateway must serve that model too.
 
 There are two user-level fixes. Restart Codex after either one.
 
