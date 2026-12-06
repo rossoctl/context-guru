@@ -1,0 +1,9 @@
+# archcheck baseline for the "h3" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
+dash/adaptcompaction.go 4
+dash/query.go 1
+dash/toolinventory.go 8
+dash/transcript.go 2
+proxy/adaptcache.go 1
+proxy/predictive.go 1
+proxy/reqtiming.go 1
