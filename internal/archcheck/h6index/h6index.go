@@ -50,6 +50,10 @@ func IsPublic(dir string) bool {
 // package, sorted. A line is
 //
 //	<module-relative dir> TAB public|host-only
+//
+// The second load uses one combined -tags=cg_skeleton,cg_record. A file with
+// cg_skeleton && !cg_record is not in either load, so its imports are missed. No such file exists
+// today.
 func Generate(root string) (string, error) {
 	// A package may import another one only under a build tag (cg_skeleton, cg_record). The vet run
 	// sees one tag set. The index must say "public" when any tag set gives a public use, so it

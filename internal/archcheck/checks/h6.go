@@ -48,6 +48,11 @@ import (
 //   - a public package that imports an internal one in name only (a blank import, or one whose
 //     symbols the package never uses): it counts as use;
 //   - a host that copies the logic of an internal package: that is H5 and the review.
+//   - a host import behind a build tag: h6 itself reads only the files of the default tags, so an
+//     import in a file with cg_record or cg_skeleton is not seen. (The index does use the union
+//     of the tags.)
+//   - a new internal package that has only _test.go files: the vet run gives no index finding for
+//     it. Only TestH6IndexIsFresh catches it.
 func init() {
 	archcheck.Register(archcheck.Check{
 		ID:    "h6",
