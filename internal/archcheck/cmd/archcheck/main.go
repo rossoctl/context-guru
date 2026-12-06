@@ -3,7 +3,9 @@
 //	go build -o bin/archcheck ./internal/archcheck/cmd/archcheck
 //	go vet -vettool=$PWD/bin/archcheck ./...
 //
-// "archcheck update" rewrites every baseline file from the current tree.
+// "archcheck update" rewrites every baseline file from the current tree. "archcheck report" prints
+// every finding of the report-mode checks over the whole tree, ignoring the baselines and the
+// vet cache.
 package main
 
 import (
@@ -32,6 +34,24 @@ func main() {
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "archcheck update:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "report" {
+		self, err := os.Executable()
+		if err == nil {
+			self, err = filepath.EvalSymlinks(self)
+		}
+		root, err2 := moduleRoot()
+		if err == nil {
+			err = err2
+		}
+		if err == nil {
+			err = archcheck.PrintReport(root, self, os.Stderr)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "archcheck report:", err)
 			os.Exit(1)
 		}
 		return

@@ -93,6 +93,10 @@ archcheck-build:
 archcheck: archcheck-build ## Run the architecture checks (go vet with the internal/archcheck vettool)
 	go vet -vettool=$(abspath $(ARCHCHECK)) ./...
 
+.PHONY: archcheck-report
+archcheck-report: archcheck-build ## Print every finding of the report-mode architecture checks over the whole tree (no cache, never fails on a finding)
+	$(ARCHCHECK) report
+
 .PHONY: archcheck-update
 archcheck-update: ## Rewrite the c1, h1 and h3 indexes and the archcheck baselines from the current tree (the baselines may only shrink)
 	go run ./internal/archcheck/cmd/c1index
