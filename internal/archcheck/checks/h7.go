@@ -34,6 +34,8 @@ import (
 //     C(b), or x.f = A(); B(x.f)). A host function or a std function between them passes the value
 //     on. A function literal has the value that its return statements give. Only "=" and ":="
 //     cut the old link of a variable. "+=" and "++" keep it.
+//     Statements of different branches count as one straight line, in source order, so an
+//     assignment in a later branch cuts a link made in an earlier one.
 //   - A chain is a path of linked steps. The check reports a chain with 3 or more steps from 3 or
 //     more distinct library packages. It reports the best chain of a function once. The best
 //     chain has the most packages, then the most steps, then the earliest first step, then the
