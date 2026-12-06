@@ -219,6 +219,10 @@ func NewAnalyzer(c Check, base Baseline) *analysis.Analyzer {
 		FactTypes: c.FactTypes,
 	}
 	countsDir := a.Flags.String("counts", "", "write the per-file counts to this directory and report nothing (used by the update command)")
+	printAll := a.Flags.Bool("all", false, "print every finding to stderr, with no baseline and no failure (used by the report command)")
+	// stamp does nothing. The report command gives it a new value on each run. "go vet" hashes the
+	// flags of the tool, so a new value is a new cache entry and the tool runs again.
+	a.Flags.String("stamp", "", "an unused value that makes \"go vet\" skip its cache (used by the report command)")
 	a.Run = func(pass *analysis.Pass) (any, error) {
 		if c.Skip != nil && c.Skip(pass) {
 			return nil, nil
@@ -268,6 +272,15 @@ func NewAnalyzer(c Check, base Baseline) *analysis.Analyzer {
 				counts = append(counts, fileCount{r.key, len(r.findings)})
 			}
 			return nil, writeCounts(*countsDir, pass, counts)
+		}
+		if *printAll {
+			// Every finding, after the markers. The baseline and the mode do not apply.
+			for _, r := range results {
+				for _, fd := range r.findings {
+					fmt.Fprintf(os.Stderr, "%s: [arch:%s] %s\n", pass.Fset.Position(fd.Pos), c.ID, fd.Msg)
+				}
+			}
+			return nil, nil
 		}
 		for _, r := range results {
 			n, want := len(r.findings), base[r.key]

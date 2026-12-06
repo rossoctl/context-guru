@@ -187,6 +187,53 @@ func TestReportModeNeverFails(t *testing.T) {
 	wantCount(t, run(t, a, "proxy", map[string]string{"a.go": twoHits}), 0, "")
 }
 
+// TestAllFlagPrintsEveryFinding: with -all, a report-mode check prints each finding, also one that
+// the baseline allows. This is what the report command relies on.
+func TestAllFlagPrintsEveryFinding(t *testing.T) {
+	c := toy
+	c.ID, c.Mode = "toyall", Report
+	// A baseline that allows both hits: without -all the check prints nothing.
+	a := NewAnalyzer(c, Baseline{"proxy/a.go": 2})
+	capture := func() string {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := os.Stderr
+		os.Stderr = w
+		wantCount(t, run(t, a, "proxy", map[string]string{"a.go": twoHits}), 0, "")
+		os.Stderr = old
+		w.Close()
+		buf := make([]byte, 1<<16)
+		n, _ := r.Read(buf)
+		return string(buf[:n])
+	}
+	if got := capture(); got != "" {
+		t.Fatalf("without -all the check printed %q", got)
+	}
+	if err := a.Flags.Set("all", "true"); err != nil {
+		t.Fatal(err)
+	}
+	got := capture()
+	if n := strings.Count(got, "[arch:toyall] flagged"); n != 2 {
+		t.Fatalf("with -all the check printed %d findings, want 2: %q", n, got)
+	}
+	if err := a.Flags.Set("stamp", "x"); err != nil {
+		t.Fatalf("the stamp flag must exist: %v", err)
+	}
+}
+
+func TestReportWithNoReportModeCheck(t *testing.T) {
+	var out strings.Builder
+	// The only check is in block mode: nothing runs, and the command says so.
+	if err := printReport(t.TempDir(), "no-such-vettool", &out, []Check{toy}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "no check is in report mode") {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
 func TestBaselineFormatParseRoundTrip(t *testing.T) {
 	b := Baseline{"proxy/b.go": 2, "dash/a.go": 1}
 	got, err := ParseBaseline(b.Format("toy"))
