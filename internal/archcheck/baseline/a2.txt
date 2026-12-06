@@ -1,0 +1,17 @@
+# archcheck baseline for the "a2" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
+campaign/fidelity.go 1
+cmd/cg-selarm/main.go 6
+components/offload/extract_llm.go 2
+components/offload/extract_sweep_apply.go 1
+components/offload/prefix_econ.go 1
+keepalive/keeper.go 1
+keepalive/manualhold.go 1
+keepalive/substitute.go 2
+keepalive/value.go 1
+kvcache/pricing.go 2
+kvcache/simulate.go 4
+kvcache/strategy.go 1
+metrics/extract.go 3
+predictive/gbsfeatures.go 1
+predictive/model.go 1
