@@ -46,15 +46,12 @@ The test `internal/timingguard` fails when a test file gains one of these patter
 
 ## Architecture checks
 
-`internal/archcheck` holds Go analyzers that check the architecture rules of `CLAUDE.md`. Today
-two checks ship: **H5** and **H1**. It finds a comment in a host package (`proxy`, `proxyapp`, `dash`,
-`cmd/context-guru-proxy`) that says the code "mirrors" or "keeps in sync with" other code. Call
-that code instead.
+`internal/archcheck` holds Go analyzers that check the architecture rules of `CLAUDE.md`. Each
+check is a file in `internal/archcheck/checks/`. Its doc comment says what it finds and its id for
+the marker.
 
-**H1** finds a constant in a host package that copies a library constant: the same value, or the same
-name with a `Default`, `Max` or `Min` prefix. The check reads `checks/h1_index.txt`, an index of the
-exported library constants. `make archcheck-update` rewrites it. `go test ./internal/archcheck/...`
-fails when it is stale.
+A check that reads an index of the tree (for example the library constants) keeps it in a file
+next to the check. `make archcheck-update` regenerates it. A stale index fails `make archcheck`.
 
 Run it:
 
