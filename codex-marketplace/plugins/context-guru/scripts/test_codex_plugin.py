@@ -508,6 +508,86 @@ screen_reader_detection_done = true
         self.assertEqual(code, 1)
         self.assertTrue(lines["proxy_healthy"].startswith("FAIL"))
 
+    def _auto_review_config(self, reviewer, catalog=None, override=None, model="azure/gpt-6-sol"):
+        home = PLUGIN.codex_home()
+        home.mkdir(parents=True, exist_ok=True)
+        lines = []
+        if reviewer:
+            lines.append(f'approvals_reviewer = "{reviewer}"')
+        lines.append(f'model = "{model}"')
+        if catalog:
+            entry = {"slug": model}
+            if override:
+                entry["auto_review_model_override"] = override
+            (home / catalog).write_text(json.dumps({"models": [entry]}))
+            lines.append(f'model_catalog_json = "{home / catalog}"')
+        (home / "config.toml").write_text("\n".join(lines) + "\n")
+
+    def test_doctor_warns_when_auto_review_has_no_model_override(self):
+        self._auto_review_config("auto_review", catalog="catalog.json")
+        _, lines = self._doctor()
+        self.assertTrue(lines["auto_review_model"].startswith("WARN fix="), lines)
+        self.assertIn("auto_review_model_override", lines["auto_review_model"])
+
+    def test_doctor_is_quiet_when_the_override_is_set(self):
+        self._auto_review_config("auto_review", catalog="catalog.json", override="azure/gpt-6-luna")
+        _, lines = self._doctor()
+        self.assertEqual(lines["auto_review_model"], "ok")
+
+    def test_doctor_is_quiet_when_the_reviewer_is_the_user_or_unset(self):
+        for reviewer in ("user", None):
+            self._auto_review_config(reviewer, catalog="catalog.json")
+            _, lines = self._doctor()
+            self.assertEqual(lines["auto_review_model"], "ok", reviewer)
+
+    def test_doctor_warns_when_there_is_no_catalog_file(self):
+        self._auto_review_config("auto_review")
+        _, lines = self._doctor()
+        self.assertTrue(lines["auto_review_model"].startswith("WARN"), lines)
+        # a catalog path that does not exist warns too
+        (PLUGIN.codex_home() / "config.toml").write_text(
+            'approvals_reviewer = "auto_review"\nmodel = "m"\nmodel_catalog_json = "/no/such.json"\n')
+        _, lines = self._doctor()
+        self.assertTrue(lines["auto_review_model"].startswith("WARN"), lines)
+
+    def test_doctor_warning_does_not_change_the_exit_code(self):
+        self._route()
+        binary = PLUGIN.state_dir() / "bin"
+        binary.write_text("x")
+        PLUGIN.state_dir().joinpath("install.json").write_text(
+            json.dumps({"port": 8791, "binary": str(binary)}))
+        PLUGIN.install_escape_hatch()
+        config = PLUGIN.main_config()
+        existing = config.read_text() if config.exists() else ""
+        config.write_text('approvals_reviewer = "auto_review"\n' + existing)
+        with mock.patch.object(PLUGIN, "healthy", return_value=True):
+            code, lines = self._doctor(CONTEXT_GURU_ROUTED="1")
+        self.assertTrue(lines["auto_review_model"].startswith("WARN"), lines)
+        self.assertEqual(code, 0, lines)
+
+    def test_doctor_treats_guardian_subagent_as_auto_review(self):
+        self._auto_review_config("guardian_subagent", catalog="catalog.json")
+        _, lines = self._doctor()
+        self.assertTrue(lines["auto_review_model"].startswith("WARN"), lines)
+
+    def test_doctor_reads_a_comment_after_a_closing_quote(self):
+        self._auto_review_config(None, catalog="catalog.json")
+        config = PLUGIN.main_config()
+        config.write_text('approvals_reviewer = "auto_review"# on\n' + config.read_text())
+        _, lines = self._doctor()
+        self.assertTrue(lines["auto_review_model"].startswith("WARN"), lines)
+
+    def test_doctor_keeps_a_hash_inside_a_quoted_value(self):
+        home = PLUGIN.codex_home()
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "my #catalog.json").write_text(json.dumps(
+            {"models": [{"slug": "m", "auto_review_model_override": "x"}]}))
+        (home / "config.toml").write_text(
+            f'approvals_reviewer = "auto_review"  # note\nmodel = "m"\n'
+            f'model_catalog_json = "{home / "my #catalog.json"}"  # path\n')
+        _, lines = self._doctor()
+        self.assertEqual(lines["auto_review_model"], "ok")
+
     def test_doctor_points_a_legacy_lock_in_to_the_reset_command(self):
         path = PLUGIN.main_config()
         path.parent.mkdir(parents=True)

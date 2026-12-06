@@ -48,6 +48,13 @@ warning when the launcher did not start the session. It does not check the proxy
 link (Codex on PATH, profile, default provider untouched, binary, launcher, proxy health, whether
 this session is routed) and prints the exact fix for each failure.
 
+It also warns (`auto_review_model=WARN`) when `approvals_reviewer = "auto_review"` is set and the
+current model has no `auto_review_model_override`. That means its entry in the `model_catalog_json` file has none, or no catalog is configured, or the file has no entry for it. `approvals_reviewer = "guardian_subagent"` counts as `auto_review`. Codex
+then asks the gateway for the model `codex-auto-review` (or `gpt-5.6-luna` with API-key auth). A custom gateway that does not serve it
+answers HTTP 403, and Codex denies the command. The fix: set `auto_review_model_override` on that
+entry to a model your gateway serves, or set `approvals_reviewer = "user"`. The doctor edits no
+file and uses no network for this check.
+
 If the proxy dies in the middle of a session, that session's requests fail (Codex fixed its
 transport at start). Exit and start `context-guru-codex` again, or plain `codex`.
 
