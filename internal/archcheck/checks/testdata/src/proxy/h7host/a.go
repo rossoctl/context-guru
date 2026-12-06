@@ -140,3 +140,25 @@ func NotAHandler(w http.ResponseWriter, r *http.Request, s string) { // want `No
 	req := h7liba.Parse(s)
 	w.Write([]byte(h7libc.Record(h7libb.Decide(req.N))))
 }
+
+// TieNames has two chains with the same packages, the same length and the same first step. The
+// names decide: Decide comes before Decide2, although Decide2 is read first.
+func TieNames(s string) string { // want `TieNames runs library steps h7liba\.Parse -> h7libb\.Decide -> h7libc\.Both in a fixed order`
+	x := h7liba.Parse(s)
+	return h7libc.Both(h7libb.Decide2(x.N), h7libb.Decide(x.N))
+}
+
+// TiePosition has two chains with the same packages and the same length. The first step that
+// stands earlier in the source decides, not the names: Decide2 sorts after Decide.
+func TiePosition(s string) string { // want `TiePosition runs library steps h7liba\.Parse -> h7libb\.Decide2 -> h7libc\.Both in a fixed order`
+	x := h7liba.Parse(s)
+	y := h7liba.Parse(s + "x")
+	return h7libc.Both(h7libb.Decide(y.N), h7libb.Decide2(x.N))
+}
+
+// TieSteps has a chain of 3 steps and a chain of 4 steps in the same 3 packages. The longer one wins.
+func TieSteps(s string) string { // want `TieSteps runs library steps h7liba\.Parse -> h7liba\.Other -> h7libb\.Decide -> h7libc\.Both in a fixed order`
+	x := h7liba.Parse(s)
+	y := h7liba.Other(x)
+	return h7libc.Both(h7libb.Decide(y.N), h7libb.Decide(x.N))
+}

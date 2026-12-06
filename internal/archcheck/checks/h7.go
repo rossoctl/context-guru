@@ -35,7 +35,9 @@ import (
 //     on. A function literal has the value that its return statements give. Only "=" and ":="
 //     cut the old link of a variable. "+=" and "++" keep it.
 //   - A chain is a path of linked steps. The check reports a chain with 3 or more steps from 3 or
-//     more distinct library packages. It reports the best chain of a function once.
+//     more distinct library packages. It reports the best chain of a function once. The best
+//     chain has the most packages, then the most steps, then the earliest first step, then the
+//     names in string order (h7BestChain).
 //
 // So fan-out code is not a hit: three independent library calls in a row are not a chain.
 // Two steps in the same package count as two steps, but the 3 packages must differ.
@@ -350,11 +352,19 @@ func h7IsHandler(pass *analysis.Pass, ft *ast.FuncType) bool {
 	return len(types_) == 2 && types_[0] == "net/http.ResponseWriter" && types_[1] == "*net/http.Request"
 }
 
-// h7BestChain returns the best chain of the steps: the most distinct packages, then the fewest
-// steps. It needs at least minPkgs distinct packages and minSteps steps.
+// h7BestChain returns the best chain of the steps. A chain needs at least minSteps steps and
+// minPkgs distinct packages. Among the chains, the rule is, in this order:
+//
+//  1. the most distinct packages;
+//  2. the most steps, so the message shows the fullest order;
+//  3. the earliest position of the first step in the source;
+//  4. the names of the steps, joined, in string order.
+//
+// The rule uses only the chain itself, never the order of a traversal, so the same code always
+// gives the same chain. A chain is a path from a step that has no input to a step that feeds
+// nothing on the path.
 func h7BestChain(steps []*h7Step, minSteps, minPkgs int) []*h7Step {
-	var best []*h7Step
-	bestPkgs := 0
+	var best []*h7Step // in the order of the run: the first step first
 	budget := 20000
 	var walk func(s *h7Step, path []*h7Step)
 	walk = func(s *h7Step, path []*h7Step) {
@@ -365,13 +375,12 @@ func h7BestChain(steps []*h7Step, minSteps, minPkgs int) []*h7Step {
 		path = append(path, s)
 		if len(s.inputs) == 0 {
 			if len(path) >= minSteps {
-				pk := map[string]bool{}
-				for _, p := range path {
-					pk[p.dir] = true
+				chain := make([]*h7Step, len(path))
+				for i, p := range path {
+					chain[len(path)-1-i] = p // the path was built from the last step back
 				}
-				if len(pk) >= minPkgs && (len(pk) > bestPkgs || (len(pk) == bestPkgs && len(path) < len(best))) {
-					bestPkgs = len(pk)
-					best = append([]*h7Step(nil), path...)
+				if h7Pkgs(chain) >= minPkgs && (best == nil || h7Better(chain, best)) {
+					best = chain
 				}
 			}
 			return
@@ -383,11 +392,37 @@ func h7BestChain(steps []*h7Step, minSteps, minPkgs int) []*h7Step {
 	for _, s := range steps {
 		walk(s, nil)
 	}
-	// reverse: the path was built from the last step back to the first
-	for i, j := 0, len(best)-1; i < j; i, j = i+1, j-1 {
-		best[i], best[j] = best[j], best[i]
-	}
 	return best
+}
+
+func h7Pkgs(chain []*h7Step) int {
+	pk := map[string]bool{}
+	for _, p := range chain {
+		pk[p.dir] = true
+	}
+	return len(pk)
+}
+
+func h7Names(chain []*h7Step) string {
+	names := make([]string, len(chain))
+	for i, s := range chain {
+		names[i] = s.name
+	}
+	return strings.Join(names, " -> ")
+}
+
+// h7Better says that chain a ranks above chain b by the rule of h7BestChain.
+func h7Better(a, b []*h7Step) bool {
+	if pa, pb := h7Pkgs(a), h7Pkgs(b); pa != pb {
+		return pa > pb
+	}
+	if len(a) != len(b) {
+		return len(a) > len(b)
+	}
+	if a[0].pos != b[0].pos {
+		return a[0].pos < b[0].pos
+	}
+	return h7Names(a) < h7Names(b)
 }
 
 func runH7(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
@@ -407,13 +442,9 @@ func runH7(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 		if chain == nil {
 			continue
 		}
-		names := make([]string, len(chain))
-		for i, s := range chain {
-			names[i] = s.name
-		}
 		out = append(out, archcheck.Finding{
 			Pos: fd.Name.Pos(),
-			Msg: h7FuncName(fd) + " runs library steps " + strings.Join(names, " -> ") + " in a fixed order; move the sequence into a library function so every host in this module gets it",
+			Msg: h7FuncName(fd) + " runs library steps " + h7Names(chain) + " in a fixed order; move the sequence into a library function so every host in this module gets it",
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Pos < out[j].Pos })

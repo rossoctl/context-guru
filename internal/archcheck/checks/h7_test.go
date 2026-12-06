@@ -3,6 +3,7 @@ package checks
 import (
 	"go/types"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -45,6 +46,40 @@ func TestH7Testdata(t *testing.T) {
 	c.Mode = archcheck.Block
 	a := archcheck.NewAnalyzer(c, archcheck.Baseline{})
 	analysistest.Run(t, analysistest.TestData(), a, "proxy/h7host", "proxy/h7host2", "h7other", "h7liba")
+}
+
+// TestH7ChainChoiceIsStable runs the analyzer on the testdata several times and requires the same
+// messages each time. The testdata has functions with 2 equal chains. A choice that depended on
+// map order would show here.
+func TestH7ChainChoiceIsStable(t *testing.T) {
+	h7Generic["h7libg.Report.Gate"] = "test: a setter"
+	h7Generic["h7libg.Pass"] = "test: a pass-through"
+	t.Cleanup(func() {
+		delete(h7Generic, "h7libg.Report.Gate")
+		delete(h7Generic, "h7libg.Pass")
+	})
+	c := h7Check(t)
+	c.Mode = archcheck.Block
+	a := archcheck.NewAnalyzer(c, archcheck.Baseline{})
+	messages := func() string {
+		var out []string
+		for _, r := range analysistest.Run(t, analysistest.TestData(), a, "proxy/h7host") {
+			for _, d := range r.Diagnostics {
+				out = append(out, d.Message)
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, "\n")
+	}
+	first := messages()
+	if !strings.Contains(first, "TieNames runs library steps") {
+		t.Fatalf("the tie functions gave no hit:\n%s", first)
+	}
+	for i := 0; i < 4; i++ {
+		if got := messages(); got != first {
+			t.Fatalf("run %d gave other messages:\n%s\n--- first run:\n%s", i+2, got, first)
+		}
+	}
 }
 
 // TestH7GenericListHasReasons keeps the list honest: each entry has a reason.
