@@ -83,8 +83,22 @@ fmt: ## Format all Go source
 	gofmt -w .
 	go mod tidy
 
+ARCHCHECK := bin/archcheck
+
+.PHONY: archcheck-build
+archcheck-build:
+	CGO_ENABLED=0 go build -o $(ARCHCHECK) ./internal/archcheck/cmd/archcheck
+
+.PHONY: archcheck
+archcheck: archcheck-build ## Run the architecture checks (go vet with the internal/archcheck vettool)
+	go vet -vettool=$(abspath $(ARCHCHECK)) ./...
+
+.PHONY: archcheck-update
+archcheck-update: archcheck-build ## Rewrite the archcheck baselines from the current tree (they may only shrink)
+	$(ARCHCHECK) update
+
 .PHONY: lint
-lint: ## Run go vet and gofmt check
+lint: archcheck ## Run go vet, the architecture checks and the gofmt check
 	go vet ./...
 	@test -z "$$(gofmt -l .)" || (echo "gofmt needed:" && gofmt -l . && exit 1)
 
