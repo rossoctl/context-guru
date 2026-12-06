@@ -16,15 +16,22 @@
 #   4. Only with --body-file: the PR body has no close keyword in a negation ("does not close #N").
 #      GitHub closes the issue anyway. Write "Refs #N".
 #
-# Items 1 to 3 read git only. Exit 0: clean. Exit 1: a finding (each one is printed). Exit 2: bad input.
+# Items 1 to 3 read git only. Exit 0: clean. Exit 1: a finding (each one is printed). Exit 2: bad input
+# (the reason goes to stderr).
+#
+# Known limits: a doc or a test fixture that adds a line with the LFS pointer header
+# ("version https://git-lfs.github.com/spec/v1") is flagged as an LFS file. Accepted. Write the line
+# in another form, or do not add it. The allowed-module list below is the one in CLAUDE.md
+# ("Conventions"); pr-hygiene_test.sh keeps the two in step.
 set -uo pipefail
 usage='usage: pr-hygiene.sh <base-ref> [--body-file <file>] | --body-only --body-file <file>'
-base=${1:?$usage}
+[ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
+base=$1
 shift
 body=
 while [ $# -gt 0 ]; do
   case $1 in
-    --body-file) body=${2:?--body-file needs a file}; shift 2 ;;
+    --body-file) [ $# -ge 2 ] || { echo "--body-file needs a file" >&2; exit 2; }; body=$2; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -36,7 +43,9 @@ else
 mb=$(git merge-base "$base" HEAD) || { echo "no merge base between $base and HEAD (fetch more history)" >&2; exit 2; }
 
 # 1. Pseudo-versions on added go.mod lines.
-allowed='^(go\.starlark\.net|github\.com/remyoudompheng/bigfft|google\.golang\.org/genproto/googleapis/[^ ]*)$'
+# Modules that publish no tags (a trailing * is a prefix match).
+allowed_modules='go.starlark.net github.com/remyoudompheng/bigfft google.golang.org/genproto/googleapis/*'
+allowed_mod() { local a; for a in $allowed_modules; do case $a in *'*') [[ $1 == "${a%\*}"* ]] && return 0 ;; *) [ "$1" = "$a" ] && return 0 ;; esac; done; return 1; }
 pseudo='v[0-9]+\.[0-9]+\.[0-9]+-([0-9A-Za-z.-]*\.)?[0-9]{14}-[0-9a-f]{12}'
 file=
 while IFS= read -r line; do
@@ -46,8 +55,14 @@ while IFS= read -r line; do
     +*)
       case $file in go.mod|*/go.mod) ;; *) continue ;; esac
       grep -Eq "$pseudo" <<<"$line" || continue
-      mod=$(awk '{ if ($1=="require"||$1=="replace"||$1=="exclude") print $2; else print $1 }' <<<"${line#+}")
-      grep -Eq "$allowed" <<<"$mod" && continue
+      # The module is the one that gets pinned: after "=>" in a replace, else the first field after an
+      # optional require/exclude keyword. A retract line, or a version-only line inside a retract block,
+      # names no module.
+      mod=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "=>") { print $(i + 1); exit }
+                   if ($1 == "retract" || $1 ~ /^(v[0-9]|\[)/) exit
+                   if ($1 == "require" || $1 == "replace" || $1 == "exclude") print $2; else print $1 }' <<<"${line#+}")
+      [ -n "$mod" ] || continue
+      allowed_mod "$mod" && continue
       no "go.mod pseudo-version ($file): ${line#+}  (pin a released tag)" ;;
   esac
 done < <(git diff -U0 --no-color "$mb" HEAD -- go.mod '*/go.mod')
@@ -67,7 +82,7 @@ fi
 for c in $(git rev-list --no-merges "$mb..HEAD"); do
   msg=$(git log -1 --format=%B "$c"); s=${c:0:12}
   grep -q 'Signed-off-by: ' <<<"$msg" || no "commit $s has no Signed-off-by"
-  grep -qi '^co-authored-by:' <<<"$msg" && no "commit $s has a Co-Authored-By line"
+  grep -qiE '^[[:space:]]*co-authored-by:' <<<"$msg" && no "commit $s has a Co-Authored-By line"
   grep -qiE '^[^[:alnum:]]*generated with' <<<"$msg" && no "commit $s has a \"Generated with\" line"
 done
 

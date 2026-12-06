@@ -43,6 +43,12 @@ branch pseudo3; printf 'module m\nrequire example.com/z v1.3.0-pre.0.20240101120
 check "pseudo-version vX.Y.Z-pre.0." 1 "example.com/z"
 branch pseudosub; mkdir -p sub; printf 'require example.com/s v0.0.0-20240101120000-0123456789ab\n' > sub/go.mod; commit -s -m x
 check "pseudo-version in a go.mod in a subfolder" 1 "sub/go.mod"
+branch replace; printf 'replace example.com/a => example.com/b v0.0.0-20240101120000-0123456789ab\n' >> go.mod; commit -s -m x
+check "replace to a pseudo-version checks the target" 1 "example.com/b"
+branch replaceok; printf 'replace example.com/a v1.0.0 => go.starlark.net v0.0.0-20240101120000-0123456789ab\n' >> go.mod; commit -s -m x
+check "replace to an allowed module" 0
+branch retract; printf 'retract v0.0.0-20240101120000-0123456789ab\nretract (\n\tv0.0.0-20240101120000-0123456789ac // bad\n)\n' >> go.mod; commit -s -m x
+check "retract lines are skipped" 0
 branch allowed; printf 'module m\n\nrequire (\n\tgo.starlark.net v0.0.0-20210101000000-fedcba987654\n\tgoogle.golang.org/genproto/googleapis/rpc v0.0.0-20240101120000-0123456789ab\n\texample.com/x v1.0.0\n)\n' > go.mod; commit -s -m x
 check "pseudo-version on an allowed module" 0
 branch tagged; printf 'module m\n\nrequire (\n\tgo.starlark.net v0.0.0-20200101000000-abcdef123456\n\texample.com/x v1.1.0\n)\n' > go.mod; commit -s -m x
@@ -73,6 +79,8 @@ branch nosign; echo n > n.txt; git add -A; git commit -q -m "no sign"
 check "commit without Signed-off-by" 1 "no Signed-off-by"
 branch coauth; echo c > c.txt; printf 'x\n\nCo-Authored-By: Bot <b@b>\n' > "$d/m"; git add -A; git commit -q -s -F "$d/m"
 check "Co-Authored-By" 1 "Co-Authored-By"
+branch coauth2; echo c2 > c2.txt; printf 'x\n\n  co-authored-by: Bot <b@b>\n' > "$d/m"; git add -A; git commit -q -s -F "$d/m"
+check "indented, lower-case co-authored-by" 1 "Co-Authored-By"
 branch gen; echo g > g.txt; printf 'x\n\nGenerated with a tool\n' > "$d/m"; git add -A; git commit -q -s -F "$d/m"
 check "Generated with" 1 "Generated with"
 branch gen2; echo g2 > g2.txt; printf 'x\n\n\xf0\x9f\xa4\x96 Generated with [Claude Code](u)\n' > "$d/m"; git add -A; git commit -q -s -F "$d/m"
@@ -94,6 +102,19 @@ t "not resolve owner/repo#N" "Will not resolve rossoctl/context-guru#7" 1
 t "does not fully close URL" "Does not fully close https://github.com/rossoctl/context-guru/issues/9" 1
 t "not a fix, then Refs" "Not a fix. Refs #4" 0
 t "negation far from the keyword" "We did not change the docs. Fixes #3" 0
+
+# Exit 2 on bad input.
+for a in "" "--body-only" "main --body-file"; do
+  "$script" $a >/dev/null 2>&1; rc=$?
+  if [ "$rc" = 2 ]; then echo "ok   exit 2 on bad input: '$a'"; else echo "FAIL exit $rc on bad input: '$a'"; fails=1; fi
+done
+
+# The allowed-module list in the script and the one in CLAUDE.md agree (both ways).
+cd "$here" || exit 1
+claude=$(git rev-parse --show-toplevel)/CLAUDE.md
+mine=$(sed -n "s/^allowed_modules='\(.*\)'$/\1/p" "$script" | tr ' ' '\n' | sed 's|^github\.com/||' | sort)
+theirs=$(awk '/publishes no tags/ {on=1} on {print} /keeps a pseudo-version/ {exit}' "$claude" | grep -oE '`[^`]+`' | tr -d '`' | sort)
+if [ -n "$mine" ] && [ "$mine" = "$theirs" ]; then echo "ok   allowed modules match CLAUDE.md"; else echo "FAIL allowed modules differ: script=[$mine] CLAUDE.md=[$theirs]"; fails=1; fi
 
 # --body-only runs no git step.
 printf "Does not close #1\n" > "$d/body"

@@ -1,0 +1,28 @@
+name: PR hygiene
+
+# No path filter on purpose: a docs-only PR can add a binary or a pseudo-version too. The job is
+# fast (git only). It needs the full history for the merge base. Item 4 (the PR body) runs in
+# scripts/release/check-ready.sh.
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: PR hygiene
+        run: scripts/dev/pr-hygiene.sh "origin/${{ github.base_ref }}"
+      - name: Tests of the hygiene scripts
+        run: |
+          scripts/dev/pr-hygiene_test.sh
+          scripts/release/check-ready_test.sh

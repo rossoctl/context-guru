@@ -153,14 +153,16 @@ unsigned=$(api "the commits" api --paginate "repos/$repo/pulls/$pr/commits" \
 [ -z "$unsigned" ] || no "commits with no Signed-off-by: $(tr '\n' ' ' <<<"$unsigned")"
 
 # A close keyword in a negation closes the issue on merge (#1370 closed #1303). Items 1 to 3 of
-# pr-hygiene.sh (go.mod pseudo-versions, binaries, trailers) run in CI, job lint-build.
+# pr-hygiene.sh (go.mod pseudo-versions, binaries, trailers) run in CI, workflow pr-hygiene.
 hb=$(mktemp); trap 'rm -f "$hb"' EXIT
 jq -r '.body // ""' <<<"$pj" > "$hb"
-if hy=$("$here/../dev/pr-hygiene.sh" --body-only --body-file "$hb"); then
-  echo "pr body: no close keyword in a negation"
-else
-  no "$(grep '^FAIL' <<<"$hy" | tr '\n' ' ')"
-fi
+hy=$("$here/../dev/pr-hygiene.sh" --body-only --body-file "$hb" 2>"$hb.err") && hrc=0 || hrc=$?
+case $hrc in
+  0) echo "pr body: no close keyword in a negation" ;;
+  1) no "$(grep '^FAIL' <<<"$hy" | tr '\n' ' ')" ;;
+  *) echo "ERROR: pr-hygiene.sh failed (exit $hrc): $(cat "$hb.err")" >&2; rm -f "$hb.err"; exit 2 ;;
+esac
+rm -f "$hb.err"
 
 # Data dependence: a PR that adds or changes a feature edits that feature's row file
 # (CLAUDE.md, "Metadata first"). Only component code is detected here; a fix or refactor that
