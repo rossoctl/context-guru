@@ -73,17 +73,17 @@ apply	TTLEphemeral5m	2	untyped string	"ephemeral_5m"
 apply	TraceTextCap	3	untyped int	4000
 campaign	AutoK	3	untyped int	6
 campaign	AutoX	3	untyped int	240
-campaign	BenefitScale	4	untyped float	237/250
-campaign	Cliff	4	untyped float	593/2
-campaign	FidPFirst	4	untyped float	89/10000
+campaign	BenefitScale	4	untyped float	0.948
+campaign	Cliff	4	untyped float	296.5
+campaign	FidPFirst	4	untyped float	0.0089
 campaign	Late	4	untyped float	1
 campaign	PingDur	4	untyped float	2
-campaign	PingScale	4	untyped float	673/500
+campaign	PingScale	4	untyped float	1.346
 cheapmodel	DefaultMaxTokens	3	untyped int	4096
 cheapmodel	PrefixAskMaxTokens	3	untyped int	16000
 cmd/cg-cache-campaign	MaxUpload	3	untyped int	245760
 compactionpoint	Assumed	2	github.com/rossoctl/context-guru/compactionpoint.Source	"assumed"
-compactionpoint	BobDefaultThreshold	4	untyped float	1/2
+compactionpoint	BobDefaultThreshold	4	untyped float	0.5
 compactionpoint	BobFallbackWindow	3	untyped int	200000
 compactionpoint	ClaudeAssumed	2	github.com/rossoctl/context-guru/compactionpoint.Source	"claude_assumed"
 compactionpoint	ClientBob	2	github.com/rossoctl/context-guru/compactionpoint.Client	"bob"
@@ -171,7 +171,7 @@ config	DefaultKeepAliveIdle1h	3	int	3540
 config	DefaultKeepAliveMaxBodyBytes	3	untyped int	33554432
 config	DefaultKeepAliveMaxPings	3	untyped int	2
 config	DefaultKeepAliveMaxPings1h	3	untyped int	1
-config	DefaultKeepAliveMaxUSDPerPing	4	untyped float	1/2
+config	DefaultKeepAliveMaxUSDPerPing	4	untyped float	0.5
 config	DefaultKeepAliveMinPrefix	3	untyped int	80000
 config	DefaultKeepAliveOneHourRebuildTokens	3	untyped int	150000
 config	DefaultKeepAliveOpenAIIdle	3	int	1680
@@ -216,13 +216,13 @@ internal/extract	SpentOutputsKey	2	untyped string	"spent_outputs"
 internal/inbandtest	CCDone	2	untyped string	"data: [DONE]\n\n"
 internal/modelinfo	AnthropicCacheLifetime1h	3	time.Duration	3600000000000
 internal/modelinfo	AnthropicCacheLifetime5m	3	time.Duration	300000000000
-internal/modelinfo	AnthropicCacheReadFrac	4	untyped float	1/10
-internal/modelinfo	AnthropicCacheReadFracFableMythos51	4	untyped float	1/40
-internal/modelinfo	AnthropicCacheReadFracOpusSonnet55	4	untyped float	1/20
+internal/modelinfo	AnthropicCacheReadFrac	4	untyped float	0.1
+internal/modelinfo	AnthropicCacheReadFracFableMythos51	4	untyped float	0.025
+internal/modelinfo	AnthropicCacheReadFracOpusSonnet55	4	untyped float	0.05
 internal/modelinfo	AnthropicCacheTTL1h	3	time.Duration	3600000000000
 internal/modelinfo	AnthropicCacheTTL5m	3	time.Duration	300000000000
 internal/modelinfo	AnthropicCacheWrite1hFrac	4	untyped float	2
-internal/modelinfo	AnthropicCacheWrite5mFrac	4	untyped float	5/4
+internal/modelinfo	AnthropicCacheWrite5mFrac	4	untyped float	1.25
 internal/modelinfo	AnthropicDefaultKeepAliveIdle1h	3	time.Duration	3540000000000
 internal/modelinfo	AnthropicDefaultKeepAliveMaxPings1h	3	untyped int	1
 internal/modelinfo	AnthropicMaxKeepAliveMaxPings1h	3	untyped int	3
@@ -235,7 +235,7 @@ internal/modelinfo	MinCacheableHaiku	3	untyped int	4096
 internal/modelinfo	MinCacheableSmall	3	untyped int	1024
 internal/modelinfo	OpenAIDefaultKeepAliveIdle	3	time.Duration	1680000000000
 internal/modelinfo	OpenAIMinimumCacheTTL	3	time.Duration	1800000000000
-internal/modelinfo	RealTokensPerO200k	4	untyped float	6/5
+internal/modelinfo	RealTokensPerO200k	4	untyped float	1.2
 internal/modelinfo	USD	2	untyped string	"USD"
 internal/modelinfo/litellm	LiteLLMPricesURL	2	untyped string	"https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 internal/record	AttrCacheRead	2	untyped string	"gen_ai.usage.cache_read.input_tokens"
@@ -309,7 +309,7 @@ internal/record	ResClient	2	untyped string	"cg.client.name"
 internal/record	ResService	2	untyped string	"service.name"
 internal/record	ResServiceVer	2	untyped string	"service.version"
 internal/record	ResTenant	2	untyped string	"cg.tenant.id"
-internal/record	RootShare	4	untyped float	1/20
+internal/record	RootShare	4	untyped float	0.05
 internal/record	ServiceNameProxy	2	untyped string	"context-guru-proxy"
 internal/record	SpanDerivedTurn	2	untyped string	"cg.turn.derived"
 internal/record	SpanKindClient	2	untyped string	"SPAN_KIND_CLIENT"
@@ -324,7 +324,7 @@ internal/tokens	MaxBilledRatio	4	untyped float	8
 keepalive	CompactRaceMargin	3	time.Duration	2000000000
 keepalive	DefaultBackgroundExtraPings	3	untyped int	3
 keepalive	DefaultHumanExtraPings	3	untyped int	1
-keepalive	DefaultMaxUSDPerPing	4	untyped float	1/2
+keepalive	DefaultMaxUSDPerPing	4	untyped float	0.5
 keepalive	DefaultOneHourRebuildTokens	3	untyped int	150000
 keepalive	DefaultOverrideUntil	3	time.Duration	3600000000000
 keepalive	DefaultToolWaitMaxPings	3	untyped int	8
@@ -389,17 +389,17 @@ kvcache	ClusterActuallyDone	2	github.com/rossoctl/context-guru/kvcache.StopReaso
 kvcache	ClusterLooksDoneIsnt	2	github.com/rossoctl/context-guru/kvcache.StopReasonCluster	"looks_done_isnt"
 kvcache	ClusterStillWorking	2	github.com/rossoctl/context-guru/kvcache.StopReasonCluster	"still_working"
 kvcache	DefaultBudgetMaxK	3	untyped int	8
-kvcache	DefaultCacheReadMultiple	4	untyped float	1/10
+kvcache	DefaultCacheReadMultiple	4	untyped float	0.1
 kvcache	DefaultMaxPings	3	untyped int	2
 kvcache	DefaultMinPrefix	3	untyped int	20000
-kvcache	DefaultP1h	4	untyped float	1/2
-kvcache	DefaultP5m	4	untyped float	1/2
+kvcache	DefaultP1h	4	untyped float	0.5
+kvcache	DefaultP5m	4	untyped float	0.5
 kvcache	DefaultPingIdle	3	time.Duration	280000000000
 kvcache	DefaultPingIdle1h	3	time.Duration	3360000000000
 kvcache	DefaultPingInputTokens	3	untyped int	7
 kvcache	DefaultPingOutputTokens	3	untyped int	1
 kvcache	DefaultWrite1hMultiple	4	untyped float	2
-kvcache	DefaultWrite5mMultiple	4	untyped float	5/4
+kvcache	DefaultWrite5mMultiple	4	untyped float	1.25
 kvcache	Horizon1h	3	time.Duration	3600000000000
 kvcache	Horizon5m	3	time.Duration	300000000000
 kvcache	LatencyMinN	3	untyped int	20

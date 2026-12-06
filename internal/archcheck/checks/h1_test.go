@@ -38,11 +38,14 @@ func useH1Index(t *testing.T, text string) {
 
 const h1FakeIndex = `# fake
 keepalive	MaxSessions	3	int	50000
-keepalive	DefaultMaxUSDPerPing	4	untyped float	1/2
+keepalive	DefaultMaxUSDPerPing	4	untyped float	0.5
 keepalive	MaxOverrideIdle	3	time.Duration	290000000000
 keepalive	ManualPingMinGap	3	time.Duration	30000000000
 components	ModeObserve	2	untyped string	"observe"
 components	PageRows	3	int	1234
+keepalive	PingAliasHour	3	time.Duration	3600000000000
+outside	Known	3	untyped int	3
+outside	Differs	3	untyped int	5
 `
 
 // TestH1Testdata runs the analyzer with a fake index and an empty baseline. The package "outside" is
@@ -92,8 +95,8 @@ func TestH1SeesTheLibrary(t *testing.T) {
 	if len(base) == 0 {
 		t.Fatal("the h1 baseline is empty: the check has nothing to prove")
 	}
-	if _, ok := base["proxy/keepalive.go"]; !ok {
-		t.Error("the h1 baseline lacks proxy/keepalive.go, the known live case")
+	if _, ok := base["proxy/proxy.go"]; !ok {
+		t.Error("the h1 baseline lacks proxy/proxy.go, a known live case (maxRequestBytes)")
 	}
 	if strings.Count(h1IndexText, "\n") < 100 {
 		t.Error("h1_index.txt is nearly empty")

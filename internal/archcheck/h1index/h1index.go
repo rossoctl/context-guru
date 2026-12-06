@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"go/types"
 	"sort"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -64,7 +65,18 @@ func Generate(root string, hosts []string) (string, error) {
 
 // Line formats one index line.
 func Line(dir, name string, c *types.Const) string {
-	return fmt.Sprintf("%s\t%s\t%d\t%s\t%s", dir, name, int(c.Val().Kind()), types.TypeString(c.Type(), nil), c.Val().ExactString())
+	return fmt.Sprintf("%s\t%s\t%d\t%s\t%s", dir, name, int(c.Val().Kind()), types.TypeString(c.Type(), nil), Value(c.Val()))
+}
+
+// Value is the text of a constant value. A float is written as a float64, because the exact form
+// differs between source and export data: the same 0.1 is "1/10" in one and a hex float in the
+// other.
+func Value(v constant.Value) string {
+	if v.Kind() == constant.Float {
+		f, _ := constant.Float64Val(v)
+		return strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return v.ExactString()
 }
 
 // Entry is one parsed index line.

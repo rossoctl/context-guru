@@ -76,3 +76,11 @@ const wrongMarkerSessions = 50000 // want `wrongMarkerSessions = 50000 copies ke
 
 // The shared word makes a duration a hit: manual ping min gap.
 const manualPingGap = 30 * time.Second // want `manualPingGap = 30000000000 \(time.Duration\) copies keepalive.ManualPingMinGap`
+
+// An alias of a library constant cannot drift. It is not a copy, with or without a conversion.
+const pingAliasHour = time.Hour
+const pingAliasHourConv = time.Duration(time.Hour)
+const pingAliasHourParen = (time.Hour)
+
+// The same value as a literal is a copy.
+const pingAliasHourLit = 3600 * time.Second // want `pingAliasHourLit = 3600000000000 \(time.Duration\) copies keepalive.PingAliasHour`
