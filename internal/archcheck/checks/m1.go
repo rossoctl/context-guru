@@ -56,17 +56,20 @@ import (
 // that only counts or classifies messages gives no content.
 //
 // A content value stays content as it passes through a string operation, a conversion, a slice or
-// an index, a call, a variable, a range or a composite literal (inside one function, plus the
-// parameters of same-package functions). Each function is run to a fixed point (a safety cap of
-// m1MaxRounds rounds), and the keep of a parameter is a fixed point over the calls. A recursive
-// call counts as "keeps nothing" and "returns no content", so the part of a result that only a
-// cycle (mutual recursion) can supply is missed; a result that leaned on such a cut is not cached.
-// It stops being content when it
-// becomes metadata: a value of bool or number type (a len, a count, a comparison, a token count
+// an index, a call, a variable, a range or a composite literal. This holds inside one function,
+// and across the parameters of same-package functions. A content value stops being content when
+// it becomes metadata: a value of bool or number type (a len, a count, a comparison, a token count
 // from schema.TextTokens), or the result of a hash (crypto/*, hash/*, or a function whose name says
 // hash, digest, checksum, fingerprint or contentkey; a function of this package with such a name
-// turns a text into metadata, and a whole message is judged by the body of the function). A short hash of content is metadata
-// (docs/data-dependence.md, "Terms"). So len(x.Text) and sha1.Sum([]byte(text)) are not a read.
+// turns a text into metadata, and a whole message is judged by the body of the function). A short
+// hash of content is metadata (docs/data-dependence.md, "Terms"). So len(x.Text) and
+// sha1.Sum([]byte(text)) are not a read.
+//
+// How far the flow goes. Each function runs to a fixed point (a safety cap of m1MaxRounds rounds),
+// and the keep of a parameter is a fixed point over the calls. A recursive call counts as "keeps
+// nothing" and "returns no content", so the part of a result that only a cycle (mutual recursion)
+// can supply is missed. A result that leaned on such a cut call is not cached, except for the
+// outermost call, which does cache its result.
 //
 // Which file belongs to which component. The file that calls components.Register("name", ...)
 // gives a stem: the file name without ".go". A file belongs to the component whose stem equals its
