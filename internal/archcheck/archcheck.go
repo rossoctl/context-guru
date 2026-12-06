@@ -48,6 +48,10 @@ func (m Mode) String() string {
 // modulePath is the module path of this repo. It turns a package path into a directory.
 const modulePath = "github.com/rossoctl/context-guru"
 
+// HostDirs are the module-relative directories of the host packages (CLAUDE.md, "What goes in the
+// proxy"). A check that works on host code uses them as its Scope.
+var HostDirs = []string{"proxy", "proxyapp", "dash", "cmd/context-guru-proxy"}
+
 // Finding is one raw hit of a check, before markers and the baseline apply.
 type Finding struct {
 	Pos token.Pos
@@ -145,9 +149,9 @@ func LoadBaseline(id string) (Baseline, error) {
 	return b, nil
 }
 
-// relDir turns a package path into a module-relative directory. A package outside the module
+// RelDir turns a package path into a module-relative directory. A package outside the module
 // (analysistest uses "proxy" for testdata) is taken as it is. A test variant suffix is dropped.
-func relDir(pkgPath string) string {
+func RelDir(pkgPath string) string {
 	p := pkgPath
 	if i := strings.Index(p, " ["); i >= 0 {
 		p = p[:i]
@@ -186,7 +190,7 @@ func NewAnalyzer(c Check, base Baseline) *analysis.Analyzer {
 	}
 	countsDir := a.Flags.String("counts", "", "write the per-file counts to this directory and report nothing (used by the update command)")
 	a.Run = func(pass *analysis.Pass) (any, error) {
-		dir := relDir(pass.Pkg.Path())
+		dir := RelDir(pass.Pkg.Path())
 		if !inScope(c, dir) {
 			return nil, nil
 		}

@@ -1,7 +1,6 @@
 package checks
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -65,7 +64,7 @@ func TestH1IndexIsFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := h1index.Generate(root, H1Hosts)
+	want, err := h1index.Generate(root, archcheck.HostDirs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,5 +100,4 @@ func TestH1SeesTheLibrary(t *testing.T) {
 	if strings.Count(h1IndexText, "\n") < 100 {
 		t.Error("h1_index.txt is nearly empty")
 	}
-	_ = os.Getenv
 }

@@ -12,9 +12,9 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/packages"
-)
 
-const modulePath = "github.com/rossoctl/context-guru"
+	"github.com/rossoctl/context-guru/internal/archcheck"
+)
 
 // IsHost says whether a module-relative directory is a host package (or below one).
 func IsHost(dir string, hosts []string) bool {
@@ -46,7 +46,11 @@ func Generate(root string, hosts []string) (string, error) {
 		if p.Types == nil {
 			continue
 		}
-		dir := strings.TrimPrefix(strings.TrimPrefix(p.PkgPath, modulePath), "/")
+		dir := archcheck.RelDir(p.PkgPath)
+		// The module root package is not indexed. h1Fresh skips it too.
+		if dir == "" {
+			continue
+		}
 		if IsHost(dir, hosts) || IsHost(dir, []string{"internal/archcheck"}) || strings.Contains(dir, "testdata") {
 			continue
 		}

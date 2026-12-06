@@ -45,9 +45,6 @@ func init() {
 	})
 }
 
-// H1Hosts are the host directories. They are also the scope of H5.
-var H1Hosts = []string{"proxy", "proxyapp", "dash", "cmd/context-guru-proxy"}
-
 //go:embed h1_index.txt
 var h1IndexText string
 
@@ -84,8 +81,8 @@ func loadH1Index() {
 
 func runH1(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 	loadH1Index()
-	dir := h1Dir(pass.Pkg.Path())
-	if !h1index.IsHost(dir, H1Hosts) {
+	dir := archcheck.RelDir(pass.Pkg.Path())
+	if !h1index.IsHost(dir, archcheck.HostDirs) {
 		return h1Fresh(pass, file, dir)
 	}
 	var out []archcheck.Finding
@@ -94,8 +91,18 @@ func runH1(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 		if !ok || (gd.Tok != token.CONST && gd.Tok != token.VAR) {
 			continue
 		}
+		// In a const group, a spec with no values repeats the values of the spec before it.
+		var inherited []ast.Expr
 		for _, spec := range gd.Specs {
 			vs := spec.(*ast.ValueSpec)
+			exprs := vs.Values
+			if gd.Tok == token.CONST {
+				if len(exprs) == 0 {
+					exprs = inherited
+				} else {
+					inherited = exprs
+				}
+			}
 			for i, name := range vs.Names {
 				if name.Name == "_" {
 					continue
@@ -105,7 +112,7 @@ func runH1(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 					continue
 				}
 				// A reference to another constant cannot drift. It is not a copy.
-				if i < len(vs.Values) && h1IsAlias(pass, vs.Values[i]) {
+				if i < len(exprs) && h1IsAlias(pass, exprs[i]) {
 					continue
 				}
 				if e, found := h1Twin(name.Name, val, typ); found {
@@ -262,17 +269,6 @@ func h1SharedWords(a, b string) int {
 		}
 	}
 	return n
-}
-
-// h1Dir is the module-relative directory of a package path.
-func h1Dir(pkgPath string) string {
-	p := pkgPath
-	if i := strings.Index(p, " ["); i >= 0 {
-		p = p[:i]
-	}
-	p = strings.TrimSuffix(p, "_test")
-	p = strings.TrimPrefix(p, "github.com/rossoctl/context-guru")
-	return strings.TrimPrefix(p, "/")
 }
 
 // h1IsAlias says whether an initializer is a reference to a constant, with or without a type

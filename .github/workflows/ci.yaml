@@ -82,6 +82,8 @@ jobs:
           go-version-file: go.mod
       - name: Lint
         run: make lint
+      - name: Architecture check tests
+        run: go test ./internal/archcheck/...
       - name: Build
         run: make build
 

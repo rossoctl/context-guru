@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/rossoctl/context-guru/internal/archcheck/checks"
+	"github.com/rossoctl/context-guru/internal/archcheck"
 	"github.com/rossoctl/context-guru/internal/archcheck/h1index"
 )
 
@@ -20,7 +20,7 @@ func main() {
 		os.Exit(1)
 	}
 	root := strings.TrimSpace(string(out))
-	text, err := h1index.Generate(root, checks.H1Hosts)
+	text, err := h1index.Generate(root, archcheck.HostDirs)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "h1index:", err)
 		os.Exit(1)

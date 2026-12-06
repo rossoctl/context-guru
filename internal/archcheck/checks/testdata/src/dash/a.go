@@ -84,3 +84,15 @@ const pingAliasHourParen = (time.Hour)
 
 // The same value as a literal is a copy.
 const pingAliasHourLit = 3600 * time.Second // want `pingAliasHourLit = 3600000000000 \(time.Duration\) copies keepalive.PingAliasHour`
+
+// A const group repeats the value expression of the spec before it. A group of aliases is no copy.
+const (
+	groupAliasA = time.Hour
+	groupAliasB
+)
+
+// A group of literals still hits on the first name. The inherited name repeats the literal.
+const (
+	groupMaxSessions  = 50000 // want `groupMaxSessions = 50000 copies keepalive.MaxSessions`
+	groupMaxSessionsB         // want `groupMaxSessionsB = 50000 copies keepalive.MaxSessions`
+)
