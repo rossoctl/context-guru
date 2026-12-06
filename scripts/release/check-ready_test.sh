@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check-ready_test.sh: tests for the data-dependence step of check-ready.sh. A stub gh serves a PR
+# check-ready_test.sh: tests for the data-dependence and PR-body steps of check-ready.sh. A stub gh serves a PR
 # that changes component code. No network. It needs jq.
 # Case: the line is FIRST and the comments are 200 KB. grep -q stops early, and a pipe into it
 # fails under pipefail (#1635).
@@ -49,5 +49,13 @@ run "line first in the comments, 200 KB after it" yes
 printf 'Summary\n' > "$d/body"
 big > "$d/comments"
 run "no line, 200 KB of comments" no
+
+# Close keyword in a negation in the body (pr-hygiene.sh --body-only).
+printf 'Does not close #5\nData dependence: no feature change\n' > "$d/body"; : > "$d/comments"
+out=$("$script" 1 2>&1)
+if grep -q 'NOT READY: .*close keyword in a negation' <<<"$out"; then echo "ok   negated close keyword blocks"; else echo "FAIL negated close keyword blocks"; fails=1; fi
+printf 'Refs #5\nData dependence: no feature change\n' > "$d/body"
+out=$("$script" 1 2>&1)
+if grep -q 'NOT READY: .*close keyword' <<<"$out"; then echo "FAIL Refs #5 flagged"; fails=1; else echo "ok   Refs #5 passes"; fi
 
 exit "$fails"

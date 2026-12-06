@@ -74,6 +74,14 @@ jobs:
       CGO_ENABLED: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The hygiene step needs the merge base of the PR and its base branch.
+          fetch-depth: 0
+      # Fast PR checks, git only (about 1 s): no go.mod pseudo-version, no binary or LFS file,
+      # Signed-off-by and no Co-Authored-By on each commit. The body check runs in check-ready.sh.
+      - name: PR hygiene
+        if: github.event_name == 'pull_request'
+        run: scripts/dev/pr-hygiene.sh "origin/${{ github.base_ref }}"
       - uses: actions/setup-go@v5
         with:
           # go.mod is the single source of truth for the toolchain. Pinning a literal here is
