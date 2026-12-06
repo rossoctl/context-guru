@@ -21,6 +21,8 @@ const (
 	SessionHeader      = "session-id"
 	ThreadHeader       = "thread-id"
 	ParentThreadHeader = "x-codex-parent-thread-id"
+	// OriginatorHeader names the front end of Codex (see Identify).
+	OriginatorHeader = "Originator"
 )
 
 // Fields are the ids one Codex request carries. Each is "" when the header is absent.
@@ -48,7 +50,7 @@ type Fields struct {
 // login/src/auth/default_client.rs). An app built on the Codex app server sets its own
 // originator, and then its own User-Agent start, so the originator header is checked too.
 func Identify(h http.Header) (Fields, bool) {
-	if len(h) == 0 || !(hasCodexPrefix(h.Get("User-Agent")) || hasCodexPrefix(h.Get("Originator"))) {
+	if len(h) == 0 || !(hasCodexPrefix(h.Get("User-Agent")) || hasCodexPrefix(h.Get(OriginatorHeader))) {
 		return Fields{}, false
 	}
 	return Fields{
@@ -67,7 +69,10 @@ func hasCodexPrefix(s string) bool {
 // each request. Its JSON value holds "request_kind":"compaction" on the compaction request, local
 // and remote alike (openai/codex rust-v0.172.0: core/src/responses_metadata.rs REQUEST_KIND_KEY and
 // CompactionTurnMetadata, core/src/client.rs X_CODEX_TURN_METADATA_HEADER).
-const turnMetadata = "x-codex-turn-metadata"
+// TurnMetadataHeader carries the turn metadata of Codex (see IsCompaction).
+const TurnMetadataHeader = "x-codex-turn-metadata"
+
+const turnMetadata = TurnMetadataHeader
 
 // IsCompaction reports whether Codex marked this request as its own compaction: the turn metadata in
 // the header h, or in the body's `client_metadata` (the form a WebSocket request carries). It reads

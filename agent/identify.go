@@ -95,13 +95,13 @@ func IdentifyUserAgent(ua string) Client {
 	if ua == "" {
 		return Identify(nil)
 	}
-	return Identify(http.Header{"User-Agent": {ua}})
+	return Identify(http.Header{UserAgentHeader: {ua}})
 }
 
 // Identify names the client of a request from its headers. A nil or empty header gives the generic
 // Client (see Client). It never fails and never panics.
 func Identify(h http.Header) Client {
-	ua := h.Get("User-Agent")
+	ua := h.Get(UserAgentHeader)
 	c := Client{Label: label(ua), Entrypoint: entrypoint(ua)}
 	c.SDK = c.Label
 	c.Compaction = PluginMarksCompaction(h)
@@ -266,4 +266,23 @@ func CorrelationHeaders() []string {
 		opencode.SessionHeader, opencode.ParentSessionHeader,
 		TaskIDHeader,
 	}
+}
+
+// UserAgentHeader is the header Identify reads first. A client names itself in it.
+const UserAgentHeader = "User-Agent"
+
+// ClientHeaders lists the request headers that name or describe a client: its User-Agent and
+// originator, and every header that carries its session, thread, task or client mark. Only the
+// agent packages and the host packages may read them. Library code takes the Client that Identify
+// returns. The vet check c2 (internal/archcheck) builds its list from this function, so a header
+// added to an agent package is covered when it is added here.
+func ClientHeaders() []string {
+	return append([]string{UserAgentHeader, codex.OriginatorHeader, codex.TurnMetadataHeader, pi.ClientHeader}, CorrelationHeaders()...)
+}
+
+// ClientHeaderPrefixes lists header families that identify a client SDK. x-stainless-* is the
+// telemetry of the Stainless-generated Anthropic and OpenAI SDKs (language, runtime, package
+// version). internal/record/wire.go records it by this prefix.
+func ClientHeaderPrefixes() []string {
+	return []string{"x-stainless-"}
 }
