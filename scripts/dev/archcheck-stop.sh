@@ -9,7 +9,11 @@
 # Changed = Go files that differ from origin/main, plus staged, unstaged and untracked files.
 # Go missing, no module, or a failed build of the checker: exit 0 with a note. The hook never
 # blocks for a reason other than a finding.
+#
+# Opt-out: benchmark and capture runs set CG_ARCHCHECK_OFF=1. The hook then exits 0 at once.
 set -u
+
+[ "${CG_ARCHCHECK_OFF:-}" = "1" ] && exit 0
 
 input=$(cat 2>/dev/null || true)
 
@@ -33,9 +37,9 @@ cd "$root" || exit 0
 # Changed Go files.
 files=$(
   {
-    git diff --name-only --diff-filter=d origin/main...HEAD 2>/dev/null
-    git diff --name-only --diff-filter=d HEAD 2>/dev/null
-    git ls-files --others --exclude-standard 2>/dev/null
+    git -c core.quotepath=off diff --name-only --diff-filter=d origin/main...HEAD 2>/dev/null
+    git -c core.quotepath=off diff --name-only --diff-filter=d HEAD 2>/dev/null
+    git -c core.quotepath=off ls-files --others --exclude-standard 2>/dev/null
   } | grep '\.go$' | sort -u
 )
 [ -n "$files" ] || exit 0
@@ -44,7 +48,11 @@ files=$(
 pkgs=()
 while IFS= read -r d; do
   [ -d "$d" ] && pkgs+=("./$d")
-done < <(printf '%s\n' "$files" | xargs -n1 dirname | sort -u | grep -v -e '^testdata$' -e '/testdata')
+done < <(
+  while IFS= read -r f; do
+    case "$f" in */*) printf '%s\n' "${f%/*}" ;; *) printf '.\n' ;; esac
+  done <<<"$files" | sort -u | grep -v -e '^testdata$' -e '/testdata'
+)
 [ "${#pkgs[@]}" -gt 0 ] || exit 0
 
 bin="$root/bin/archcheck"

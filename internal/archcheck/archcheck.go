@@ -79,8 +79,8 @@ var (
 	registry []Check
 )
 
-// Register adds a check. A check file calls it from init. A duplicate id, a missing id or a
-// missing baseline file panics at start-up, so a broken registration never goes unseen.
+// Register adds a check. A check file calls it from init. A duplicate id or a missing id
+// panics at start-up, so a broken registration never goes unseen.
 func Register(c Check) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -130,11 +130,13 @@ func Analyzers() []*analysis.Analyzer {
 	return append(out, MarkerAnalyzer())
 }
 
-// LoadBaseline reads the embedded baseline file of one check.
+// LoadBaseline reads the embedded baseline file of one check. A missing file is an empty baseline.
 func LoadBaseline(id string) (Baseline, error) {
 	raw, err := baselineFS.ReadFile("baseline/" + id + ".txt")
 	if err != nil {
-		return nil, fmt.Errorf("check %s has no baseline/%s.txt", id, id)
+		// A new check has no baseline file yet. It counts as empty, so "make archcheck-update"
+		// can create the file.
+		return Baseline{}, nil
 	}
 	b, err := ParseBaseline(string(raw))
 	if err != nil {
@@ -240,6 +242,13 @@ func NewAnalyzer(c Check, base Baseline) *analysis.Analyzer {
 		for key, want := range base {
 			if strings.HasSuffix(pass.Pkg.Path(), "_test") {
 				break
+			}
+			// A baseline line for a _test.go file is not judged here. The test files of a
+			// directory are split between its two packages (p and p_test), so one package cannot say
+			// that such a file is gone. A check with Tests: true must add its own guard before it
+			// ships a baseline line for a test file.
+			if strings.HasSuffix(key, "_test.go") {
+				continue
 			}
 			if want > 0 && filepath.ToSlash(filepath.Dir(key)) == dirOrDot(dir) && !seen[key] && !fileExistsInPass(pass, key) {
 				stale = append(stale, key)

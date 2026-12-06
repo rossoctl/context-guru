@@ -56,7 +56,8 @@ Run it:
 - `make archcheck` runs it. `make lint` runs it too, so CI runs it in the `lint-build` job.
 - The pre-commit hook `archcheck` runs it.
 - In a Claude Code session in this repo, a Stop hook (`scripts/dev/archcheck-stop.sh`) runs it on
-  the changed Go packages. A finding holds the turn until it is fixed.
+  the changed Go packages. A finding holds the turn one time. Benchmark and capture runs set
+  `CG_ARCHCHECK_OFF=1`, and the hook then does nothing.
 
 Each check has:
 
@@ -78,8 +79,8 @@ Lower or regenerate a baseline after you fix findings: `make archcheck-update`. 
 baseline files. Every number must go down or stay.
 
 Add a check: add **one file** in `internal/archcheck/checks/` that calls `archcheck.Register` in
-`init` (see `h5.go`), a baseline file `internal/archcheck/baseline/<id>.txt`, and tests (see
-`h5_test.go` and `testdata/`). Create the baseline with `make archcheck-update`. Start a new check
+`init` (see `h5.go`), and tests (see `h5_test.go` and `testdata/`). A check with no baseline file
+has an empty baseline. Create `internal/archcheck/baseline/<id>.txt` with `make archcheck-update`. Start a new check
 in `Report` mode, and move it to `Block` when its baseline is in place. No shared file needs an edit.
 
 ## Pull requests

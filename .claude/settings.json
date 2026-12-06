@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PROJECT_DIR}/scripts/dev/archcheck-stop.sh",
+            "command": "sh -c 'r=$(git rev-parse --show-toplevel 2>/dev/null) && [ -x \"$r/scripts/dev/archcheck-stop.sh\" ] && exec \"$r/scripts/dev/archcheck-stop.sh\"; exit 0'",
             "timeout": 120
           }
         ]

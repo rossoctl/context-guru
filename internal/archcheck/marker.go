@@ -15,7 +15,8 @@ import (
 // gofmt moves a directive line such as this one to the end of a doc comment. So a marker in the
 // same comment block as a finding also covers it.
 //
-// The marker is "//arch:ok", then white space. The id must name a registered check. The reason
+// The marker must start its own "//" comment: "//arch:ok" is the first text of the comment. A
+// marker inside the text of another comment is not a marker. It is "//arch:ok", then white space. The id must name a registered check. The reason
 // must not be empty. "//arch:okay" is not the marker. A marker with a wrong id or an empty reason
 // is itself a finding of the marker analyzer, and it exempts nothing.
 const okMarker = "//arch:ok"
