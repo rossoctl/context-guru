@@ -1,0 +1,2 @@
+# archcheck baseline for the "c3" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
