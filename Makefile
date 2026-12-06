@@ -94,7 +94,9 @@ archcheck: archcheck-build ## Run the architecture checks (go vet with the inter
 	go vet -vettool=$(abspath $(ARCHCHECK)) ./...
 
 .PHONY: archcheck-update
-archcheck-update: archcheck-build ## Rewrite the archcheck baselines from the current tree (they may only shrink)
+archcheck-update: ## Rewrite the c1 index and the archcheck baselines from the current tree (the baselines may only shrink)
+	go run ./internal/archcheck/cmd/c1index
+	$(MAKE) archcheck-build
 	$(ARCHCHECK) update
 
 .PHONY: lint
