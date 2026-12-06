@@ -50,6 +50,11 @@ The test `internal/timingguard` fails when a test file gains one of these patter
 check is a file in `internal/archcheck/checks/`. Its doc comment says what it finds and its id for
 the marker.
 
+A check can read an index file in `checks/`. `make archcheck-update` rewrites it, and the check fails
+when it is stale. The vet run catches a stale index too, not only a test.
+One case only the Go test catches (`go test ./internal/archcheck/...`, which `lint-build` runs): a
+constant that left the library stays in the index until the next update.
+
 Run it:
 
 - `make archcheck` runs it. `make lint` runs it too, so CI runs it in the `lint-build` job.

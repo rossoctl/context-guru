@@ -48,6 +48,10 @@ func (m Mode) String() string {
 // modulePath is the module path of this repo. It turns a package path into a directory.
 const modulePath = "github.com/rossoctl/context-guru"
 
+// HostDirs are the module-relative directories of the host packages (CLAUDE.md, "What goes in the
+// proxy"). A check that works on host code uses them as its Scope.
+var HostDirs = []string{"proxy", "proxyapp", "dash", "cmd/context-guru-proxy"}
+
 // Finding is one raw hit of a check, before markers and the baseline apply.
 type Finding struct {
 	Pos token.Pos

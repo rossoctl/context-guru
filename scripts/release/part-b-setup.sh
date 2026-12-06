@@ -11,8 +11,10 @@
 # check cheap).
 #
 # It writes, under <scratch-dir>:
-#   cc/settings.json   the env block of <settings.json>, minus ANTHROPIC_BASE_URL and
-#                      ANTHROPIC_CUSTOM_HEADERS, with ANTHROPIC_BASE_URL set to the test proxy's
+#   cc/settings.json   the env block of <settings.json>, minus ANTHROPIC_BASE_URL,
+#                      ANTHROPIC_CUSTOM_HEADERS and the proxy and CA variables (HTTPS_PROXY,
+#                      HTTP_PROXY, ALL_PROXY, SSL_CERT_FILE, NODE_EXTRA_CA_CERTS and the like, so
+#                      a local forward proxy cannot rewrite the session), with ANTHROPIC_BASE_URL set to the test proxy's
 #                      Anthropic route, http://127.0.0.1:<port>/anthropic. So the session never
 #                      reaches a production context-guru service or anyone's own proxy. Also the
 #                      model, and apiKeyHelper when the source has one.
@@ -42,6 +44,14 @@ if not up:
     sys.exit("the env block has no %s" % upvar)
 for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"):
     env.pop(k, None)
+# A forward proxy (such as Cortex) and its CA would rewrite the session's requests. Same for the
+# other CA-bundle variables: they only exist to trust that proxy.
+proxy_keys = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy",
+              "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+              "GIT_SSL_CAINFO")
+dropped = [k for k in proxy_keys if env.pop(k, None) is not None]
+if dropped:
+    print("dropped proxy and CA keys: %s (values not printed)" % ", ".join(dropped))
 env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:%s/anthropic" % port
 out = {"env": env, "model": model}
 if cfg.get("apiKeyHelper"):

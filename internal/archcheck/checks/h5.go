@@ -19,7 +19,7 @@ func init() {
 		ID:    "h5",
 		Doc:   `a comment in a host package says the code mirrors, or is kept in sync with, other code`,
 		Mode:  archcheck.Block,
-		Scope: []string{"proxy", "proxyapp", "dash", "cmd/context-guru-proxy"},
+		Scope: archcheck.HostDirs,
 		Run:   runH5,
 	})
 }
