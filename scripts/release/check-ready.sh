@@ -25,6 +25,8 @@
 #     file under docs/data-dependence/ ("Metadata first" in CLAUDE.md), or its body or a comment
 #     holds the line "Data dependence: no feature change" (any case), for a fix or refactor that
 #     changes no feature. A feature outside components/ is not detected: the owner judges it.
+#   - the PR body has no close keyword in a negation ("does not close #N": GitHub closes the issue
+#     anyway), by scripts/dev/pr-hygiene.sh --body-only;
 # It does NOT check for a behavior change. The integrator reads the diff for that, and needs a
 # human developer's yes in words (RELEASING.md, step 2).
 #
@@ -149,6 +151,18 @@ esac
 unsigned=$(api "the commits" api --paginate "repos/$repo/pulls/$pr/commits" \
   --jq '.[] | select(.commit.message | test("Signed-off-by: ") | not) | .sha[0:12]')
 [ -z "$unsigned" ] || no "commits with no Signed-off-by: $(tr '\n' ' ' <<<"$unsigned")"
+
+# A close keyword in a negation closes the issue on merge (#1370 closed #1303). Items 1 to 3 of
+# pr-hygiene.sh (go.mod pseudo-versions, binaries, trailers) run in CI, workflow pr-hygiene.
+hb=$(mktemp); trap 'rm -f "$hb"' EXIT
+jq -r '.body // ""' <<<"$pj" > "$hb"
+hy=$("$here/../dev/pr-hygiene.sh" --body-only --body-file "$hb" 2>"$hb.err") && hrc=0 || hrc=$?
+case $hrc in
+  0) echo "pr body: no close keyword in a negation" ;;
+  1) no "$(grep '^FAIL' <<<"$hy" | tr '\n' ' ')" ;;
+  *) echo "ERROR: pr-hygiene.sh failed (exit $hrc): $(cat "$hb.err")" >&2; rm -f "$hb.err"; exit 2 ;;
+esac
+rm -f "$hb.err"
 
 # Data dependence: a PR that adds or changes a feature edits that feature's row file
 # (CLAUDE.md, "Metadata first"). Only component code is detected here; a fix or refactor that
