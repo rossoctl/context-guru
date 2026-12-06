@@ -25,13 +25,23 @@ That location is outside the worktree's writable sandbox. Commands that update G
 `approvals_reviewer = "auto_review"` is configured while the gateway cannot serve the exact
 `codex-auto-review` model, escalation fails with HTTP 403 before the command runs.
 
-The user-level fix is to remove that setting from `~/.codex/config.toml`, or set:
+There are two user-level fixes. Restart Codex after either one.
 
-```toml
-approvals_reviewer = "user"
-```
+1. Best: keep auto-review and name a model the gateway serves. In the file that
+   `model_catalog_json` points to, add `auto_review_model_override` to the entry of the main model:
 
-Then restart Codex. Do not modify user configuration unless the user explicitly asks.
+   ```json
+   { "slug": "azure/gpt-6-sol", "auto_review_model_override": "azure/gpt-6-luna" }
+   ```
+
+   Use a model your gateway serves. The base URL and the key stay the same.
+2. Or turn auto-review off in `~/.codex/config.toml`:
+
+   ```toml
+   approvals_reviewer = "user"
+   ```
+
+The `$context-guru-doctor` skill warns when auto-review is on and the entry has no override. Do not modify user configuration unless the user explicitly asks.
 
 #### Safe fallback for creating or updating a PR
 

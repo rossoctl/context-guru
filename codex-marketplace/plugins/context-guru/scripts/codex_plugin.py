@@ -778,6 +778,62 @@ def session_start_hook(_args):
     return 0
 
 
+def _top_level_values(path, names):
+    """Read top-level string keys of a TOML file. Stops at the first table header."""
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return {}
+    found = {}
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            break
+        key, separator, value = stripped.partition("=")
+        key = key.strip()
+        if not separator or key not in names:
+            continue
+        value = value.split(" #")[0].strip()
+        if len(value) >= 2 and value[0] == value[-1] == "'":
+            found[key] = value[1:-1]
+            continue
+        try:
+            found[key] = json.loads(value)
+        except (ValueError, TypeError):
+            pass
+    return found
+
+
+def _catalog_entries(path):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("models", [])
+    return [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+
+
+def auto_review_model_gap():
+    """Return True when auto-review would ask for a model the gateway may not serve.
+
+    That is: approvals_reviewer is "auto_review" and the current model's catalog entry has no
+    auto_review_model_override. Reads local files only.
+    """
+    values = _top_level_values(main_config(), {"approvals_reviewer", "model", "model_catalog_json"})
+    if values.get("approvals_reviewer") != "auto_review":
+        return False
+    catalog = values.get("model_catalog_json")
+    if isinstance(catalog, str) and catalog:
+        path = Path(catalog).expanduser()
+        if not path.is_absolute():
+            path = codex_home() / path
+        for entry in _catalog_entries(path):
+            if values.get("model") in (entry.get("slug"), entry.get("id"), entry.get("name")):
+                return not entry.get("auto_review_model_override")
+    return True
+
+
 def doctor(_args):
     """Read-only checks; each line is name=ok, or name=FAIL fix=<command>."""
     record = read_record()
@@ -800,6 +856,16 @@ def doctor(_args):
     ]
     for name, ok, fix in checks:
         print(f"{name}=ok" if ok else f"{name}=FAIL fix={fix}")
+    # A warning only: it never changes the exit code. It edits no file and uses no network.
+    if auto_review_model_gap():
+        print("auto_review_model=WARN fix=approvals_reviewer is auto_review, and the model's entry in "
+              "the file named by model_catalog_json has no auto_review_model_override. A gateway "
+              "that does not serve codex-auto-review answers 403 and Codex denies the command. "
+              "Set auto_review_model_override on that entry to a model your gateway serves "
+              '(for example "azure/gpt-6-luna"), or set approvals_reviewer = "user" in '
+              f"{main_config()}")
+    else:
+        print("auto_review_model=ok")
     return 0 if all(ok for _, ok, _ in checks[:-1]) else 1
 
 
