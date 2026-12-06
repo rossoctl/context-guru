@@ -43,6 +43,10 @@ import (
 // client version (see docs/tool-search-matrix.md). Any other hash defers nothing.
 var knownDescHashes = map[string]bool{
 	"88033eceb421f1c2": true, // Claude Code, Nov 2026 (109 captures)
+	// Claude Code 2.1.333 and 2.1.334 send a second opener ("... by name in a message from the system"),
+	// chosen per model (Opus 5.5 gets it). The "Query forms" block is the same. Read from 3 captured
+	// 2.1.334 requests (same hash in all 3) and the 2.1.322, 2.1.333 and 2.1.334 bundles (#1652).
+	"2b34428bc5e74743": true,
 }
 
 // AddKnownDescHash marks a description hash as verified. For tests; production adds to the list above.

@@ -1,6 +1,7 @@
 package tooldefer
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -292,5 +293,24 @@ func TestClientProbeVerdict(t *testing.T) {
 	}
 	if ClientProbeVerdict([]byte(`{"content":[{"type":"tool_use","name":"ToolSearch","input":{"query":"x"}}]}`), "ab12") != Fail {
 		t.Fatal("searching again must fail")
+	}
+}
+
+// Claude Code 2.1.333+ sends a new ToolSearch description (#1652). Its select syntax is the same.
+func TestKnownDescHashClaudeCode2133(t *testing.T) {
+	desc, err := os.ReadFile("testdata/toolsearch-desc-2.1.334.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := sjson.SetBytes([]byte(`{"tools":[{"name":"ToolSearch"}]}`), "tools.0.description", string(desc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := DescHash(b)
+	if h != "2b34428bc5e74743" {
+		t.Fatalf("hash = %q", h)
+	}
+	if !KnownDescHash(h) {
+		t.Fatalf("hash %s of a Claude Code 2.1.333+ description is not accepted", h)
 	}
 }
