@@ -24,8 +24,9 @@ import (
 //
 // A divisor held in a named constant is seen: the type checker folds it. The check does not see a
 // divisor held in a variable, a multiplication by 0.25, a shift, a division whose dividend has
-// another name (for example "n/4"), a size read by a method call (x.Len() / 4), a chained division
-// (len(x)/2/2), or a call through a function value. It also does not judge intent: a division by 4 that is not a token estimate (a split of a
+// another name (for example "n/4"), a size read by a method call (x.Len() / 4), a chain where no
+// single step divides by 3, 3.5 or 4 (such as len(x)/2/2), or a call through a function value.
+// It also does not judge intent: a division by 4 that is not a token estimate (a split of a
 // budget, a quarter of a window) can match when its dividend is named like a size.
 func init() {
 	archcheck.Register(archcheck.Check{
