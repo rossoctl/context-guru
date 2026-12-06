@@ -42,7 +42,9 @@ func init() {
 // It matches the host list of internal/boundary (hostPackages) for these directories only. It is
 // stricter than boundary on purpose for internal/modelinfo/litellm, models/litellm and
 // dispatch/dispatchtest: boundary treats them as hosts because they send requests, but they are
-// not hosts of the client rules, so c2 judges them as library code. A library package that must
+// not hosts of the client rules, so c2 judges them as library code. The list is not
+// archcheck.HostDirs: that list is the hosts of CLAUDE.md only (cmd/context-guru-proxy, not all of
+// cmd), and c2 also excludes examples, all of cmd, and agent. A library package that must
 // read a header takes the agent.Client value from its host instead.
 var c2Excluded = []string{"proxy", "proxyapp", "dash", "cmd", "examples", "agent"}
 
