@@ -2,6 +2,8 @@ package checks
 
 import (
 	"go/ast"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +26,11 @@ import (
 //
 // Not library packages, and not checked: the host packages, cmd/, examples/ and internal/archcheck.
 // Test files are not read.
+//
+// The check cannot see a chain through an exempt package. A library package that imports
+// cmd/tool, which imports a host, gets no finding: cmd/tool exports no fact. The same holds for
+// examples/ and internal/archcheck. Go forbids an import of a main package, and no library package
+// imports one of the other exempt directories today.
 func init() {
 	archcheck.Register(archcheck.Check{
 		ID:        "h8",
@@ -58,14 +65,27 @@ func isHostDir(dir string) bool { return underDir(dir, archcheck.HostDirs) }
 // exemptDirs are not library packages and not hosts, and the check leaves them out.
 var exemptDirs = []string{"cmd", "examples", "internal/archcheck"}
 
-// skipH8 leaves out the packages that are not library packages: a package outside the module (the
-// first path element has a dot), a host package, and the exempt directories.
-func skipH8(pkgPath string) bool {
-	dir := archcheck.RelDir(pkgPath)
+// skipH8 leaves out the packages that are not library packages: a package of the standard
+// library or of another module, a host package, and the exempt directories.
+func skipH8(pass *analysis.Pass) bool {
+	dir := archcheck.RelDir(pass.Pkg.Path())
 	if first, _, _ := strings.Cut(dir, "/"); strings.Contains(first, ".") {
+		return true // another module: the first element of its path has a dot
+	}
+	if isHostDir(dir) || underDir(dir, exemptDirs) {
 		return true
 	}
-	return isHostDir(dir) || underDir(dir, exemptDirs)
+	return inGoroot(pass)
+}
+
+// inGoroot says that the files of the package are in the standard library. The standard library
+// has no dot in its paths, as the testdata packages have none, so the path cannot tell them apart.
+func inGoroot(pass *analysis.Pass) bool {
+	if len(pass.Files) == 0 {
+		return false
+	}
+	root := filepath.Join(runtime.GOROOT(), "src") + string(filepath.Separator)
+	return strings.HasPrefix(pass.Fset.Position(pass.Files[0].Pos()).Filename, root)
 }
 
 func runH8(pass *analysis.Pass, file *ast.File) []archcheck.Finding {

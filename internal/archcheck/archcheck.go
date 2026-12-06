@@ -75,9 +75,9 @@ type Check struct {
 	Tests bool
 	// Run returns the raw findings of one file.
 	Run func(pass *analysis.Pass, file *ast.File) []Finding
-	// Skip, if set, says that a package is out of the check. It gets the package path. It runs
-	// before Scope, so a check with no Scope can leave out the packages outside the module.
-	Skip func(pkgPath string) bool
+	// Skip, if set, says that a package is out of the check. It runs before Scope, so a check with
+	// no Scope can leave out the packages outside the module. Skip must not report or export.
+	Skip func(pass *analysis.Pass) bool
 	// FactTypes lists the fact types of the check. A check that sets Export needs it. Go's vet
 	// then also runs the check on the dependencies of a package, to compute their facts.
 	FactTypes []analysis.Fact
@@ -103,6 +103,11 @@ func Register(c Check) {
 	defer mu.Unlock()
 	if c.ID == "" || c.Run == nil {
 		panic("archcheck: a check needs an ID and a Run function")
+	}
+	if c.Export != nil && len(c.FactTypes) == 0 {
+		// Without FactTypes, vet drops the facts: ImportPackageFact then always fails, and a chain
+		// stops without a message.
+		panic("archcheck: check " + c.ID + " sets Export and needs FactTypes")
 	}
 	if c.ID == markerAnalyzerName {
 		panic("archcheck: the id " + markerAnalyzerName + " is reserved")
@@ -204,7 +209,7 @@ func NewAnalyzer(c Check, base Baseline) *analysis.Analyzer {
 	}
 	countsDir := a.Flags.String("counts", "", "write the per-file counts to this directory and report nothing (used by the update command)")
 	a.Run = func(pass *analysis.Pass) (any, error) {
-		if c.Skip != nil && c.Skip(pass.Pkg.Path()) {
+		if c.Skip != nil && c.Skip(pass) {
 			return nil, nil
 		}
 		dir := RelDir(pass.Pkg.Path())
