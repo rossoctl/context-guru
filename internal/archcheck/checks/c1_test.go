@@ -159,7 +159,7 @@ func TestC1SeesTheAgentPackages(t *testing.T) {
 			case ".git", ".claude", "node_modules", "testdata", "vendor":
 				return filepath.SkipDir
 			}
-			if rel == "agent" || strings.HasPrefix(rel, "agent/") || strings.HasPrefix(rel, "bin") {
+			if rel == "agent" || strings.HasPrefix(rel, "agent/") || rel == "bin" || strings.HasPrefix(rel, "bin/") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -185,5 +185,39 @@ func TestC1SeesTheAgentPackages(t *testing.T) {
 		if got := raw[file]; got < want {
 			t.Errorf("%s: the scan finds %d, the baseline lists %d: the check does not see this file", file, got, want)
 		}
+	}
+}
+
+// TestC1GeneratedFilesAreNotSignals builds the index of the testdata tree. A generated file is
+// skipped, and an ordinary file is read.
+func TestC1GeneratedFilesAreNotSignals(t *testing.T) {
+	root, err := filepath.Abs("testdata/src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// c1BuildIndex reads root/agent/<client>.
+	text, err := c1BuildIndex(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "x-generated-only-header") {
+		t.Error("a string of a generated file is in the index")
+	}
+	if !strings.Contains(text, "x-fake-session-id") {
+		t.Error("the index lacks the string of an ordinary file")
+	}
+}
+
+// TestC1ImportsOnly drops the import spec nodes and nothing else: a literal that equals an import
+// path, elsewhere in the same file, stays.
+func TestC1ImportsOnly(t *testing.T) {
+	src := "package p\nimport \"net/http\"\nvar a = \"net/http\"\nvar b = http.StatusOK\n"
+	f, err := parser.ParseFile(token.NewFileSet(), "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lits := c1Literals(f)
+	if len(lits) != 1 || lits[0].Value != `"net/http"` {
+		t.Fatalf("got %d literals, want the one in var a", len(lits))
 	}
 }

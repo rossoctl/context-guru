@@ -32,6 +32,14 @@ import (
 //     that the index lacks, so "make archcheck" fails before a stale index can hide a leak;
 //   - TestC1IndexIsFresh compares the index with the tree, in both directions.
 //
+// The marker "//arch:ok c1 <reason>" works outside agent/, where a hit is reported. It does not keep
+// a string of an agent file out of the index. To exempt such a string, add it to c1Skip, with a
+// reason.
+//
+// What C1 does not find: a string that two clients share names only one client in the report (the
+// first by client and file). A client string written only outside agent/ is not a signal, because
+// no agent file holds it.
+//
 // Why an index and not a read of agent/ at analysis time: vet caches the result of a package by
 // its own files and imports. A read of another directory would be invisible to the cache, and the
 // result would depend on stale data. The embedded index is part of the vettool binary, and the
@@ -139,17 +147,6 @@ func c1FileSignals(f *ast.File) map[string]*ast.BasicLit {
 	return out
 }
 
-// c1Dir is the module-relative directory of a package path.
-func c1Dir(pkgPath string) string {
-	p := pkgPath
-	if i := strings.Index(p, " ["); i >= 0 {
-		p = p[:i]
-	}
-	p = strings.TrimSuffix(p, "_test")
-	p = strings.TrimPrefix(p, "github.com/rossoctl/context-guru")
-	return strings.TrimPrefix(p, "/")
-}
-
 // c1AgentClient returns the client directory when dir is agent/<client> or below it.
 func c1AgentClient(dir string) (string, bool) {
 	rest, ok := strings.CutPrefix(dir, "agent/")
@@ -247,7 +244,7 @@ func c1Current() *c1Index {
 }
 
 func runC1(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
-	return c1Scan(c1Dir(pass.Pkg.Path()), file)
+	return c1Scan(archcheck.RelDir(pass.Pkg.Path()), file)
 }
 
 // c1Scan is the check on one file of the package in module-relative directory dir.
@@ -315,7 +312,7 @@ func c1BuildIndex(root string) (string, error) {
 			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
-			f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+			f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ParseComments)
 			if err != nil {
 				return err
 			}

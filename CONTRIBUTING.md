@@ -78,11 +78,6 @@ Each check has:
 Lower or regenerate a baseline after you fix findings: `make archcheck-update`. Read the diff of the
 baseline files. Every number must go down or stay.
 
-Check **C1** finds a client string (a header, tool name, marker or prompt phrase) outside the agent
-packages. It reads an index of the strings of `agent/<client>/`, `internal/archcheck/checks/c1_signals.txt`.
-`make archcheck-update` rewrites the index. `make archcheck` fails when an agent package has a string
-that the index lacks.
-
 Add a check: add **one file** in `internal/archcheck/checks/` that calls `archcheck.Register` in
 `init` (see `h5.go`), and tests (see `h5_test.go` and `testdata/`). A check with no baseline file
 has an empty baseline. Create `internal/archcheck/baseline/<id>.txt` with `make archcheck-update`. Start a new check
