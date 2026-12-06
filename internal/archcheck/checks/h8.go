@@ -60,8 +60,6 @@ func underDir(dir string, prefixes []string) bool {
 	return false
 }
 
-func isHostDir(dir string) bool { return underDir(dir, archcheck.HostDirs) }
-
 // exemptDirs are not library packages and not hosts, and the check leaves them out.
 var exemptDirs = []string{"cmd", "examples", "internal/archcheck"}
 
@@ -72,7 +70,7 @@ func skipH8(pass *analysis.Pass) bool {
 	if first, _, _ := strings.Cut(dir, "/"); strings.Contains(first, ".") {
 		return true // another module: the first element of its path has a dot
 	}
-	if isHostDir(dir) || underDir(dir, exemptDirs) {
+	if archcheck.IsHostDir(dir) || underDir(dir, exemptDirs) {
 		return true
 	}
 	return inGoroot(pass)
@@ -97,7 +95,7 @@ func runH8(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 			continue
 		}
 		dir := archcheck.RelDir(path)
-		if isHostDir(dir) {
+		if archcheck.IsHostDir(dir) {
 			out = append(out, archcheck.Finding{
 				Pos:  spec.Pos(),
 				Msg:  "a library package imports host package " + dir + " (" + self + " -> " + dir + ")",

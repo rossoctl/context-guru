@@ -52,6 +52,17 @@ const modulePath = "github.com/rossoctl/context-guru"
 // proxy"). A check that works on host code uses them as its Scope.
 var HostDirs = []string{"proxy", "proxyapp", "dash", "cmd/context-guru-proxy"}
 
+// IsHostDir reports whether a module-relative directory is a host directory or lies under one.
+// "proxyish" is not under "proxy".
+func IsHostDir(dir string) bool {
+	for _, h := range HostDirs {
+		if dir == h || strings.HasPrefix(dir, h+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // Finding is one raw hit of a check, before markers and the baseline apply.
 type Finding struct {
 	Pos token.Pos

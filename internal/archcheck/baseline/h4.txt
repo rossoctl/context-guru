@@ -1,0 +1,14 @@
+# archcheck baseline for the "h4" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
+dash/adaptcompaction.go 7
+dash/adapttools.go 9
+dash/compactepisode.go 2
+dash/event.go 3
+dash/keepalive.go 8
+dash/kvcachesim.go 1
+dash/readvalue.go 10
+dash/replaycap.go 4
+dash/summarizeattr.go 2
+dash/sweepattr.go 1
+proxy/adaptcache.go 1
+proxy/campaign.go 1

@@ -285,3 +285,14 @@ func TestSkipFactTypesAndExportHooks(t *testing.T) {
 		t.Fatalf("Export must run for a package with no finding, got %v", exported)
 	}
 }
+
+func TestIsHostDir(t *testing.T) {
+	for dir, want := range map[string]bool{
+		"proxy": true, "proxy/sub": true, "proxyapp": true, "dash/ui": true, "cmd/context-guru-proxy": true,
+		"proxyish": false, "dashboard": false, "cmd": false, "cmd/gen-datadep": false, "agent": false, "": false,
+	} {
+		if got := IsHostDir(dir); got != want {
+			t.Errorf("IsHostDir(%q) = %v, want %v", dir, got, want)
+		}
+	}
+}

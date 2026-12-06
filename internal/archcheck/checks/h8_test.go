@@ -130,20 +130,20 @@ func h8ScanTree(root string) (h8Stats, error) {
 			for _, spec := range f.Imports {
 				s.libImports++
 				p, _ := strconv.Unquote(spec.Path.Value)
-				if isHostDir(archcheck.RelDir(p)) {
+				if archcheck.IsHostDir(archcheck.RelDir(p)) {
 					s.raw[filepath.ToSlash(rel)]++
 				}
 			}
 			return nil
 		}
-		if isHostDir(dir) {
+		if archcheck.IsHostDir(dir) {
 			s.hostFiles++
 			for _, spec := range f.Imports {
 				p, _ := strconv.Unquote(spec.Path.Value)
 				if !strings.HasPrefix(p, h8Mod+"/") {
 					continue
 				}
-				if isHostDir(archcheck.RelDir(p)) {
+				if archcheck.IsHostDir(archcheck.RelDir(p)) {
 					s.hostToHost++
 				} else {
 					s.hostToLib++
