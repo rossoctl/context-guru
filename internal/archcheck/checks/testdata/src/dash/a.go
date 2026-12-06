@@ -8,7 +8,7 @@ import "time"
 //   keepalive MaxOverrideIdle time.Duration 290s
 //   keepalive ManualPingMinGap time.Duration 30s
 //   components ModeObserve string "observe"
-//   components Limit int 1234
+//   components PageRows int 1234
 
 // True hits.
 const maxSessionsCopy = 50000 // want `maxSessionsCopy = 50000 copies keepalive.MaxSessions; use the library constant`
