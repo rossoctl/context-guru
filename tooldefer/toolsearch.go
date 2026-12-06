@@ -46,6 +46,7 @@ var knownDescHashes = map[string]bool{
 	// Claude Code 2.1.333 and 2.1.334 send a second opener ("... by name in a message from the system"),
 	// chosen per model (Opus 5.5 gets it). The "Query forms" block is the same. Read from 3 captured
 	// 2.1.334 requests (same hash in all 3) and the 2.1.322, 2.1.333 and 2.1.334 bundles (#1652).
+	// Claude Code 2.1.337 sends the same hash. The live select: probe passed on 2.1.337, Opus 5.5 (#1661).
 	"2b34428bc5e74743": true,
 }
 

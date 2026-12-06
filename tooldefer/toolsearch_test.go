@@ -297,6 +297,7 @@ func TestClientProbeVerdict(t *testing.T) {
 }
 
 // Claude Code 2.1.333+ sends a new ToolSearch description (#1652). Its select syntax is the same.
+// The fixture must stay byte-exact, with no trailing newline: the hash covers the exact bytes.
 func TestKnownDescHashClaudeCode2133(t *testing.T) {
 	desc, err := os.ReadFile("testdata/toolsearch-desc-2.1.334.txt")
 	if err != nil {
