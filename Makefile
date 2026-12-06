@@ -98,6 +98,7 @@ archcheck-update: ## Rewrite the c1, h1 and h3 indexes and the archcheck baselin
 	go run ./internal/archcheck/cmd/c1index
 	go run ./internal/archcheck/cmd/h1index
 	go run ./internal/archcheck/cmd/h3index
+	go run ./internal/archcheck/cmd/m1index
 	$(MAKE) archcheck-build
 	$(ARCHCHECK) update
 
