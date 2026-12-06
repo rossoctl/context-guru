@@ -148,12 +148,22 @@ func Identify(h http.Header) Client {
 	return c
 }
 
+// knownLabels are the agent families that label finds in a User-Agent, in match order.
+var knownLabels = []string{"claude-code", "claude-cli", "codex", "cursor", "cline", "aider", "gemini-cli", "bob"}
+
+// ClientNames lists every name a client has as a plain string: the Client.Name constants and the
+// Client.Label families. The vet check c3 (internal/archcheck) builds its list from this function.
+// A test there fails when a Client* constant is missing here.
+func ClientNames() []string {
+	return append([]string{ClientClaude, ClientBob, ClientCodex, ClientOpenCode, ClientPi}, knownLabels...)
+}
+
 // label classifies a User-Agent into an agent family so the dashboard can filter by application.
 // Unknown clients keep their raw first token rather than being lumped into "other": a filter is
 // useless if everything is "other".
 func label(ua string) string {
 	l := strings.ToLower(ua)
-	for _, known := range []string{"claude-code", "claude-cli", "codex", "cursor", "cline", "aider", "gemini-cli", "bob"} {
+	for _, known := range knownLabels {
 		if strings.Contains(l, known) {
 			return known
 		}

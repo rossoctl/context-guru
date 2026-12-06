@@ -98,9 +98,10 @@ archcheck-report: archcheck-build ## Print every finding of the report-mode arch
 	$(ARCHCHECK) report
 
 .PHONY: archcheck-update
-archcheck-update: ## Rewrite the c1 and h1 indexes and the archcheck baselines from the current tree (the baselines may only shrink)
+archcheck-update: ## Rewrite the c1, h1 and h3 indexes and the archcheck baselines from the current tree (the baselines may only shrink)
 	go run ./internal/archcheck/cmd/c1index
 	go run ./internal/archcheck/cmd/h1index
+	go run ./internal/archcheck/cmd/h3index
 	$(MAKE) archcheck-build
 	$(ARCHCHECK) update
 

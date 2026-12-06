@@ -26,7 +26,7 @@ var toy = Check{
 		for _, cg := range f.Comments {
 			for _, c := range cg.List {
 				if strings.Contains(c.Text, "FLAG") {
-					out = append(out, Finding{c.Pos(), "flagged"})
+					out = append(out, Finding{Pos: c.Pos(), Msg: "flagged"})
 				}
 			}
 		}
@@ -259,4 +259,76 @@ func TestRegisterRejectsDuplicates(t *testing.T) {
 		}
 	}()
 	Register(toy)
+}
+
+type toyFact struct{}
+
+func (*toyFact) AFact() {}
+
+func TestRegisterRejectsExportWithoutFactTypes(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Export without FactTypes must panic")
+		}
+	}()
+	c := toy
+	c.ID = "toyexport"
+	c.Export = func(*analysis.Pass, []Finding) {}
+	Register(c)
+}
+
+// TestSkipFactTypesAndExportHooks covers the 3 hooks of a check that works with facts: FactTypes
+// reach the analyzer, Skip leaves a package out of Run and Export, and Export runs once for a
+// package in scope and gets only the findings that no marker covers, with their Data.
+func TestSkipFactTypesAndExportHooks(t *testing.T) {
+	var exported [][]Finding
+	c := toy
+	c.ID = "toyhooks"
+	c.Scope = nil
+	c.FactTypes = []analysis.Fact{new(toyFact)}
+	c.Skip = func(pass *analysis.Pass) bool { return pass.Pkg.Path() == "skipme" }
+	c.Run = func(_ *analysis.Pass, f *ast.File) []Finding {
+		var out []Finding
+		for _, cg := range f.Comments {
+			for _, cm := range cg.List {
+				if strings.Contains(cm.Text, "FLAG") {
+					out = append(out, Finding{Pos: cm.Pos(), Msg: "flagged", Data: cm.Text})
+				}
+			}
+		}
+		return out
+	}
+	c.Export = func(_ *analysis.Pass, kept []Finding) { exported = append(exported, kept) }
+	a := NewAnalyzer(c, Baseline{"other/a.go": 1})
+	if len(a.FactTypes) != 1 {
+		t.Fatalf("the analyzer has %d fact types, want 1", len(a.FactTypes))
+	}
+	src := "package p\n\n//arch:ok toyhooks a reason\n// FLAG covered\nvar a = 1\n\n// FLAG kept\nvar b = 2\n"
+
+	run(t, a, "skipme", map[string]string{"a.go": src})
+	if len(exported) != 0 {
+		t.Fatalf("Export ran for a skipped package: %v", exported)
+	}
+	if got := run(t, a, "other", map[string]string{"a.go": src}); len(got) != 0 {
+		t.Fatalf("the baseline of 1 must pass, got %q", got)
+	}
+	if len(exported) != 1 || len(exported[0]) != 1 || exported[0][0].Data != "// FLAG kept" {
+		t.Fatalf("Export must run once with the one unmarked finding, got %v", exported)
+	}
+	// Export runs for a package with no finding too, so a check can export a fact only when it wants.
+	run(t, a, "other", map[string]string{"a.go": "package p\n"})
+	if len(exported) != 2 || len(exported[1]) != 0 {
+		t.Fatalf("Export must run for a package with no finding, got %v", exported)
+	}
+}
+
+func TestIsHostDir(t *testing.T) {
+	for dir, want := range map[string]bool{
+		"proxy": true, "proxy/sub": true, "proxyapp": true, "dash/ui": true, "cmd/context-guru-proxy": true,
+		"proxyish": false, "dashboard": false, "cmd": false, "cmd/gen-datadep": false, "agent": false, "": false,
+	} {
+		if got := IsHostDir(dir); got != want {
+			t.Errorf("IsHostDir(%q) = %v, want %v", dir, got, want)
+		}
+	}
 }

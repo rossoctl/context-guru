@@ -1,0 +1,2 @@
+# archcheck baseline for the "h8" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
