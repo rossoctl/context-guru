@@ -45,12 +45,12 @@ components	ModeObserve	2	untyped string	"observe"
 components	PageRows	3	int	1234
 `
 
-// TestH1Testdata runs the analyzer with a fake index and an empty baseline. The package "lib" is
+// TestH1Testdata runs the analyzer with a fake index and an empty baseline. The package "outside" is
 // out of scope.
 func TestH1Testdata(t *testing.T) {
 	useH1Index(t, h1FakeIndex)
 	a := archcheck.NewAnalyzer(h1Check(t), archcheck.Baseline{})
-	analysistest.Run(t, analysistest.TestData(), a, "dash", "lib")
+	analysistest.Run(t, analysistest.TestData(), a, "dash", "outside")
 }
 
 // TestH1IndexIsFresh fails when h1_index.txt does not match the library constants of the tree.
