@@ -25,6 +25,13 @@ import (
 //  2. Literals: a cache price multiple (0.1, 1.25, 2.0) or a cache lifetime or ping time (300,
 //     3600, 280, 240, 3360) in arithmetic or in a comparison with a token count, a price or a
 //     duration. Only the package that owns the value may write it.
+//
+// What the detector does not see, besides the list in H4 and A2:
+//
+//   - A compound assignment whose operands have neutral names: x *= 1.25, x /= 300. Only the
+//     arithmetic rule looks at an assignment, and it needs a money word or an accountant type.
+//   - A power-of-ten display factor exempts the whole product chain: a * 100 * b is skipped, also
+//     when b is a price.
 
 const accountantModule = "github.com/rossoctl/accountant"
 
@@ -395,7 +402,9 @@ type literalFamily struct {
 }
 
 // The homes: internal/modelinfo names the cache price multiples (cachefrac.go) and the cache
-// lifetimes (cachelifetime.go); config names the five-minute ping time DefaultKeepAliveIdle=240;
+// lifetimes (cachelifetime.go). That file writes the lifetimes as 5 * time.Minute and time.Hour,
+// so no 300 or 3600 literal is there; the owner rule covers the value, not only the literal.
+// config names the five-minute ping time DefaultKeepAliveIdle=240;
 // kvcache names the simulator ping times DefaultPingIdle=280 s and DefaultPingIdle1h=3360 s.
 var literalFamilies = []literalFamily{
 	{name: "a cache price multiple", values: []float64{0.1, 1.25, 2.0}, floats: true, homes: []string{"internal/modelinfo"}},

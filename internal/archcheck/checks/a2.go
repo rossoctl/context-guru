@@ -24,10 +24,13 @@ import (
 //     a value may write it:
 //     internal/modelinfo for 0.1, 1.25, 2.0, 300 and 3600 (cachefrac.go, cachelifetime.go),
 //     config for 240 (DefaultKeepAliveIdle), kvcache for 280 and 3360 (DefaultPingIdle). No other
-//     package is exempt.
+//     package is exempt. cachelifetime.go writes the lifetimes as 5 * time.Minute and time.Hour,
+//     so no 300 or 3600 literal is there; the owner rule covers the value.
 //
 // It skips the same display formatting as H4. It cannot see a literal that sits behind a named
-// constant of a package that is not the owner, or a price that is computed in SQL.
+// constant of a package that is not the owner, or a price that is computed in SQL. It does not
+// see a compound assignment with a neutral name (x *= 1.25, x /= 300), and a power-of-ten display
+// factor exempts the whole product chain (a * 100 * b).
 func init() {
 	archcheck.Register(archcheck.Check{
 		ID:   "a2",

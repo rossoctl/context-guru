@@ -23,7 +23,9 @@ import (
 //
 // It cannot see integer money (micro-dollars), arithmetic on a value with a neutral name
 // (x * y), arithmetic that passes through a function call that is not in package math, or a
-// formula that a host writes in SQL or JavaScript.
+// formula that a host writes in SQL or JavaScript. It does not see a compound assignment with a
+// neutral name (x *= 1.25, x /= 300). A power-of-ten display factor exempts the whole product
+// chain (a * 100 * b).
 func init() {
 	archcheck.Register(archcheck.Check{
 		ID:    "h4",
