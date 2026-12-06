@@ -1,0 +1,430 @@
+package checks
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/rossoctl/context-guru/internal/archcheck"
+)
+
+// H7 finds a host function that fixes the order of library steps. CLAUDE.md, "What goes in the
+// proxy": the order of the steps around a request (what runs before apply, and what each host must
+// record after the response) is business logic. A host that fixes that order forces every other
+// host (Cortex, bifrost) to copy it.
+//
+// This is a rule of thumb, so the check runs in report mode. It reads non-test files of the host
+// packages (archcheck.HostDirs), with type information. In one function body (a function literal
+// inside it counts as part of it) it finds a chain of library steps:
+//
+//   - A step is a call to a function or method of a library package of this module. A library
+//     package is any package of the module that is not a host package and not under cmd/,
+//     examples/ or internal/archcheck.
+//   - Two steps are linked when the result of the first reaches the second: as an argument, as the
+//     receiver, or through a local variable or a field (a := A(); B(a), or a := A(); b := f(a);
+//     C(b), or x.f = A(); B(x.f)). A host function or a std function between them passes the value
+//     on. A function literal has the value that its return statements give. A new assignment to a
+//     variable cuts the old link.
+//   - A chain is a path of linked steps. The check reports a chain with 3 or more steps from 3 or
+//     more distinct library packages. It reports the best chain of a function once.
+//
+// So fan-out code is not a hit: three independent library calls in a row are not a chain.
+// Two steps in the same package count as two steps, but the 3 packages must differ.
+//
+// A plain HTTP handler is a function with the parameters (http.ResponseWriter, *http.Request).
+// CLAUDE.md allows it to decode the request, call one library function and encode the result. That
+// is up to 3 steps. A handler is a hit only when its chain has 4 or more steps.
+//
+// A step that is a generic helper is not a step. It passes the value on, like a host function
+// does. h7Generic lists the packages and the reason for each.
+//
+// What the check cannot see (false negatives): an order that two host functions share (A in one
+// function, B in the next, linked through a struct field or a channel); a link through a field of
+// a struct that the host stores and reads later; a chain that goes through a function value or an
+// interface of the host (the callee has no fixed package); an order of side effects with no value
+// between the steps (Start(); Wait(); Record()); and a chain that a host function hides in a
+// helper in the same package, because each function is read alone; and a chain longer than the
+// search budget of one function (20000 paths).
+//
+// A false hit to expect: a host that fills a record field by field (snap.A = lib.A(); snap.B =
+// lib.B()) and then passes the record to a library function links all those steps through the
+// record. The handler rule hides most of these, as a /stats handler is one.
+func init() {
+	archcheck.Register(archcheck.Check{
+		ID:    "h7",
+		Doc:   `a host function calls 3 or more library steps in a fixed order (each result feeds the next); move the sequence into a library function`,
+		Mode:  archcheck.Report,
+		Scope: archcheck.HostDirs,
+		Run:   runH7,
+	})
+}
+
+// h7Generic lists the library packages (module-relative) whose calls are not a step, each with the
+// reason. The list comes from reading the calls of the host packages on main.
+//
+// A key is a module-relative directory (the whole package) or "dir.Name" for one function or
+// method, with Name as "Func" or "Type.Method".
+var h7Generic = map[string]string{
+	"internal/logging":        "a logger that travels in a context (With, From). It decides nothing. It showed as a step because the request value that carries the context feeds later calls",
+	"schema":                  "the provider-neutral message types and their accessors (WireFor, IsResponses, TextTokens). It is the data model of every step, not a step",
+	"components.Report.Gate":  "sets a label on a report record that the host fills in itself",
+	"components.Report.GateN": "sets a label and a count on a report record that the host fills in itself",
+}
+
+// h7ExemptDirs are not library packages and not hosts.
+var h7ExemptDirs = []string{"cmd", "examples", "internal/archcheck"}
+
+const h7Module = "github.com/rossoctl/context-guru"
+
+var (
+	h7StdMu    sync.Mutex
+	h7StdCache = map[string]bool{}
+)
+
+// h7InGoroot says that an import path names a package of the standard library.
+func h7InGoroot(path string) bool {
+	h7StdMu.Lock()
+	defer h7StdMu.Unlock()
+	if v, ok := h7StdCache[path]; ok {
+		return v
+	}
+	st, err := os.Stat(filepath.Join(runtime.GOROOT(), "src", filepath.FromSlash(path)))
+	v := err == nil && st.IsDir()
+	h7StdCache[path] = v
+	return v
+}
+
+// h7LibDir returns the module-relative directory of a library package, or "". The path of a
+// package of this module starts with the module path. The testdata packages have a short path
+// with no dot in the first element, and are not in the standard library.
+func h7LibDir(path string) string {
+	var dir string
+	switch {
+	case strings.HasPrefix(path, h7Module+"/"):
+		dir = strings.TrimPrefix(path, h7Module+"/")
+	default:
+		if first, _, _ := strings.Cut(path, "/"); strings.Contains(first, ".") || h7InGoroot(path) {
+			return ""
+		}
+		dir = path
+	}
+	if archcheck.IsHostDir(dir) {
+		return ""
+	}
+	for _, e := range h7ExemptDirs {
+		if dir == e || strings.HasPrefix(dir, e+"/") {
+			return ""
+		}
+	}
+	return dir
+}
+
+// h7Step is one library call.
+type h7Step struct {
+	id     int
+	pos    token.Pos
+	dir    string // the library package
+	name   string // "pkg.Func" or "pkg.Type.Method"
+	inputs []int  // the steps whose result reaches this one
+}
+
+type h7Walker struct {
+	pass  *analysis.Pass
+	steps []*h7Step
+	memo  map[*ast.CallExpr][]int
+	taint map[types.Object][]int
+	// ret collects the steps that reach a return value of the function literal being read.
+	ret []int
+}
+
+func h7Union(sets ...[]int) []int {
+	var out []int
+	seen := map[int]bool{}
+	for _, s := range sets {
+		for _, v := range s {
+			if !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
+// stmts walks the statements of a body in source order. It evaluates each expression once.
+func (w *h7Walker) stmts(n ast.Node) {
+	ast.Inspect(n, func(c ast.Node) bool {
+		switch s := c.(type) {
+		case *ast.AssignStmt:
+			var rhs [][]int
+			for _, r := range s.Rhs {
+				rhs = append(rhs, w.eval(r))
+			}
+			for _, l := range s.Lhs {
+				w.evalLHS(l)
+			}
+			for i, l := range s.Lhs {
+				src := h7Union(rhs...)
+				if len(s.Lhs) == len(s.Rhs) {
+					src = rhs[i]
+				}
+				w.assign(l, src, s.Tok == token.ASSIGN || s.Tok == token.DEFINE)
+			}
+			return false
+		case *ast.ValueSpec:
+			var rhs [][]int
+			for _, r := range s.Values {
+				rhs = append(rhs, w.eval(r))
+			}
+			for i, l := range s.Names {
+				src := h7Union(rhs...)
+				if len(s.Names) == len(s.Values) {
+					src = rhs[i]
+				}
+				w.assign(l, src, true)
+			}
+			return false
+		case *ast.ReturnStmt:
+			for _, r := range s.Results {
+				w.ret = h7Union(w.ret, w.eval(r))
+			}
+			return false
+		case *ast.RangeStmt:
+			src := w.eval(s.X)
+			if s.Key != nil {
+				w.assign(s.Key, src, false)
+			}
+			if s.Value != nil {
+				w.assign(s.Value, src, false)
+			}
+			w.stmts(s.Body)
+			return false
+		case ast.Expr:
+			w.eval(s)
+			return false
+		}
+		return true
+	})
+}
+
+func (w *h7Walker) evalLHS(l ast.Expr) {
+	if _, ok := l.(*ast.Ident); !ok {
+		w.eval(l)
+	}
+}
+
+func (w *h7Walker) assign(l ast.Expr, src []int, overwrite bool) {
+	var obj types.Object
+	switch x := l.(type) {
+	case *ast.Ident:
+		obj = w.pass.TypesInfo.ObjectOf(x)
+	case *ast.SelectorExpr:
+		// a field write: x.f = A(). The value flows into x.
+		if id, ok := x.X.(*ast.Ident); ok {
+			obj = w.pass.TypesInfo.ObjectOf(id)
+			overwrite = false
+		}
+	}
+	if obj == nil {
+		return
+	}
+	if overwrite {
+		w.taint[obj] = src
+	} else {
+		w.taint[obj] = h7Union(w.taint[obj], src)
+	}
+}
+
+// eval returns the steps whose result reaches the value of an expression.
+func (w *h7Walker) eval(e ast.Expr) []int {
+	switch x := e.(type) {
+	case nil:
+		return nil
+	case *ast.Ident:
+		return w.taint[w.pass.TypesInfo.ObjectOf(x)]
+	case *ast.FuncLit:
+		// The value of a literal is what its body returns: a call of the literal yields it.
+		saved := w.ret
+		w.ret = nil
+		w.stmts(x.Body)
+		out := w.ret
+		w.ret = saved
+		return out
+	case *ast.CallExpr:
+		return w.call(x)
+	}
+	var out []int
+	ast.Inspect(e, func(c ast.Node) bool {
+		if c == e {
+			return true
+		}
+		if ce, ok := c.(ast.Expr); ok {
+			out = h7Union(out, w.eval(ce))
+			return false
+		}
+		return true
+	})
+	return out
+}
+
+func (w *h7Walker) call(c *ast.CallExpr) []int {
+	if v, ok := w.memo[c]; ok {
+		return v
+	}
+	w.memo[c] = nil // a guard against a cycle
+	in := w.eval(c.Fun)
+	for _, a := range c.Args {
+		in = h7Union(in, w.eval(a))
+	}
+	out := in
+	if fn, ok := typeutil.Callee(w.pass.TypesInfo, c).(*types.Func); ok && fn.Pkg() != nil {
+		if dir := h7LibDir(fn.Pkg().Path()); dir != "" && !h7IsGeneric(dir, fn) {
+			s := &h7Step{id: len(w.steps), pos: c.Pos(), dir: dir, name: h7Name(fn), inputs: in}
+			w.steps = append(w.steps, s)
+			out = []int{s.id}
+		}
+	}
+	w.memo[c] = out
+	return out
+}
+
+func h7IsGeneric(dir string, fn *types.Func) bool {
+	if h7Generic[dir] != "" {
+		return true
+	}
+	name := h7Name(fn)
+	_, rest, _ := strings.Cut(name, ".") // drop the package name
+	return h7Generic[dir+"."+rest] != ""
+}
+
+func h7Name(fn *types.Func) string {
+	name := fn.Name()
+	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+		t := sig.Recv().Type()
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		if n, ok := t.(*types.Named); ok {
+			name = n.Obj().Name() + "." + name
+		}
+	}
+	return fn.Pkg().Name() + "." + name
+}
+
+// h7IsHandler says that a function has the parameters (http.ResponseWriter, *http.Request).
+func h7IsHandler(pass *analysis.Pass, ft *ast.FuncType) bool {
+	if ft.Params == nil {
+		return false
+	}
+	var types_ []string
+	for _, f := range ft.Params.List {
+		t := pass.TypesInfo.TypeOf(f.Type)
+		if t == nil {
+			return false
+		}
+		n := len(f.Names)
+		if n == 0 {
+			n = 1
+		}
+		for i := 0; i < n; i++ {
+			types_ = append(types_, t.String())
+		}
+	}
+	return len(types_) == 2 && types_[0] == "net/http.ResponseWriter" && types_[1] == "*net/http.Request"
+}
+
+// h7BestChain returns the best chain of the steps: the most distinct packages, then the fewest
+// steps. It needs at least minPkgs distinct packages and minSteps steps.
+func h7BestChain(steps []*h7Step, minSteps, minPkgs int) []*h7Step {
+	var best []*h7Step
+	bestPkgs := 0
+	budget := 20000
+	var walk func(s *h7Step, path []*h7Step)
+	walk = func(s *h7Step, path []*h7Step) {
+		if budget <= 0 {
+			return
+		}
+		budget--
+		path = append(path, s)
+		if len(s.inputs) == 0 {
+			if len(path) >= minSteps {
+				pk := map[string]bool{}
+				for _, p := range path {
+					pk[p.dir] = true
+				}
+				if len(pk) >= minPkgs && (len(pk) > bestPkgs || (len(pk) == bestPkgs && len(path) < len(best))) {
+					bestPkgs = len(pk)
+					best = append([]*h7Step(nil), path...)
+				}
+			}
+			return
+		}
+		for _, in := range s.inputs {
+			walk(steps[in], path)
+		}
+	}
+	for _, s := range steps {
+		walk(s, nil)
+	}
+	// reverse: the path was built from the last step back to the first
+	for i, j := 0, len(best)-1; i < j; i, j = i+1, j-1 {
+		best[i], best[j] = best[j], best[i]
+	}
+	return best
+}
+
+func runH7(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
+	var out []archcheck.Finding
+	for _, d := range file.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
+		}
+		w := &h7Walker{pass: pass, memo: map[*ast.CallExpr][]int{}, taint: map[types.Object][]int{}}
+		w.stmts(fd.Body)
+		minSteps := 3
+		if h7IsHandler(pass, fd.Type) {
+			minSteps = 4
+		}
+		chain := h7BestChain(w.steps, minSteps, 3)
+		if chain == nil {
+			continue
+		}
+		names := make([]string, len(chain))
+		for i, s := range chain {
+			names[i] = s.name
+		}
+		out = append(out, archcheck.Finding{
+			Pos: fd.Name.Pos(),
+			Msg: h7FuncName(fd) + " runs library steps " + strings.Join(names, " -> ") + " in a fixed order; move the sequence into a library function so every host gets it",
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Pos < out[j].Pos })
+	return out
+}
+
+func h7FuncName(fd *ast.FuncDecl) string {
+	if fd.Recv == nil || len(fd.Recv.List) == 0 {
+		return fd.Name.Name
+	}
+	t := fd.Recv.List[0].Type
+	if s, ok := t.(*ast.StarExpr); ok {
+		t = s.X
+	}
+	if ix, ok := t.(*ast.IndexExpr); ok {
+		t = ix.X
+	}
+	if id, ok := t.(*ast.Ident); ok {
+		return id.Name + "." + fd.Name.Name
+	}
+	return fd.Name.Name
+}
