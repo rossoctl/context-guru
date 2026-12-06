@@ -1,0 +1,22 @@
+# archcheck index of internal packages for the h6 check. Generated.
+# Regenerate: make archcheck-update
+internal/boundary	host-only
+internal/buildinfo	host-only
+internal/coref	public
+internal/datadep	host-only
+internal/deferred	public
+internal/extract	public
+internal/inbandtest	host-only
+internal/logging	public
+internal/modelinfo	public
+internal/modelinfo/litellm	public
+internal/modelinfo/modelinfotest	host-only
+internal/modelinfo/ratefilltest	host-only
+internal/record	host-only
+internal/redact	public
+internal/skills	public
+internal/testutil	host-only
+internal/testutil/testdb	host-only
+internal/timingguard	host-only
+internal/tokens	public
+internal/treesitter	public
