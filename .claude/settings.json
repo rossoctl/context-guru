@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'r=$(git rev-parse --show-toplevel 2>/dev/null) && [ -x \"$r/scripts/dev/archcheck-stop.sh\" ] && exec \"$r/scripts/dev/archcheck-stop.sh\"; exit 0'",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

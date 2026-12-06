@@ -44,6 +44,45 @@ The test `internal/timingguard` fails when a test file gains one of these patter
 
     go test ./internal/timingguard -run TestTestTiming -update
 
+## Architecture checks
+
+`internal/archcheck` holds Go analyzers that check the architecture rules of `CLAUDE.md`. Today
+one check ships: **H5**. It finds a comment in a host package (`proxy`, `proxyapp`, `dash`,
+`cmd/context-guru-proxy`) that says the code "mirrors" or "keeps in sync with" other code. Call
+that code instead.
+
+Run it:
+
+- `make archcheck` runs it. `make lint` runs it too, so CI runs it in the `lint-build` job.
+- The pre-commit hook `archcheck` runs it.
+- In a Claude Code session in this repo, a Stop hook (`scripts/dev/archcheck-stop.sh`) runs it on
+  the changed Go packages. A finding holds the turn one time. Benchmark and capture runs set
+  `CG_ARCHCHECK_OFF=1`, and the hook then does nothing.
+
+Each check has:
+
+- **A mode.** `Report` prints findings and never fails. `Block` fails on a finding above the baseline.
+- **A baseline**, `internal/archcheck/baseline/<id>.txt`: the count of known findings per file. A
+  count above the baseline fails. A count below it also fails, until you lower the baseline. So the
+  baseline only shrinks. Never raise it by hand to pass a PR. A raise needs a human approval.
+- **An exception marker.** For a deliberate case, put this comment on the same line or the line
+  above (in a doc comment block, anywhere in the block):
+
+  ```go
+  //arch:ok <check-id> <reason>
+  ```
+
+  The id must name a check. The reason must not be empty. A wrong id or an empty reason is a
+  finding itself, and it exempts nothing.
+
+Lower or regenerate a baseline after you fix findings: `make archcheck-update`. Read the diff of the
+baseline files. Every number must go down or stay.
+
+Add a check: add **one file** in `internal/archcheck/checks/` that calls `archcheck.Register` in
+`init` (see `h5.go`), and tests (see `h5_test.go` and `testdata/`). A check with no baseline file
+has an empty baseline. Create `internal/archcheck/baseline/<id>.txt` with `make archcheck-update`. Start a new check
+in `Report` mode, and move it to `Block` when its baseline is in place. No shared file needs an edit.
+
 ## Pull requests
 
 Use conventional-commit titles (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`).

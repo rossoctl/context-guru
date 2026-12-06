@@ -1,0 +1,13 @@
+# archcheck baseline for the "h5" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
+dash/api.go 1
+dash/capture.go 1
+dash/kvcacheapi.go 1
+dash/kvcacheholdout.go 1
+dash/metrics_export.go 1
+dash/strategymeta.go 1
+proxy/keepalive.go 1
+proxy/proxy.go 1
+proxy/usage.go 1
+proxyapp/eventsexport/eventsexport.go 2
+proxyapp/main_run.go 1
