@@ -56,6 +56,9 @@ func TestA3SeesTheModule(t *testing.T) {
 	var files int
 	raw := map[string]int{}
 	for _, p := range pkgs {
+		for _, e := range p.Errors {
+			t.Logf("package %s: %v", p.PkgPath, e)
+		}
 		if p.Types == nil || p.TypesInfo == nil {
 			continue
 		}

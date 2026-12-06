@@ -22,9 +22,10 @@ import (
 //     float64(n)/4, (bytes+3)/4;
 //  2. any reference to BilledDeltaFactor from a package other than the one that defines it.
 //
-// It does not see a divisor held in a constant or variable, a multiplication by 0.25, a shift,
-// a division whose dividend has another name (for example "n/4"), or a call through a function
-// value. It also does not judge intent: a division by 4 that is not a token estimate (a split of a
+// A divisor held in a named constant is seen: the type checker folds it. The check does not see a
+// divisor held in a variable, a multiplication by 0.25, a shift, a division whose dividend has
+// another name (for example "n/4"), a size read by a method call (x.Len() / 4), a chained division
+// (len(x)/2/2), or a call through a function value. It also does not judge intent: a division by 4 that is not a token estimate (a split of a
 // budget, a quarter of a window) can match when its dividend is named like a size.
 func init() {
 	archcheck.Register(archcheck.Check{
@@ -113,11 +114,11 @@ func runA3(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 		switch n := n.(type) {
 		case *ast.BinaryExpr:
 			if n.Op == token.QUO && a3Divisor(info, n.Y) && a3Dividend(info, n.X) {
-				out = append(out, archcheck.Finding{Pos: n.Pos(), Msg: a3Text(pass, n) + " estimates tokens by a fixed divisor; use the accountant's live request ratio"})
+				out = append(out, archcheck.Finding{Pos: n.Pos(), Msg: a3Text(n) + " estimates tokens by a fixed divisor; use the accountant's live request ratio"})
 			}
 		case *ast.AssignStmt:
 			if n.Tok == token.QUO_ASSIGN && len(n.Lhs) == 1 && len(n.Rhs) == 1 && a3Divisor(info, n.Rhs[0]) && a3Dividend(info, n.Lhs[0]) {
-				out = append(out, archcheck.Finding{Pos: n.Pos(), Msg: a3Text(pass, n.Lhs[0]) + " /= " + a3Text(pass, n.Rhs[0]) + " estimates tokens by a fixed divisor; use the accountant's live request ratio"})
+				out = append(out, archcheck.Finding{Pos: n.Pos(), Msg: a3Text(n.Lhs[0]) + " /= " + a3Text(n.Rhs[0]) + " estimates tokens by a fixed divisor; use the accountant's live request ratio"})
 			}
 		case *ast.Ident:
 			if n.Name != "BilledDeltaFactor" {
@@ -134,6 +135,6 @@ func runA3(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 	return out
 }
 
-func a3Text(pass *analysis.Pass, n ast.Node) string {
+func a3Text(n ast.Node) string {
 	return types.ExprString(n.(ast.Expr))
 }

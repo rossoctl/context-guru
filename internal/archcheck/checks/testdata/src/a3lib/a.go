@@ -4,6 +4,8 @@ import "a3tokens"
 
 type body struct{ SizeBytes, count int }
 
+const fourConst = 4
+
 func hits(x string, bodyBytes int, b body) {
 	_ = len(x) / 4                         // want `len\(x\) / 4 estimates tokens by a fixed divisor`
 	_ = len(x) / 3                         // want `estimates tokens by a fixed divisor`
@@ -12,6 +14,7 @@ func hits(x string, bodyBytes int, b body) {
 	_ = (bodyBytes + 3) / 4                // want `estimates tokens by a fixed divisor`
 	_ = b.SizeBytes / 4                    // want `estimates tokens by a fixed divisor`
 	_ = len(x) / (2 + 2)                   // want `estimates tokens by a fixed divisor`
+	_ = len(x) / fourConst                 // want `estimates tokens by a fixed divisor`
 	bodyBytes /= 4                         // want `bodyBytes /= 4 estimates tokens by a fixed divisor`
 	_, _ = a3tokens.BilledDeltaFactor("m") // want `BilledDeltaFactor is not a token estimate source`
 	f := a3tokens.BilledDeltaFactor        // want `BilledDeltaFactor is not a token estimate source`
@@ -25,6 +28,7 @@ func marked(x string) int {
 func nearMisses(x string, n, count int, ratio float64) {
 	_ = n / 4                   // the name does not say size
 	_ = count / 4               // same
+	_ = len(x) / 2 / 2          // chained: not seen
 	_ = len(x) / 5              // not 3, 3.5 or 4
 	_ = len(x) / 2              // same
 	_ = len(x) * 4              // not a division
