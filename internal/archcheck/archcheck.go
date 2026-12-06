@@ -157,9 +157,6 @@ func RelDir(pkgPath string) string {
 	return strings.TrimPrefix(p, "/")
 }
 
-// RelDir is relDir for a check that must judge a package by its directory (see the c2 check).
-func RelDir(pkgPath string) string { return relDir(pkgPath) }
-
 func inScope(c Check, dir string) bool {
 	if len(c.Scope) == 0 {
 		return true
