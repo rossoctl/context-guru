@@ -40,15 +40,6 @@ func init() {
 	})
 }
 
-func isHostDir(dir string) bool {
-	for _, h := range archcheck.HostDirs {
-		if dir == h || len(dir) > len(h) && dir[:len(h)+1] == h+"/" {
-			return true
-		}
-	}
-	return false
-}
-
 func runA2(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 	if pass == nil || pass.TypesInfo == nil {
 		return nil
@@ -59,7 +50,7 @@ func runA2(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 	for _, f := range lits {
 		at[f.Pos] = true
 	}
-	if !isHostDir(archcheck.RelDir(pass.Pkg.Path())) {
+	if !archcheck.IsHostDir(archcheck.RelDir(pass.Pkg.Path())) {
 		for _, f := range costArith(pass, file) {
 			// One site gives one finding. The literal message says more.
 			if at[f.Pos] {

@@ -142,5 +142,5 @@ func TestCostChecksSeeTheModule(t *testing.T) {
 }
 
 func inHostScope(dir string) bool {
-	return isHostDir(dir)
+	return archcheck.IsHostDir(dir)
 }
