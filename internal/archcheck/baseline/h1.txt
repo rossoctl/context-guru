@@ -1,0 +1,14 @@
+# archcheck baseline for the "h1" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
+dash/accountant_price.go 1
+dash/adaptcompaction.go 1
+dash/api.go 2
+dash/archive.go 1
+dash/capture.go 1
+dash/compactepisode.go 2
+dash/event.go 4
+dash/insightsshape.go 1
+dash/strategymeta.go 2
+dash/toolinventory.go 2
+proxy/predictive.go 1
+proxy/proxy.go 2
