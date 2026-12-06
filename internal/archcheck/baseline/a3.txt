@@ -1,0 +1,7 @@
+# archcheck baseline for the "a3" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
+cmd/cg-selarm/main.go 1
+dash/janitor.go 1
+internal/coref/coref.go 1
+internal/extract/elide.go 1
+internal/tokens/tokens.go 2
