@@ -1,0 +1,35 @@
+# archcheck baseline for the "h2" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
+dash/adaptcompaction.go 6
+dash/adapttools.go 3
+dash/api.go 1
+dash/archive.go 1
+dash/capture.go 7
+dash/compactepisode.go 2
+dash/costlysettings.go 1
+dash/declfacts.go 1
+dash/dedupetext.go 2
+dash/event.go 1
+dash/fivehourfit.go 6
+dash/fivehourweights.go 1
+dash/insightsshape.go 1
+dash/keepalive.go 9
+dash/keepalivestrategybackfill.go 1
+dash/kvcache.go 2
+dash/kvcachesim.go 10
+dash/lifecycle.go 1
+dash/purge.go 1
+dash/query.go 4
+dash/remote.go 2
+dash/replaycap.go 2
+dash/savemoretools.go 1
+dash/spendexplain.go 5
+dash/store.go 2
+dash/strategymeta.go 1
+proxy/adaptcache.go 3
+proxy/campaignbuild.go 2
+proxy/control.go 1
+proxy/limits.go 1
+proxy/prefixask.go 2
+proxy/proxy.go 1
+proxy/tooldefer.go 1

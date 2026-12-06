@@ -58,6 +58,8 @@ constant that left the library stays in the index until the next update.
 Run it:
 
 - `make archcheck` runs it. `make lint` runs it too, so CI runs it in the `lint-build` job.
+- `make archcheck-report` prints every finding of the report-mode checks over the whole tree. It
+  ignores the baselines and the vet cache, and it never fails on a finding.
 - The pre-commit hook `archcheck` runs it.
 - In a Claude Code session in this repo, a Stop hook (`scripts/dev/archcheck-stop.sh`) runs it on
   the changed Go packages. A finding holds the turn one time. Benchmark and capture runs set
