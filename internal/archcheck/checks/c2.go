@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/internal/archcheck"
 )
 
@@ -36,19 +37,14 @@ func init() {
 	})
 }
 
-// c2Excluded are the module-relative directories that may read client headers: the host
-// packages, and the agent packages that own the client rules.
+// c2Excluded are the module-relative directories that may read client headers. The host packages
+// are the list of internal/boundary (hostPackages): proxy, proxyapp, dash, all of cmd and all of
+// examples. agent and agent/<client> own the client rules. A library package that must read
+// a header takes the agent.Client value from its host instead.
 var c2Excluded = []string{"proxy", "proxyapp", "dash", "cmd", "examples", "agent"}
 
-const c2Module = "github.com/rossoctl/context-guru"
-
 func c2IsLibrary(pkgPath string) bool {
-	p := pkgPath
-	if i := strings.Index(p, " ["); i >= 0 {
-		p = p[:i]
-	}
-	p = strings.TrimSuffix(p, "_test")
-	p = strings.TrimPrefix(strings.TrimPrefix(p, c2Module), "/")
+	p := archcheck.RelDir(pkgPath)
 	for _, e := range c2Excluded {
 		if p == e || strings.HasPrefix(p, e+"/") {
 			return false
@@ -57,42 +53,43 @@ func c2IsLibrary(pkgPath string) bool {
 	return true
 }
 
-// c2Exact are header names that only one client, or the HTTP client itself, sends. Each line
-// names the file in agent/ that reads it today.
-var c2Exact = map[string]bool{
-	"user-agent":            true, // agent/identify.go, agent/codex/codex.go
-	"originator":            true, // agent/codex/codex.go
-	"session-id":            true, // agent/codex/codex.go (SessionHeader)
-	"thread-id":             true, // agent/codex/codex.go (ThreadHeader)
-	"x-task-id":             true, // agent/identify.go (TaskIDHeader, Bob)
-	"x-context-guru-client": true, // agent/pi/pi.go (ClientHeader). Only Pi sends it, so it is a client header although it has the x-context-guru prefix.
+// c2Exact and c2Prefix come from the agent package, which builds them from the constants of the
+// agent packages. A new client header is covered when it is added there. This file names no
+// client header. agent does not import archcheck, so the dependency has one direction.
+var (
+	c2Exact  = lowerSet(agent.ClientHeaders())
+	c2Prefix = lowerList(agent.ClientHeaderPrefixes())
+)
+
+func lowerSet(in []string) map[string]bool {
+	m := map[string]bool{}
+	for _, s := range in {
+		m[strings.ToLower(s)] = true
+	}
+	return m
 }
 
-// c2Prefix are vendor header families. A key matches when it equals the prefix, or starts with
-// the prefix and a dash.
-var c2Prefix = []string{
-	"x-stainless",   // the Anthropic and OpenAI SDKs
-	"anthropic",     // anthropic-version, anthropic-beta
-	"openai",        // openai-organization, openai-beta
-	"x-app",         // Claude Code
-	"x-claude-code", // agent/claudecode/claudecode.go (AgentHeader)
-	"x-codex",       // agent/codex/codex.go
-	"x-opencode",    // agent/opencode/identify.go
-	"x-pi",          // Pi
-	"x-bob",         // Bob
+func lowerList(in []string) []string {
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = strings.ToLower(s)
+	}
+	return out
 }
 
-// c2IsClientHeader says whether a header key names User-Agent or a vendor header. Other keys are
-// generic: content-type, content-encoding, content-length, accept, accept-encoding,
-// authorization, x-api-key, host, and the x-context-guru-* headers that a host sets for all
-// clients (x-context-guru-session, x-request-kind), except x-context-guru-client.
+// c2IsClientHeader says whether a header key is in agent.ClientHeaders or starts with one of
+// agent.ClientHeaderPrefixes. Other keys are generic: content-type, content-encoding,
+// content-length, accept, accept-encoding, authorization, x-api-key, host, the protocol headers
+// that a library copies to build a request (anthropic-version, anthropic-beta, openai-*), and the
+// x-context-guru-* headers that a host sets for all clients (x-context-guru-session,
+// x-request-kind).
 func c2IsClientHeader(key string) bool {
 	k := strings.ToLower(strings.TrimSpace(key))
 	if c2Exact[k] {
 		return true
 	}
 	for _, p := range c2Prefix {
-		if k == p || strings.HasPrefix(k, p+"-") {
+		if strings.HasPrefix(k, p) {
 			return true
 		}
 	}

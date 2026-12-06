@@ -10,29 +10,32 @@ const vendorKey = "X-Stainless-Lang"
 var alias = "x-app"
 
 func hits(r *http.Request, h http.Header, name string) {
-	_ = r.UserAgent()                   // want `reads User-Agent`
-	_ = h.Get("User-Agent")             // want `reads User-Agent`
-	_ = r.Header.Get("user-agent")      // want `reads user-agent`
-	_ = h.Get(vendorKey)                // want `reads X-Stainless-Lang`
-	_ = h.Values("Anthropic-Beta")      // want `reads Anthropic-Beta`
-	_ = h["Openai-Organization"]        // want `reads Openai-Organization`
-	_ = h["Originator"]                 // want `reads Originator`
-	_ = h.Get("x-codex-turn-metadata")  // want `reads x-codex-turn-metadata`
-	_ = h.Get("x-opencode-session-id")  // want `reads x-opencode-session-id`
-	_ = h.Get("x-claude-code-agent-id") // want `reads x-claude-code-agent-id`
-	_ = h.Get("x-context-guru-client")  // want `reads x-context-guru-client`
-	_ = h.Get("x-pi")                   // want `reads x-pi`
-	_ = h.Get("x-bob-id")               // want `reads x-bob-id`
-	_ = http.Header.Get(h, "X-App")     // want `reads X-App`
-	_ = h.Get(name)                     // want `computed key \(cannot check\)`
-	_ = h.Get(alias)                    // want `computed key \(cannot check\)`
-	_ = h.Values(name + "x")            // want `computed key \(cannot check\)`
-	_ = h[name]                         // want `computed key \(cannot check\)`
+	_ = http.Header.Get(h, "X-Stainless-Os") // want `reads X-Stainless-Os`
+	_ = h.Get("thread-id")                   // want `reads thread-id`
+	_ = h.Get("x-task-id")                   // want `reads x-task-id`
+	_ = r.UserAgent()                        // want `reads User-Agent`
+	_ = h.Get("User-Agent")                  // want `reads User-Agent`
+	_ = r.Header.Get("user-agent")           // want `reads user-agent`
+	_ = h.Get(vendorKey)                     // want `reads X-Stainless-Lang`
+	_ = h["Originator"]                      // want `reads Originator`
+	_ = h.Get("x-codex-turn-metadata")       // want `reads x-codex-turn-metadata`
+	_ = h.Get("x-opencode-session-id")       // want `reads x-opencode-session-id`
+	_ = h.Get("x-claude-code-agent-id")      // want `reads x-claude-code-agent-id`
+	_ = h.Get("x-context-guru-client")       // want `reads x-context-guru-client`
+	_ = h.Get(name)                          // want `computed key \(cannot check\)`
+	_ = h.Get(alias)                         // want `computed key \(cannot check\)`
+	_ = h.Values(name + "x")                 // want `computed key \(cannot check\)`
+	_ = h[name]                              // want `computed key \(cannot check\)`
 	m := textproto.MIMEHeader(h)
 	_ = m.Get("User-Agent") // want `reads User-Agent`
 }
 
 func fine(r *http.Request, h http.Header) {
+	_ = h.Get("Anthropic-Version") // protocol header, not client identity
+	_ = h.Values("Anthropic-Beta")
+	_ = h["Openai-Organization"]
+	_ = h.Get("x-pi")  // no cited source: not a client header
+	_ = h.Get("X-App") // no cited source
 	_ = h.Get("Content-Type")
 	_ = h.Get("Content-Encoding")
 	_ = h.Get("Authorization")

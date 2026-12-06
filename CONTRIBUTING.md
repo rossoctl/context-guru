@@ -46,10 +46,9 @@ The test `internal/timingguard` fails when a test file gains one of these patter
 
 ## Architecture checks
 
-`internal/archcheck` holds Go analyzers that check the architecture rules of `CLAUDE.md`. Today
-one check ships: **H5**. It finds a comment in a host package (`proxy`, `proxyapp`, `dash`,
-`cmd/context-guru-proxy`) that says the code "mirrors" or "keeps in sync with" other code. Call
-that code instead.
+`internal/archcheck` holds Go analyzers that check the architecture rules of `CLAUDE.md`. Each
+check is a file in `internal/archcheck/checks/`. Its doc comment says what it finds and its id for
+the marker.
 
 Run it:
 

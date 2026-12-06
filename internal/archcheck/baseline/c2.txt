@@ -1,5 +1,4 @@
 # archcheck baseline for the "c2" check: known findings per file. See internal/archcheck.
 # This file only shrinks. Regenerate: make archcheck-update
-dispatch/dispatchtest/contract.go 1
 internal/record/wire.go 1
 keepalive/dispatch.go 1

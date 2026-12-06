@@ -2,7 +2,11 @@ package checks
 
 import (
 	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,11 +61,12 @@ func TestC2IsLibrary(t *testing.T) {
 }
 
 func TestC2IsClientHeader(t *testing.T) {
-	yes := []string{"User-Agent", "user-agent", "X-Stainless-Os", "Anthropic-Version", "anthropic-beta", "OpenAI-Project",
-		"x-app", "X-Codex-Turn-Metadata", "x-codex-parent-thread-id", "x-opencode-session-id", "x-pi", "x-pi-foo", "x-bob-x",
-		"Originator", "session-id", "thread-id", "x-task-id", "x-claude-code-agent-id", "x-context-guru-client"}
+	yes := []string{"User-Agent", "user-agent", "X-Stainless-Os", "X-Codex-Turn-Metadata", "x-codex-parent-thread-id",
+		"x-opencode-session-id", "Originator", "session-id", "thread-id", "x-task-id", "x-claude-code-agent-id",
+		"x-context-guru-client"}
 	no := []string{"Content-Type", "Content-Encoding", "Authorization", "Accept", "x-api-key", "x-context-guru-session",
-		"x-request-kind", "X-Pipeline", "X-Application", "X-Pi2", "x-session-id", ""}
+		"x-context-guru-request-kind", "Anthropic-Version", "anthropic-beta", "OpenAI-Project", "x-app", "x-pi", "x-bob-id",
+		"x-session-id", ""}
 	for _, k := range yes {
 		if !c2IsClientHeader(k) {
 			t.Errorf("%q should be a client header", k)
@@ -71,6 +76,54 @@ func TestC2IsClientHeader(t *testing.T) {
 		if c2IsClientHeader(k) {
 			t.Errorf("%q should be generic", k)
 		}
+	}
+}
+
+// TestC2CoversEveryAgentHeaderConstant is the drift guard. Every string constant whose name ends
+// in "Header" in the agent packages must be a client header for c2. A new header constant that
+// agent.ClientHeaders does not list fails here.
+func TestC2CoversEveryAgentHeaderConstant(t *testing.T) {
+	root, err := filepath.Abs("../../../agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			vs, ok := n.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			for i, name := range vs.Names {
+				if !strings.HasSuffix(name.Name, "Header") || i >= len(vs.Values) {
+					continue
+				}
+				lit, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				seen++
+				v, _ := strconv.Unquote(lit.Value)
+				if !c2IsClientHeader(v) {
+					t.Errorf("%s: %s = %q is not in agent.ClientHeaders: add it there", path, name.Name, v)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen < 8 {
+		t.Errorf("the scan saw %d header constants in agent; it does not work", seen)
 	}
 }
 
