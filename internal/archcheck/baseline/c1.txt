@@ -1,0 +1,14 @@
+# archcheck baseline for the "c1" check: known findings per file. See internal/archcheck.
+# This file only shrinks. Regenerate: make archcheck-update
+apply/reminder.go 2
+compactionpoint/client.go 1
+components/offload/readlifecycle.go 5
+dash/schema.go 1
+dash/toolinventory.go 1
+dash/toolremoval.go 1
+dash/transcript.go 1
+internal/deferred/deferred.go 1
+internal/skills/skills.go 1
+proxy/clientsignal.go 1
+tooldefer/tooldefer.go 8
+waitcause/waitcause.go 6

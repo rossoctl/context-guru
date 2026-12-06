@@ -145,9 +145,9 @@ func LoadBaseline(id string) (Baseline, error) {
 	return b, nil
 }
 
-// relDir turns a package path into a module-relative directory. A package outside the module
+// RelDir turns a package path into a module-relative directory. A package outside the module
 // (analysistest uses "proxy" for testdata) is taken as it is. A test variant suffix is dropped.
-func relDir(pkgPath string) string {
+func RelDir(pkgPath string) string {
 	p := pkgPath
 	if i := strings.Index(p, " ["); i >= 0 {
 		p = p[:i]
@@ -186,7 +186,7 @@ func NewAnalyzer(c Check, base Baseline) *analysis.Analyzer {
 	}
 	countsDir := a.Flags.String("counts", "", "write the per-file counts to this directory and report nothing (used by the update command)")
 	a.Run = func(pass *analysis.Pass) (any, error) {
-		dir := relDir(pass.Pkg.Path())
+		dir := RelDir(pass.Pkg.Path())
 		if !inScope(c, dir) {
 			return nil, nil
 		}
