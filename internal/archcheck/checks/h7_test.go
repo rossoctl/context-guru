@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"go/types"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,6 +52,65 @@ func TestH7GenericListHasReasons(t *testing.T) {
 	for k, why := range h7Generic {
 		if strings.TrimSpace(why) == "" {
 			t.Errorf("h7Generic[%q] has no reason", k)
+		}
+	}
+}
+
+// TestH7GenericNamesExist is the drift guard of h7Generic. Each key must name a package of this
+// module (a whole-package entry), or a function or a method of one ("dir.Func", "dir.Type.Method").
+// A rename in the library would otherwise leave a key that matches nothing: the false hit that
+// the entry hides would come back, and nobody would see why.
+func TestH7GenericNamesExist(t *testing.T) {
+	if testing.Short() {
+		t.Skip("loads the library packages with types")
+	}
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The testdata test adds its own keys and removes them again. The tests run one after the
+	// other, so only the real keys are here.
+	var dirs []string
+	for key := range h7Generic {
+		dir, _, _ := strings.Cut(key, ".")
+		dirs = append(dirs, "./"+dir)
+	}
+	cfg := &packages.Config{Dir: root, Mode: packages.NeedName | packages.NeedTypes | packages.NeedImports}
+	pkgs, err := packages.Load(cfg, dirs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byDir := map[string]*packages.Package{}
+	for _, p := range pkgs {
+		if len(p.Errors) > 0 {
+			continue
+		}
+		byDir[strings.TrimPrefix(p.PkgPath, h7Module+"/")] = p
+	}
+	for key := range h7Generic {
+		dir, rest, hasSym := strings.Cut(key, ".")
+		p := byDir[dir]
+		if p == nil {
+			t.Errorf("h7Generic[%q]: no package %s in this module", key, dir)
+			continue
+		}
+		if !hasSym {
+			continue
+		}
+		typeName, method, isMethod := strings.Cut(rest, ".")
+		obj := p.Types.Scope().Lookup(typeName)
+		switch {
+		case obj == nil:
+			t.Errorf("h7Generic[%q]: package %s has no %s", key, dir, typeName)
+		case !isMethod:
+			if _, ok := obj.(*types.Func); !ok {
+				t.Errorf("h7Generic[%q]: %s is not a function", key, typeName)
+			}
+		default:
+			m, _, _ := types.LookupFieldOrMethod(types.NewPointer(obj.Type()), true, p.Types, method)
+			if _, ok := m.(*types.Func); !ok {
+				t.Errorf("h7Generic[%q]: %s has no method %s", key, typeName, method)
+			}
 		}
 	}
 }

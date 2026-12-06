@@ -12,7 +12,7 @@ import (
 )
 
 // Hit calls 3 library packages. Each result feeds the next call.
-func Hit(s string) string { // want `Hit runs library steps h7liba\.Parse -> h7libb\.Decide -> h7libc\.Record in a fixed order; move the sequence into a library function so every host gets it`
+func Hit(s string) string { // want `Hit runs library steps h7liba\.Parse -> h7libb\.Decide -> h7libc\.Record in a fixed order; move the sequence into a library function so every host in this module gets it`
 	r := h7liba.Parse(s)
 	ok := h7libb.Decide(r.N)
 	return h7libc.Record(ok)

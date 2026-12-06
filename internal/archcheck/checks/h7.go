@@ -32,8 +32,8 @@ import (
 //   - Two steps are linked when the result of the first reaches the second: as an argument, as the
 //     receiver, or through a local variable or a field (a := A(); B(a), or a := A(); b := f(a);
 //     C(b), or x.f = A(); B(x.f)). A host function or a std function between them passes the value
-//     on. A function literal has the value that its return statements give. A new assignment to a
-//     variable cuts the old link.
+//     on. A function literal has the value that its return statements give. Only "=" and ":="
+//     cut the old link of a variable. "+=" and "++" keep it.
 //   - A chain is a path of linked steps. The check reports a chain with 3 or more steps from 3 or
 //     more distinct library packages. It reports the best chain of a function once.
 //
@@ -52,12 +52,18 @@ import (
 // a struct that the host stores and reads later; a chain that goes through a function value or an
 // interface of the host (the callee has no fixed package); an order of side effects with no value
 // between the steps (Start(); Wait(); Record()); and a chain that a host function hides in a
-// helper in the same package, because each function is read alone; and a chain longer than the
-// search budget of one function (20000 paths).
+// helper in the same package, because each function is read alone; a chain longer than the search
+// budget of one function (20000 paths); a write to a map or a deep field (m[k] = A(); B(m[k]), or
+// a.b.c = A(); B(a.b.c)), which links no steps; and a function literal that reads a variable
+// assigned later in the function. The literal is read at its source position, so that link is lost.
 //
-// A false hit to expect: a host that fills a record field by field (snap.A = lib.A(); snap.B =
-// lib.B()) and then passes the record to a library function links all those steps through the
-// record. The handler rule hides most of these, as a /stats handler is one.
+// False hits to expect:
+//   - A host that fills a record field by field (snap.A = lib.A(); snap.B = lib.B()) and then
+//     passes the record to a library function links all those steps through the record. The handler
+//     rule hides most of these, as a /stats handler is one.
+//   - The steps that a callback returns count as inputs of the call that receives the callback
+//     (lib.Run(func() int { return other.F(x) })). The callee runs the callback, so the order is
+//     the other way round.
 func init() {
 	archcheck.Register(archcheck.Check{
 		ID:    "h7",
@@ -90,7 +96,9 @@ var (
 	h7StdCache = map[string]bool{}
 )
 
-// h7InGoroot says that an import path names a package of the standard library.
+// h7InGoroot says that an import path names a package of the standard library. It trusts
+// runtime.GOROOT(). With a wrong root, a std path has no dot in its first element and counts as a
+// library package, so every std call becomes a step. "go vet" always supplies a valid root.
 func h7InGoroot(path string) bool {
 	h7StdMu.Lock()
 	defer h7StdMu.Unlock()
@@ -405,7 +413,7 @@ func runH7(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 		}
 		out = append(out, archcheck.Finding{
 			Pos: fd.Name.Pos(),
-			Msg: h7FuncName(fd) + " runs library steps " + strings.Join(names, " -> ") + " in a fixed order; move the sequence into a library function so every host gets it",
+			Msg: h7FuncName(fd) + " runs library steps " + strings.Join(names, " -> ") + " in a fixed order; move the sequence into a library function so every host in this module gets it",
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Pos < out[j].Pos })
