@@ -26,10 +26,10 @@ func h5Check(t *testing.T) archcheck.Check {
 }
 
 // TestH5Testdata runs the analyzer on testdata with an empty baseline: each unmarked hit is a
-// finding. The package "lib" is out of scope and the test file is skipped, so neither has a want.
+// finding. The package "h5lib" is out of scope and the test file is skipped, so neither has a want.
 func TestH5Testdata(t *testing.T) {
 	a := archcheck.NewAnalyzer(h5Check(t), archcheck.Baseline{})
-	analysistest.Run(t, analysistest.TestData(), a, "proxy", "lib")
+	analysistest.Run(t, analysistest.TestData(), a, "proxy", "h5lib")
 }
 
 func TestH5Phrase(t *testing.T) {
