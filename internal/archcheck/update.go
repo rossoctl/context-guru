@@ -84,7 +84,7 @@ func printReport(root, self string, out io.Writer, checks []Check) error {
 		if errors.As(err, &exit) {
 			// go vet exits with 1 when a block-mode check finds something or a package does not
 			// build. The report is done: the lines above say which.
-			fmt.Fprintf(out, "archcheck report: go vet exited with status %d: a block-mode finding or a build error is above\n", exit.ExitCode())
+			fmt.Fprintf(out, "archcheck report: go vet exited with status %d: a block-mode finding, a stale index or a build error (see above)\n", exit.ExitCode())
 			return nil
 		}
 		return fmt.Errorf("go vet: %w", err)
