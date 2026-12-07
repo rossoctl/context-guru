@@ -107,12 +107,11 @@ func TestFinishBooksNoDollarsOnARejectedRequestThatReportedUsage(t *testing.T) {
 				`"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}`, n*8/10, n-n*8/10-12)
 		}))
 		defer up.Close()
-		h, rec, tap := accHandlerYAML(t, up.URL,
+		h, _, tap := accHandlerYAML(t, up.URL,
 			"pipeline: [toolfilter]\ncomponents:\n  toolfilter:\n    remove: [big_one, big_two]\n")
 		accPostBody(t, h, "sess-rej", b)
 		accPostBody(t, h, "sess-rej", b)
-		waitForRows(t, rec, 2)
-		return tap.all()[1]
+		return tap.waitAll(t, 2)[1]
 	}
 	ctl := run(200)
 	if ctl.BaselineCostUSD <= ctl.CostUSD {

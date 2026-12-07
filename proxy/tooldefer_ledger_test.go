@@ -185,10 +185,10 @@ func TestToolDeferPricedRowIsOneFigureWithTheSearchTurns(t *testing.T) {
 			t.Fatalf("request %d: status %d: %s", i, resp.StatusCode, out)
 		}
 	}
-	waitForRows(t, rec, 2)
+	evs := tap.waitAll(t, 2)
 	var priced int
 	var netSum, grossSum float64
-	for i, e := range tap.all() {
+	for i, e := range evs {
 		if e.DeferSearches == 0 {
 			t.Fatalf("request %d ran no search: the test does not exercise the search cost", i)
 		}
@@ -363,8 +363,7 @@ func TestFinishFailsOpenWhenTheAccountantPanics(t *testing.T) {
 	if !returned {
 		t.Fatal("finish did not return")
 	}
-	waitForRows(t, rec, 1)
-	evs := tap.all()
+	evs := tap.waitAll(t, 1)
 	if len(evs) != 1 || evs[0].AccFallback != dash.FallbackNoResult {
 		t.Fatalf("rows = %d, fallback %q: want one row booked as %q", len(evs), func() string {
 			if len(evs) > 0 {

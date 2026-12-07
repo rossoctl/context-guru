@@ -128,8 +128,8 @@ func respUpstream() *httptest.Server {
 	}))
 }
 
-// postN posts each body to path in one session and waits for the rows.
-func postN(t *testing.T, srv *httptest.Server, rec *dash.Recorder, path, session string, bodies []string) {
+// postN posts each body to path in one session and returns the events the tap holds.
+func postN(t *testing.T, srv *httptest.Server, tap *accTap, path, session string, bodies []string) []dash.Event {
 	t.Helper()
 	for _, body := range bodies {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
@@ -143,7 +143,7 @@ func postN(t *testing.T, srv *httptest.Server, rec *dash.Recorder, path, session
 		io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 	}
-	waitForRows(t, rec, int64(len(bodies)))
+	return tap.waitAll(t, len(bodies))
 }
 
 // agentPrefix is a stable prompt as large as a real agent's, so the removed tool output is a part of
@@ -199,7 +199,7 @@ func assertPriced(t *testing.T, evs []dash.Event) {
 func TestResponsesWireBooksASaving(t *testing.T) {
 	up := respUpstream()
 	defer up.Close()
-	h, rec, tap := accHandler(t, up.URL)
+	h, _, tap := accHandler(t, up.URL)
 	srv := httptest.NewServer(h.Mux())
 	defer srv.Close()
 	var bodies []string
@@ -210,8 +210,7 @@ func TestResponsesWireBooksASaving(t *testing.T) {
 			`{"type":"function_call_output","call_id":"c1","output":"`+strings.Repeat("Traceback line here\\n", 300+i)+`"},`+
 			`{"role":"user","content":"again"}]}`)
 	}
-	postN(t, srv, rec, "/openai/v1/responses", "sess-resp", bodies)
-	assertPriced(t, tap.all())
+	assertPriced(t, postN(t, srv, tap, "/openai/v1/responses", "sess-resp", bodies))
 }
 
 // Chat Completions is priced too. The review of #768 saw implausible_size here; that came from a
@@ -225,7 +224,7 @@ func TestChatCompletionsWireBooksASaving(t *testing.T) {
 			`"usage":{"prompt_tokens":%d,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":%d}}}`, len(b)/4, len(b)/8)
 	}))
 	defer up.Close()
-	h, rec, tap := accHandler(t, up.URL)
+	h, _, tap := accHandler(t, up.URL)
 	srv := httptest.NewServer(h.Mux())
 	defer srv.Close()
 	var bodies []string
@@ -236,8 +235,7 @@ func TestChatCompletionsWireBooksASaving(t *testing.T) {
 			`{"role":"tool","tool_call_id":"c1","content":"`+strings.Repeat("Traceback line here\\n", 300+i)+`"},`+
 			`{"role":"user","content":"again"}]}`)
 	}
-	postN(t, srv, rec, "/openai/v1/chat/completions", "sess-chat", bodies)
-	assertPriced(t, tap.all())
+	assertPriced(t, postN(t, srv, tap, "/openai/v1/chat/completions", "sess-chat", bodies))
 }
 
 // A request with previous_response_id carries only this turn: the provider holds the history, and the
@@ -257,12 +255,11 @@ func TestResponsesServerHeldHistoryBooksNoSavingAndSaysWhy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			up := respUpstream()
 			defer up.Close()
-			h, rec, tap := accHandler(t, up.URL)
+			h, _, tap := accHandler(t, up.URL)
 			srv := httptest.NewServer(h.Mux())
 			defer srv.Close()
 			body := `{"model":"gpt-5",` + c.field + `"instructions":"` + agentPrefix + `","input":[` + c.item + tool + `]}`
-			postN(t, srv, rec, "/openai/v1/responses", "sess-held", []string{body, body})
-			for i, e := range tap.all() {
+			for i, e := range postN(t, srv, tap, "/openai/v1/responses", "sess-held", []string{body, body}) {
 				if fb := e.AccountantFallback(); fb != dash.FallbackServerHeldHistory {
 					t.Errorf("request %d: fallback %q, want %q", i+1, fb, dash.FallbackServerHeldHistory)
 				}
@@ -282,13 +279,12 @@ func TestResponsesServerHeldHistoryBooksNoSavingAndSaysWhy(t *testing.T) {
 func TestResponsesFallbackStoresItsReason(t *testing.T) {
 	up := respUpstream()
 	defer up.Close()
-	h, rec, tap := accHandler(t, up.URL)
+	h, _, tap := accHandler(t, up.URL)
 	srv := httptest.NewServer(h.Mux())
 	defer srv.Close()
 	tool := `{"type":"function_call_output","call_id":"c1","output":"` + strings.Repeat("Traceback line here\\n", 300) + `"}`
 	body := `{"model":"gpt-5","previous_response_id":"resp_0","instructions":"` + agentPrefix + `","input":[` + tool + `]}`
-	postN(t, srv, rec, "/openai/v1/responses", "sess-fallback-stored", []string{body, body})
-	evs := tap.all()
+	evs := postN(t, srv, tap, "/openai/v1/responses", "sess-fallback-stored", []string{body, body})
 	if len(evs) == 0 {
 		t.Fatal("no events")
 	}
