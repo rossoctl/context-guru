@@ -185,10 +185,10 @@ func TestToolDeferPricedRowIsOneFigureWithTheSearchTurns(t *testing.T) {
 			t.Fatalf("request %d: status %d: %s", i, resp.StatusCode, out)
 		}
 	}
-	waitForRows(t, rec, 2)
+	evs := tap.waitAll(t, 2)
 	var priced int
 	var netSum, grossSum float64
-	for i, e := range tap.all() {
+	for i, e := range evs {
 		if e.DeferSearches == 0 {
 			t.Fatalf("request %d ran no search: the test does not exercise the search cost", i)
 		}

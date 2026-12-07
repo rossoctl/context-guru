@@ -139,12 +139,11 @@ func accRunUsageBody(t *testing.T, in, cr, cw int) ([]dash.Event, []byte) {
 		           "cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}`, in, cr, cw)
 	}))
 	defer up.Close()
-	h, rec, tap := accHandler(t, up.URL)
+	h, _, tap := accHandler(t, up.URL)
 	// Two requests: the first has no previous request to classify cache breaks against, so the
 	// library leaves it with an unpriced "penalty_unknown" and the event keeps its legacy figures.
 	accPost(t, h, "sess-cf")
 	accPost(t, h, "sess-cf")
-	waitForRows(t, rec, 2)
 	b, _ := fwd.Load().([]byte)
 	return tap.waitAll(t, 2)[1:], b
 }

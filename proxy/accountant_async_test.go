@@ -197,14 +197,8 @@ func TestUpstreamIsReachedBeforeTheAccountantFinishes(t *testing.T) {
 		t.Errorf("the upstream saw the request %v after the accountant ended: it waited for the accountant (%v)",
 			time.Duration(reached.Load()-done), accountantDelay)
 	}
-	// waitForRows polls for about 2 s, the same as the accountant's delay, so poll longer here.
-	for i := 0; i < 2000 && len(tap.all()) < 1; i++ {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if len(tap.all()) < 1 {
-		t.Fatal("the row was never written")
-	}
-	if _, ok := tap.all()[0].AccountantResult(); !ok {
+	evs := tap.waitAll(t, 1)
+	if _, ok := evs[0].AccountantResult(); !ok {
 		t.Error("the row carries no accountant result: finish priced the request before the background work ended")
 	}
 }

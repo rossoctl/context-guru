@@ -281,8 +281,8 @@ func TestNoSumFailureAfterAPresetSwitchAndRestart(t *testing.T) {
 	up := billedUpstream(t)
 	defer up.Close()
 	run := func(yaml string, from, to int) []dash.Event {
-		h, rec, tap := accHandlerOpts(t, up.URL, yaml, func(o *Options) { o.AccountantState = path })
-		return postOpenCodeTurns(t, h, rec, tap, from, to)
+		h, _, tap := accHandlerOpts(t, up.URL, yaml, func(o *Options) { o.AccountantState = path })
+		return postOpenCodeTurns(t, h, tap, from, to)
 	}
 	run("preset: conservative\n", 1, 2)
 	pricedAfterRestart(t, run("preset: off\n", 3, 4))
@@ -307,22 +307,22 @@ func TestNoSumFailureAfterAnAdaptChangeAndRestart(t *testing.T) {
 			return BuiltConfig{Pipe: p, Preset: cfg.Preset}, err
 		}
 	}
-	h, rec, tap := accHandlerOpts(t, up.URL, base, opts)
-	postOpenCodeTurns(t, h, rec, tap, 1, 2) // the expand declaration is an active change now
+	h, _, tap := accHandlerOpts(t, up.URL, base, opts)
+	postOpenCodeTurns(t, h, tap, 1, 2) // the expand declaration is an active change now
 	if _, _, err := h.adaptWriteLocal("compaction", "test", func(string) (string, error) { return "preset: off\n", nil }); err != nil {
 		t.Fatal(err)
 	}
 	h.Close() // saves the state and keeps the override for the next start
-	h, rec, tap = accHandlerOpts(t, up.URL, base, opts)
+	h, _, tap = accHandlerOpts(t, up.URL, base, opts)
 	if got := strings.Join(h.static.Load().Pipe.Names(), ","); got != "" {
 		t.Fatalf("setup: the restart runs %q, want the override's empty pipeline", got)
 	}
-	pricedAfterRestart(t, postOpenCodeTurns(t, h, rec, tap, 3, 4))
+	pricedAfterRestart(t, postOpenCodeTurns(t, h, tap, 3, 4))
 }
 
 // postOpenCodeTurns sends the OpenCode conversation with from to to tool turns, waits for the rows, closes the
 // handler (which saves the state) and returns the events.
-func postOpenCodeTurns(t *testing.T, h *Handler, rec *dash.Recorder, tap *accTap, from, to int) []dash.Event {
+func postOpenCodeTurns(t *testing.T, h *Handler, tap *accTap, from, to int) []dash.Event {
 	t.Helper()
 	for k := from; k <= to; k++ {
 		accPostBody(t, h, "ses_opencode", openCodeConversation(k))
@@ -357,7 +357,7 @@ func pricedAfterRestart(t *testing.T, evs []dash.Event) {
 func TestTailBreakpointKeepsOneChangeIDWhenTheClientMarkMoves(t *testing.T) {
 	up := billedUpstream(t)
 	defer up.Close()
-	h, rec, tap := accHandlerYAML(t, up.URL, "preset: conservative\ncache:\n  tail_breakpoint: true\n")
+	h, _, tap := accHandlerYAML(t, up.URL, "preset: conservative\ncache:\n  tail_breakpoint: true\n")
 	build := func(markAt int) []byte {
 		block := func(text string, i int) map[string]any {
 			b := map[string]any{"type": "text", "text": text}
@@ -374,7 +374,6 @@ func TestTailBreakpointKeepsOneChangeIDWhenTheClientMarkMoves(t *testing.T) {
 	}
 	accPostBody(t, h, "sess-tail-move", build(0))
 	accPostBody(t, h, "sess-tail-move", build(1))
-	waitForRows(t, rec, 2)
 	for _, e := range tap.waitAll(t, 2) {
 		accNoSumFailure(t, e)
 	}
