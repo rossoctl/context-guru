@@ -13,7 +13,12 @@ package apply
 // What it does not share is the books. The removal of a skill the user chose is a saving. The removal
 // of a cg-skill is not: those lines exist only because Context Guru ships them, so taking them out
 // returns the request to what it was without them. It is therefore NOT added to the filtered-declaration
-// counters (Trace.FilteredDecl*), which the dashboard and the ledger read as a saving. It is counted
+// counters (Trace.FilteredDecl*), which the dashboard and the ledger read as a saving.
+//
+// The two books differ on purpose. A user's own `skill__cg-skills:<name>` in toolfilter's `remove` IS a saving:
+// the user chose to remove a skill that was in their context. The automatic removal books none: it takes out
+// what Context Guru itself would have added. If both name the same line, the user's entry runs first and
+// books it, and the automatic step finds nothing left to count. It is counted
 // in Trace.CGSkills.Removed, and the accountant sees no operation for it.
 //
 // # Determinism
@@ -54,7 +59,7 @@ func removeCGSkills(body []byte, pipe *components.Pipeline, wire envelopeAdapter
 		return body, 0
 	}
 	var drop []string
-	for _, e := range listedSkills(body, wire).entries {
+	for _, e := range listedSkills(body, wire).l.Entries {
 		if cgskills.Is(e.Name) {
 			drop = append(drop, skills.RemovePrefix+e.Name)
 		}
@@ -67,10 +72,7 @@ func removeCGSkills(body []byte, pipe *components.Pipeline, wire envelopeAdapter
 }
 
 // listing is a parsed skills listing.
-type listing struct {
-	l       skills.Listing
-	entries []skills.Entry
-}
+type listing struct{ l skills.Listing }
 
 // listedSkills parses the listing of body, through the one finder the filter and the dashboard use. An
 // empty result means there is none.
@@ -84,7 +86,7 @@ func listedSkills(body []byte, wire envelopeAdapter) listing {
 		return listing{}
 	}
 	l := skills.Parse(rest)
-	return listing{l: l, entries: l.Entries}
+	return listing{l: l}
 }
 
 // measureCGSkills sizes what the cg-skills add to a request: their lines in the listing, and the
@@ -98,7 +100,7 @@ func measureCGSkills(body []byte, client agent.Client, wire envelopeAdapter, rem
 	}
 	defer func() { // a size is a side figure: a panic here costs the figure, never the request
 		if recover() != nil {
-			row = cgskills.Row{}
+			row = cgskills.Row{Removed: removed} // only the measured figures reset; the removal did happen
 		}
 	}()
 	if !bytes.Contains(body, []byte(cgskills.Prefix)) {
@@ -106,12 +108,14 @@ func measureCGSkills(body []byte, client agent.Client, wire envelopeAdapter, rem
 	}
 	row.Removed = removed
 	li := listedSkills(body, wire)
-	for _, e := range li.entries {
+	for _, e := range li.l.Entries {
 		if !cgskills.Is(e.Name) {
 			continue
 		}
 		// The entry's own lines. The last entry of a listing also holds the blank line before the end marker, which
-		// is a separator and not part of the entry.
+		// is a separator and not part of the entry. So ListingBytes can be 1 byte (2 as JSON) lower than the filter's
+		// removedBytes for the same last line: the filter counts that blank line because it removes it, and this
+		// row counts what a kept line adds. Nothing compares the two.
 		txt := strings.TrimRight(li.l.Text(e), "\n")
 		row.ListingEntries++
 		row.ListingBytes += jsonStringLen(txt)

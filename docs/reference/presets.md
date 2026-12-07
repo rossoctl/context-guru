@@ -49,7 +49,8 @@ in the skills listing of every request, and its whole text for every request aft
 - **A cg-skill is a listed name that starts with `cg-skills:`.** The proxy reads the name only, never
   a description or a skill text. Every other skill stays.
 - **In `ultrahigh` the skills are a cost.** The proxy counts their listing lines and loaded texts on each
-  request and hands the sizes to the accountant, which takes them off the savings. Nothing is priced in the proxy.
+  request and writes the sizes to its log line. The accountant does not price them yet: a later change
+  does that. Until then the reported savings do not include this cost. The proxy prices nothing.
 - **Change it with `cg_skills` in the configuration.** `auto` is the default: keep them when tool
   deferral is on (`ultrahigh`), else remove them. `keep` keeps them in every preset. `remove` removes them in
   `ultrahigh` too.

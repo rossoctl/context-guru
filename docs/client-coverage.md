@@ -96,8 +96,10 @@ different text, so only Claude Code has rules for these, and Codex has its own q
   `plugin:skill`. A cg-skill is a listed name that starts with `cg-skills:`. That name is ours, so the
   rule that picks it is not a client rule. The lines are removed from the chat wire only. The Responses
   wire (Codex) is fallback: nothing is removed and nothing is sized. A client that sends no such listing
-  is fallback too. Source of the Skill tool's `skill` argument and of the body marker: real Claude Code
-  transcripts, as for the injected prefixes. No Claude Code source file or version is recorded.
+  is fallback too. Source of the Skill tool's `skill` input field and of the body marker: real Claude Code
+  session logs, as for the injected prefixes. The Skill call with `input.skill` was seen in sessions of
+  Claude Code 2.1.291 to 2.1.337. The marker "Base directory for this skill:" was seen in 2.1.316 to
+  2.1.337. No Claude Code source file is public, so none is cited.
 - **Callers with no request** (`dash` declaration rows, `record` reconstruction) pass the zero
   `Client`. They get the fallback. `respfacts.Spawns` also passes it, but its caller does have the
   request's `Client`: the stream readers belong to another change, which threads it through.

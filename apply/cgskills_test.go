@@ -325,3 +325,19 @@ func TestCGSkillsLoadedBodyStaysInALowerPreset(t *testing.T) {
 		t.Error("the loaded body was edited out of the history")
 	}
 }
+
+// TestCGSkillsUsersOwnEntryBooksASaving: a user's own `skill__cg-skills:<name>` is a saving (the user chose to
+// remove a skill that was in their context). The automatic removal of the other cg line books none.
+func TestCGSkillsUsersOwnEntryBooksASaving(t *testing.T) {
+	body := cgBody(sysPlain, "", cgLineA, otherLine, cgLineB)
+	res := runCG(t, "preset: conservative\ncomponents:\n  toolfilter:\n    remove: [skill__cg-skills:subagent-effort]\n", body, false)
+	if got := cgListed(t, res.Body); got != "dataviz" {
+		t.Errorf("listing = [%s]", got)
+	}
+	if res.FilteredDecls != 1 || res.FilteredDeclBytes == 0 {
+		t.Errorf("the user's own entry did not book: %d decls, %d bytes", res.FilteredDecls, res.FilteredDeclBytes)
+	}
+	if res.CGSkills.Removed != 1 {
+		t.Errorf("Removed = %d, want 1 (the other cg line only)", res.CGSkills.Removed)
+	}
+}
