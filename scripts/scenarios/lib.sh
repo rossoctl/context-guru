@@ -40,6 +40,24 @@ MODEL="${CG_SCEN_MODEL:-claude-haiku-4-5}"
 HOME_SRC="${CG_SCEN_HOME_SRC:-$HOME/.claude}"
 GO="${GO:-go}"
 
+# The proxy and CA variables: the one list is scripts/proxy-ca-vars.txt. A local forward proxy (such
+# as Cortex) in the environment would rewrite the run's requests. scen_home drops these names from the
+# copied settings.json. SCEN_UNSET holds "-u NAME" pairs for `env`. It goes to the processes that talk
+# to the network: the test proxy (scen_start), the healthz and panel curl calls, and every claude turn
+# (scen_turn). scen_build and scen_tail do not get it: they make no network call to the proxy.
+SCEN_PROXY_VARS_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../proxy-ca-vars.txt"
+SCEN_UNSET=()
+while IFS= read -r _v || [ -n "$_v" ]; do
+  _v="${_v//[[:space:]]/}"
+  case "$_v" in ''|'#'*) continue ;; esac
+  SCEN_UNSET+=(-u "$_v")
+done < "$SCEN_PROXY_VARS_FILE"
+unset _v
+if [ "${#SCEN_UNSET[@]}" -eq 0 ]; then
+  echo "lib.sh: $SCEN_PROXY_VARS_FILE is missing or has no names; refusing to run without the proxy and CA drop list" >&2
+  exit 2
+fi
+
 mkdir -p "$SCEN_ROOT"
 
 scen_build() {
@@ -102,7 +120,7 @@ YAML
   sleep 1
   rm -f "$d/dash.db" "$d/proxy.log"
   cd "$d" || exit 1
-  nohup "$SCEN_ROOT/cg-scen" \
+  nohup env "${SCEN_UNSET[@]}" "$SCEN_ROOT/cg-scen" \
     --listen "127.0.0.1:$port" \
     --config "$d/config.yaml" \
     --dashboard --dashboard-db "$d/dash.db" \
@@ -110,7 +128,7 @@ YAML
     > "$d/proxy.log" 2>&1 &
   echo $! > "$d/proxy.pid"
   sleep 3
-  curl -sS -o /dev/null -w "  healthz=%{http_code}\n" "http://127.0.0.1:$port/healthz"
+  env "${SCEN_UNSET[@]}" curl -sS -o /dev/null -w "  healthz=%{http_code}\n" "http://127.0.0.1:$port/healthz"
 }
 
 # scen_home <name> <port> — a private Claude config dir pointed at THIS scenario's proxy.
@@ -121,13 +139,18 @@ scen_home() {
   cp -r "$HOME_SRC" "$h"
   # Drop history so --continue cannot resume a conversation recorded against another endpoint.
   rm -rf "$h/projects" "$h/sessions" "$h/history.jsonl" "$h/session-env" "$h/todos"
-  SCEN_PORT="$port" SCEN_HOME="$h" SCEN_MODEL="$MODEL" python3 - <<'PY'
+  SCEN_PORT="$port" SCEN_HOME="$h" SCEN_MODEL="$MODEL" SCEN_PROXY_VARS="$SCEN_PROXY_VARS_FILE" python3 - <<'PY'
 import json, os
 p = os.environ["SCEN_HOME"] + "/settings.json"
 d = json.load(open(p))
 e = d.setdefault("env", {})
 e["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:%s/anthropic" % os.environ["SCEN_PORT"]
 e.pop("ANTHROPIC_CUSTOM_HEADERS", None)   # no Guru token: production Guru is not in this path
+# A forward proxy and its CA would rewrite the run's requests. Print the names, never the values.
+keys = [l.strip() for l in open(os.environ["SCEN_PROXY_VARS"]) if l.strip() and not l.startswith("#")]
+dropped = [k for k in keys if e.pop(k, None) is not None]
+if dropped:
+    print("  dropped proxy and CA keys: %s (values not printed)" % ", ".join(dropped))
 m = os.environ["SCEN_MODEL"]
 for k in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
           "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -164,7 +187,7 @@ scen_turn() {
   local cont=""
   [ "$mode" = "continue" ] && cont="--continue"
   echo "--- [$name/$label] $(date -u +%H:%M:%S)"
-  ( cd "$w" && CLAUDE_CONFIG_DIR="$h" timeout 600 claude -p $cont "$@" \
+  ( cd "$w" && env "${SCEN_UNSET[@]}" CLAUDE_CONFIG_DIR="$h" timeout 600 claude -p $cont "$@" \
       --model "$MODEL" --permission-mode bypassPermissions \
       > "$d/$label.out" 2>"$d/$label.err" ) || echo "    (exit $?)"
   scen_tail "$name" 1
@@ -227,7 +250,7 @@ scen_panel() {
   [ -n "$span" ] && q="$q&span=$span"
   [ -n "$fill" ] && q="$q&fill=$fill"
   echo "--- panel ($name${span:+, span=$span}${fill:+, fill=$fill})"
-  curl -sS "http://127.0.0.1:$port/api/components/compaction-episodes?$q" > "$SCEN_ROOT/$name/panel${span:+-$span}.json" \
+  env "${SCEN_UNSET[@]}" curl -sS "http://127.0.0.1:$port/api/components/compaction-episodes?$q" > "$SCEN_ROOT/$name/panel${span:+-$span}.json" \
     || echo "    (panel fetch failed)"
   wc -c < "$SCEN_ROOT/$name/panel${span:+-$span}.json"
 }

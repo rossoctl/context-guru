@@ -27,3 +27,4 @@ jobs:
           scripts/dev/pr-hygiene_test.sh
           scripts/release/check-ready_test.sh
           scripts/release/part-b-setup_test.sh
+          scripts/scenarios/scen-home_test.sh
