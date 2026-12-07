@@ -82,8 +82,8 @@ jobs:
           go-version-file: go.mod
       - name: Lint
         run: make lint
-      - name: Architecture check tests
-        run: go test ./internal/archcheck/...
+      - name: Architecture and timing guard tests
+        run: go test ./internal/archcheck/... ./internal/timingguard/...
       - name: Build
         run: make build
 
