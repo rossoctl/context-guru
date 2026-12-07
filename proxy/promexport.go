@@ -579,8 +579,11 @@ func (h *Handler) renderMetrics() string {
 			"Per-message effort markers inserted into requests, counted on every request that carries one (a marker is inserted again on each later request of the thread).", "counter")
 		promLine(&b, "cg_effort_offer_applied_total", "", float64(eff.Applied))
 		promHeaderProc(&b, "cg_effort_offer_fresh_total",
-			"Effort markers inserted on the request right after the user's answer. Each one is an effort change that did not break the prompt cache. The accountant prices them.", "counter")
+			"Effort markers inserted on the request right after the user's answer. Each one is an effort change that did not break the prompt cache. No dollar figure is booked from this yet: the accountant will price these facts in a later change. A client that sends the same body twice counts twice.", "counter")
 		promLine(&b, "cg_effort_offer_fresh_total", "", float64(eff.Fresh))
+		promHeaderProc(&b, "cg_effort_offer_refused_total",
+			"Requests where the upstream refused the effort marker (a 400 or 422) and accepted the same request without it. The proxy sent that request once more, the client saw no error, and the thread gets no more markers. Rising means a gateway does not support the beta.", "counter")
+		promLine(&b, "cg_effort_offer_refused_total", "", float64(effortoffer.Refusals()))
 		promHeaderProc(&b, "cg_effort_offer_fresh_prefix_bytes_total",
 			"Bytes of the prompt prefix (tools, system, messages) before each fresh effort marker. Bytes, not tokens: the host turns them into tokens with the accountant's live request ratio.", "counter")
 		promLine(&b, "cg_effort_offer_fresh_prefix_bytes_total", "", float64(eff.FreshPrefixBytes))

@@ -71,6 +71,29 @@ marker, and it stores nothing.
 - The agent already sent an effort-only message at that place.
 - Any error. The request goes upstream unchanged.
 
+## How the level behaves later
+
+- After an answered offer, the per-message level holds until a later marker changes it.
+- A later `/effort` (the top-level field) does **not** override it: the message-level value wins
+  for the turns after it. To change the level, ask for a new offer ("use high effort") and answer
+  "yes". Do not use `/effort`: it also breaks the cache.
+
+## When the upstream refuses the marker
+
+A gateway that does not know the beta can answer a request with the marker by a 400 or 422. Then
+Context Guru:
+
+1. sends the same request once more, without the marker and without the beta, so the client never
+   sees that error;
+2. if that request is accepted, remembers for the thread that the upstream refused a marker, and
+   inserts none on that thread again (`cg_effort_offer_refused_total` counts it);
+3. if that request fails too, the marker was not the cause. The client gets that answer, and the
+   thread keeps its markers.
+
+The memory is one flag for each thread in the session store. It holds no text, and it is lost when
+the process restarts (the next refusal sets it again). Tool deferral can send the original request
+too (`ultrahigh`). That request has no marker either, so the markers of that request are not counted.
+
 ## Settings
 
 ```yaml
@@ -88,9 +111,10 @@ works the same at every storage level.
 
 Only the request that carries a marker for the first time counts. On that request the marker is the
 last message of the body. The saving is the prefix tokens before the marker, at the difference
-between the cache-write price and the cache-read price. The accountant computes the dollars. Context
-Guru records, per request, the model, the number of markers and the prefix size (the log keys
-`effort_markers_applied`, `effort_model`, `effort_prefix_tokens_kept` and `effort_prefix_bytes`, and
-the `cg_effort_offer_*` metrics).
+between the cache-write price and the cache-read price. **No dollar figure is booked yet.** Context
+Guru emits the facts, per request: the model, the number of markers and the prefix size (the log
+keys `effort_markers_applied`, `effort_model`, `effort_prefix_tokens_kept` and
+`effort_prefix_bytes`, and the `cg_effort_offer_*` metrics). The accountant will price them in a
+later change. A client that sends the same body twice counts the marker twice in these facts.
 
 The saving from a lower level (fewer steps, less thinking) is not a Context Guru saving.

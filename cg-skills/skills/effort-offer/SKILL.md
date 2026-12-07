@@ -27,6 +27,8 @@ An offer is a question that ends with a marker. The level is `low`, `medium`, `h
 Rules:
 
 - The marker is the **last text** of your message. Write nothing after it.
+- The marker ends the turn. Make no tool call after it, and put no tool call in the same message.
+  A tool call makes the next message a tool result, not an answer, so the offer is lost.
 - Write the marker only at the end of an offer question.
 - Never write the marker in a subagent.
 - Never write the marker in other text, for example when you quote this skill.
@@ -82,11 +84,17 @@ Example:
 - **Yes or a role name.** Do the work at once. Context Guru has set the new level for your next reply.
 - **No, or anything else.** Do not offer the same change again in this session, unless the user asks.
 
+## How the level behaves later
+
+- After an answered offer, the level holds until a later marker changes it.
+- A later `/effort` does not override it. To change the level, ask the user to answer a new offer.
+  Do not tell the user to use `/effort`: it also breaks the cache.
+
 ## Limits
 
 - If `CLAUDE_CODE_EFFORT_LEVEL` is set, the environment fixes the level. Say so, and do not offer.
 - Context Guru changes the level only when its `effort_offer` setting is on (the `ultrahigh` preset
-  turns it on). If the level does not change after an answer, say that. Name `/effort` as the way
-  to change it, and warn that `/effort` breaks the cache.
+  turns it on). If the level does not change after an answer, say that. `/effort` is the fallback
+  then, and it breaks the cache.
 - A subagent never makes an offer. It has no user to answer, and the main session owns the level.
 - Ask at most once for each step. Keep each offer to one or two sentences.

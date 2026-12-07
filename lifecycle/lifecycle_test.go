@@ -9,6 +9,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/schema"
@@ -495,6 +496,45 @@ func TestPrepareEffortOffer(t *testing.T) {
 			}
 			if string(doneBody) != offerBody {
 				t.Fatalf("Done saw the marker: %s", doneBody)
+			}
+		})
+	}
+}
+
+// anyRefused is a store that says the upstream refused a marker on every thread.
+type anyRefused struct{}
+
+func (anyRefused) Get(string) ([]byte, bool) { return []byte{1}, true }
+func (anyRefused) Put(string, []byte)        {}
+
+// After the upstream refused a marker on a thread, Prepare inserts none there. Without a refusal
+// the step gives back the body from before it.
+func TestPrepareEffortOfferStopsAfterARefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		store effortoffer.KV
+		want  int
+	}{
+		{"no refusal on record", nil, 1},
+		{"a refusal on record", anyRefused{}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log []string
+			p := preFor(components.ModeSync, false, &log)
+			p.Orig = []byte(offerBody)
+			p.InjectExpand = expand.InjectNever
+			p.Pipe = components.NewPipeline(nil, nil)
+			p.Pipe.SetEffortOffer(true)
+			p.EffortStore = tc.store
+			out := Prepare(p)
+			if out.EffortOffer.Applied != tc.want {
+				t.Fatalf("applied = %d, want %d", out.EffortOffer.Applied, tc.want)
+			}
+			if tc.want == 1 && string(out.BeforeEffort) != offerBody {
+				t.Fatalf("BeforeEffort = %s", out.BeforeEffort)
+			}
+			if tc.want == 0 && (out.BeforeEffort != nil || string(out.Body) != offerBody) {
+				t.Fatal("the body must stay byte-identical, with no BeforeEffort")
 			}
 		})
 	}

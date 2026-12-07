@@ -31,6 +31,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/internal/tokens"
 	"github.com/rossoctl/context-guru/schema"
 )
@@ -38,19 +39,31 @@ import (
 // Beta is the API beta that allows a message-level `output_config`.
 const Beta = "mid-conversation-output-config-2026-07-01"
 
-// Levels are the effort levels an offer may name, from the lowest to the highest.
-var Levels = []string{"low", "medium", "high", "xhigh", "max"}
+var (
+	// levels are the effort levels an offer may name, from the lowest to the highest.
+	levels = []string{"low", "medium", "high", "xhigh", "max"}
 
-// Affirmatives are the short user answers that accept an offer. A match is case-insensitive, on
-// the trimmed text, and may end with punctuation. Anything else, a "no" included, changes nothing.
-var Affirmatives = []string{"yes", "y", "yep", "yeah", "ok", "okay", "sure", "go", "do it"}
+	// affirmatives are the short user answers that accept an offer. A match is case-insensitive,
+	// on the trimmed text, and may end with punctuation. Anything else, a "no" included, changes
+	// nothing.
+	affirmatives = []string{"yes", "y", "yep", "yeah", "ok", "okay", "sure", "go", "do it"}
 
-// SupportedModels are the models that take a per-message effort change. A name matches after the
-// gateway prefix, a date suffix and a context-size suffix are removed.
-var SupportedModels = []string{
-	"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5",
-	"claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2",
-}
+	// supportedModels are the models that take a per-message effort change. A name matches after
+	// the gateway prefix, a date suffix and a context-size suffix are removed.
+	supportedModels = []string{
+		"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+		"claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2",
+	}
+)
+
+// Levels returns the effort levels an offer may name, from the lowest to the highest. A copy.
+func Levels() []string { return slices.Clone(levels) }
+
+// Affirmatives returns the short answers that accept an offer. A copy.
+func Affirmatives() []string { return slices.Clone(affirmatives) }
+
+// SupportedModels returns the models that take a per-message effort change. A copy.
+func SupportedModels() []string { return slices.Clone(supportedModels) }
 
 // The offer marker grammar. This is the one place that states it. The marker is the LAST text of
 // an assistant message, and it has one of two forms:
@@ -58,7 +71,7 @@ var SupportedModels = []string{
 //	[cg:effort-offer=<level>]
 //	[cg:effort-offer=<level> roles=<name>:<level>(,<name>:<level>)*]
 //
-// <level> is one of Levels. A <name> is 1 to MaxRoleNameBytes of a-z, 0-9, "_" and "-". There are
+// <level> is one of Levels(). A <name> is 1 to MaxRoleNameBytes of a-z, 0-9, "_" and "-". There are
 // at most MaxRoles roles, and no name repeats. A marker that does not match is no offer.
 //
 // A short affirmative reply accepts the offer's own <level>. A reply that is exactly one role name
@@ -84,7 +97,9 @@ const maxAnswerBytes = MaxRoleNameBytes + 8
 // first time. That request is the one where the marker is the LAST message of the body, right
 // after the user's "yes". On every later request the marker is inserted again, but the same change
 // through `/effort` would not break the cache there, so nothing is saved. The test needs no state:
-// the "yes" is the newest message only on the first request after it.
+// the "yes" is the newest message only on the first request after it. A client that sends the
+// same body twice (a retry) counts Fresh twice. That affects the metrics only, and no dollars
+// come from them.
 type Result struct {
 	// Model is the model id of the request (effort_offer.model).
 	Model string
@@ -124,8 +139,10 @@ func Stats() Totals {
 // unchanged (and Result zero) when the request is not an Anthropic Messages request, when the
 // model does not take a per-message effort change, when thinking is off, or on any error.
 //
-// wire is schema.WireFor of the request.
-func Apply(wire string, body []byte) (out []byte, res Result) {
+// wire is schema.WireFor of the request. client is the request's agent.Client: it decides which
+// extra user text blocks the rule ignores (agent.Client.IsInjectedOnlyBlock). A zero Client
+// ignores none, so any extra block means the message is more than a short reply.
+func Apply(wire string, client agent.Client, body []byte) (out []byte, res Result) {
 	out = body
 	defer func() {
 		if recover() != nil {
@@ -155,7 +172,7 @@ func Apply(wire string, body []byte) (out []byte, res Result) {
 		if !ok {
 			continue
 		}
-		level, ok := answerLevel(items[i+1], o)
+		level, ok := answerLevel(items[i+1], o, client)
 		if !ok {
 			continue
 		}
@@ -220,7 +237,7 @@ func modelSupported(model, thinkingType string) bool {
 	}
 	base := baseModel(model)
 	ok := false
-	for _, m := range SupportedModels {
+	for _, m := range supportedModels {
 		if base == m {
 			ok = true
 			break
@@ -231,6 +248,8 @@ func modelSupported(model, thinkingType string) bool {
 }
 
 // baseModel strips the gateway prefix ("aws/"), a "@version" or "[1m]" suffix and an 8-digit date.
+// It strips no dotted prefix such as "us.anthropic.": a Bedrock route is not verified for this
+// beta, so the rule stays off there until someone tests it.
 func baseModel(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if i := strings.LastIndex(m, "/"); i >= 0 {
@@ -301,7 +320,7 @@ func parseOffer(m gjson.Result) (offer, bool) {
 	return o, true
 }
 
-func validLevel(l string) bool { return slices.Contains(Levels, l) }
+func validLevel(l string) bool { return slices.Contains(levels, l) }
 
 func validRoleName(n string) bool {
 	if n == "" || len(n) > MaxRoleNameBytes {
@@ -332,17 +351,14 @@ func lastText(c gjson.Result) (string, bool) {
 	return "", false
 }
 
-const (
-	reminderOpen  = "<system-reminder>"
-	reminderClose = "</system-reminder>"
-)
-
 // answerLevel returns the level a user message chooses for an offer. The message must be only a
 // short reply: a short affirmative gives the offer's level, and exactly one role name from the
-// offer's list gives that role's level. A text block that is only a <system-reminder> is ignored:
-// Claude Code adds such blocks to a user message. Any other kind of block (a tool result, an
-// image) makes the message more than a reply. An affirmative wins over a role of the same name.
-func answerLevel(m gjson.Result, o offer) (string, bool) {
+// offer's list gives that role's level. A text block that the client injected beside the person's
+// text is ignored (agent.Client.IsInjectedOnlyBlock: Claude Code's <system-reminder> block; every
+// other client gets no such rule, so an extra block is more than a reply). Any other kind of
+// block (a tool result, an image) also makes the message more than a reply. An affirmative wins
+// over a role of the same name. The text is trimmed the same way in the string and the array form.
+func answerLevel(m gjson.Result, o offer, client agent.Client) (string, bool) {
 	if m.Get("role").String() != "user" {
 		return "", false
 	}
@@ -350,15 +366,14 @@ func answerLevel(m gjson.Result, o offer) (string, bool) {
 	var texts []string
 	switch {
 	case c.Type == gjson.String:
-		texts = []string{c.String()}
+		texts = []string{strings.TrimSpace(c.String())}
 	case c.IsArray():
 		for _, b := range c.Array() {
 			if b.Get("type").String() != "text" {
 				return "", false
 			}
 			t := strings.TrimSpace(b.Get("text").String())
-			if strings.HasPrefix(t, reminderOpen) && strings.HasSuffix(t, reminderClose) &&
-				strings.Count(t, reminderOpen) == 1 {
+			if client.IsInjectedOnlyBlock(t) {
 				continue
 			}
 			texts = append(texts, t)
@@ -371,7 +386,7 @@ func answerLevel(m gjson.Result, o offer) (string, bool) {
 	}
 	t := strings.ToLower(strings.TrimSpace(texts[0]))
 	t = strings.TrimRight(t, ".!,;: \t\r\n")
-	if slices.Contains(Affirmatives, t) {
+	if slices.Contains(affirmatives, t) {
 		return o.level, true
 	}
 	if lvl, ok := o.roles[t]; ok {

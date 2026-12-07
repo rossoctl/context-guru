@@ -56,6 +56,7 @@ different text, so only Claude Code has rules for these, and Codex has its own q
 |---|---|---|---|---|---|
 | Client label on a ping row and a trace span (`Client.Label`; no client gives `unknown`) | covered | covered | covered: first User-Agent token | covered: `pi` | covered |
 | Injected text: prefixes and wrapper tags (`Client.Injected`; wake cause and transcript reconstruction) | covered | fallback: Claude Code's | fallback: Claude Code's | fallback: Claude Code's | fallback: Claude Code's |
+| A user text block that is only client packaging, beside the person's reply (`Client.IsInjectedOnlyBlock`: Claude Code's `<system-reminder>` block; the effort offer ignores it when it reads a short reply) | covered (2.1.241 and 2.1.290 to 2.1.299, as `apply/reminder.go` cites) | fallback: none, so an extra block is more than a short reply | fallback | fallback | fallback |
 | Subagent tool names and the subagent type field (`IsSubagentTool`) | covered: `Agent`, `Task` | fallback | fallback | fallback | fallback |
 | Built-in subagent types (`IsBuiltinSubagentType`) | covered | fallback | fallback | fallback | fallback |
 | Built-in tool list, with `ToolSearch` (`IsBuiltinTool`) | covered | fallback | fallback | fallback | fallback |

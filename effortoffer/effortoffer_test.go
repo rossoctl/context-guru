@@ -7,6 +7,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/schema"
 )
 
@@ -60,11 +61,6 @@ func TestApply(t *testing.T) {
 		{"string content", schema.WireAnthropic,
 			req(opus, "adaptive", `{"role":"user","content":"hi"}`, `{"role":"assistant","content":`+quote(offerLow)+`}`, `{"role":"user","content":"  OK!  "}`),
 			req(opus, "adaptive", `{"role":"user","content":"hi"}`, `{"role":"assistant","content":`+quote(offerLow)+`}`, `{"role":"user","content":"  OK!  "}`, marker("low")), true, 1},
-		{"answer with a system reminder block", schema.WireAnthropic,
-			req(opus, "adaptive", first, asstMsg(offerLow),
-				`{"role":"user","content":[{"type":"text","text":"<system-reminder>\nnote\n</system-reminder>"},{"type":"text","text":"sure"}]}`),
-			req(opus, "adaptive", first, asstMsg(offerLow),
-				`{"role":"user","content":[{"type":"text","text":"<system-reminder>\nnote\n</system-reminder>"},{"type":"text","text":"sure"}]}`, marker("low")), true, 1},
 		{"every listed affirmative", schema.WireAnthropic, "", "", false, 0}, // filled in by the loop below
 		{"no", schema.WireAnthropic, req(opus, "adaptive", first, asstMsg(offerLow), userMsg("no")), "", false, 0},
 		{"longer reply", schema.WireAnthropic, req(opus, "adaptive", first, asstMsg(offerLow), userMsg("yes, and also fix the bug")), "", false, 0},
@@ -102,7 +98,7 @@ func TestApply(t *testing.T) {
 		{"not JSON", schema.WireAnthropic, `{"model":`, "", false, 0},
 		{"no messages", schema.WireAnthropic, `{"model":"claude-opus-5-5","thinking":{"type":"adaptive"}}`, "", false, 0},
 	}
-	for _, a := range Affirmatives {
+	for _, a := range Affirmatives() {
 		tests = append(tests, struct {
 			name   string
 			wire   string
@@ -121,7 +117,7 @@ func TestApply(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			in := []byte(tc.body)
 			orig := bytes.Clone(in)
-			out, res := Apply(tc.wire, in)
+			out, res := Apply(tc.wire, agent.Client{}, in)
 			if !bytes.Equal(in, orig) {
 				t.Fatal("Apply changed its input")
 			}
@@ -139,12 +135,12 @@ func TestApply(t *testing.T) {
 				t.Fatal("output is not valid JSON")
 			}
 			// Idempotence: applying the rule to its own output changes nothing.
-			again, res2 := Apply(tc.wire, out)
+			again, res2 := Apply(tc.wire, agent.Client{}, out)
 			if !bytes.Equal(again, out) || res2.Applied != 0 {
 				t.Fatalf("second pass changed the body or reported %+v", res2)
 			}
 			// Determinism: the same input gives the same bytes.
-			out2, _ := Apply(tc.wire, []byte(tc.body))
+			out2, _ := Apply(tc.wire, agent.Client{}, []byte(tc.body))
 			if !bytes.Equal(out, out2) {
 				t.Fatal("two runs gave different bytes")
 			}
@@ -159,7 +155,7 @@ func TestMarkerStaysInPlaceAsTheHistoryGrows(t *testing.T) {
 	msgs := []string{userMsg("task"), asstMsg(offerLow), userMsg("yes")}
 	var prev string
 	for turn := 0; turn < 4; turn++ {
-		out, _ := Apply(schema.WireAnthropic, []byte(req(opus, "adaptive", msgs...)))
+		out, _ := Apply(schema.WireAnthropic, agent.Client{}, []byte(req(opus, "adaptive", msgs...)))
 		got := gjson.GetBytes(out, "messages").Array()
 		if len(got) != len(msgs)+1 {
 			t.Fatalf("turn %d: %d messages, want %d", turn, len(got), len(msgs)+1)
@@ -177,7 +173,7 @@ func TestMarkerStaysInPlaceAsTheHistoryGrows(t *testing.T) {
 
 func TestFreshPrefixBytes(t *testing.T) {
 	body := req("claude-opus-5-5", "adaptive", userMsg("task"), asstMsg(offerLow), userMsg("yes"))
-	out, res := Apply(schema.WireAnthropic, []byte(body))
+	out, res := Apply(schema.WireAnthropic, agent.Client{}, []byte(body))
 	if !res.Fresh {
 		t.Fatal("not fresh")
 	}
@@ -198,7 +194,7 @@ func TestFreshPrefixBytes(t *testing.T) {
 		t.Fatalf("row = %+v", res)
 	}
 	// A request that already moved on has no fresh marker.
-	_, res = Apply(schema.WireAnthropic, []byte(req("claude-opus-5-5", "adaptive", userMsg("task"), asstMsg(offerLow), userMsg("yes"), asstMsg("a"), userMsg("b"))))
+	_, res = Apply(schema.WireAnthropic, agent.Client{}, []byte(req("claude-opus-5-5", "adaptive", userMsg("task"), asstMsg(offerLow), userMsg("yes"), asstMsg("a"), userMsg("b"))))
 	if res.Fresh || res.PrefixBytes != 0 || res.PrefixTokensKept != 0 {
 		t.Fatalf("result = %+v, want not fresh", res)
 	}
@@ -206,9 +202,9 @@ func TestFreshPrefixBytes(t *testing.T) {
 
 func TestStatsCountMarkers(t *testing.T) {
 	before := Stats()
-	_, res := Apply(schema.WireAnthropic, []byte(req("claude-opus-5-5", "adaptive", userMsg("task"), asstMsg(offerLow), userMsg("yes"))))
+	_, res := Apply(schema.WireAnthropic, agent.Client{}, []byte(req("claude-opus-5-5", "adaptive", userMsg("task"), asstMsg(offerLow), userMsg("yes"))))
 	// A later request re-inserts the same marker: counted as applied, not as fresh.
-	Apply(schema.WireAnthropic, []byte(req("claude-opus-5-5", "adaptive", userMsg("task"), asstMsg(offerLow), userMsg("yes"), asstMsg("a"), userMsg("b"))))
+	Apply(schema.WireAnthropic, agent.Client{}, []byte(req("claude-opus-5-5", "adaptive", userMsg("task"), asstMsg(offerLow), userMsg("yes"), asstMsg("a"), userMsg("b"))))
 	now := Stats()
 	if now.Applied-before.Applied != 2 || now.Fresh-before.Fresh != 1 ||
 		now.FreshPrefixBytes-before.FreshPrefixBytes != int64(res.PrefixBytes) ||
@@ -294,7 +290,7 @@ func TestRoles(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			in := req(opus, "adaptive", userMsg("task"), asstMsg(offerWith(tc.offer)), userMsg(tc.reply))
-			out, res := Apply(schema.WireAnthropic, []byte(in))
+			out, res := Apply(schema.WireAnthropic, agent.Client{}, []byte(in))
 			if tc.want == "" {
 				if string(out) != in || res.Applied != 0 {
 					t.Fatalf("changed the body: %s (%+v)", out, res)
@@ -305,7 +301,7 @@ func TestRoles(t *testing.T) {
 			if string(out) != want || res.Applied != 1 || !res.Fresh {
 				t.Fatalf("body\n got %s\nwant %s\nresult %+v", out, want, res)
 			}
-			if again, _ := Apply(schema.WireAnthropic, out); !bytes.Equal(again, out) {
+			if again, _ := Apply(schema.WireAnthropic, agent.Client{}, out); !bytes.Equal(again, out) {
 				t.Fatal("not idempotent")
 			}
 		})
@@ -316,12 +312,66 @@ func TestRoles(t *testing.T) {
 func TestRoleMarkerStaysInPlace(t *testing.T) {
 	const opus = "claude-opus-5-5"
 	offer := asstMsg(offerWith("[cg:effort-offer=low roles=reviewer:high]"))
-	later, res := Apply(schema.WireAnthropic, []byte(req(opus, "adaptive", userMsg("task"), offer, userMsg("reviewer"), asstMsg("done"), userMsg("next"))))
+	later, res := Apply(schema.WireAnthropic, agent.Client{}, []byte(req(opus, "adaptive", userMsg("task"), offer, userMsg("reviewer"), asstMsg("done"), userMsg("next"))))
 	if res.Fresh || res.Applied != 1 {
 		t.Fatalf("later request: %+v", res)
 	}
 	m := gjson.GetBytes(later, "messages").Array()
 	if len(m) != 6 || m[3].Raw != marker("high") {
 		t.Fatalf("messages = %s", gjson.GetBytes(later, "messages").Raw)
+	}
+}
+
+// A text block that is only a <system-reminder> is Claude Code's own packaging: it is ignored for
+// Claude Code, and for every other client (and a zero Client) an extra block is more than a reply.
+func TestInjectedReminderBlock(t *testing.T) {
+	const opus = "claude-opus-5-5"
+	reminder := `{"type":"text","text":"<system-reminder>\nnote\n</system-reminder>"}`
+	yes := `{"type":"text","text":"sure"}`
+	for _, tc := range []struct {
+		name   string
+		client agent.Client
+		reply  string
+		want   bool
+	}{
+		{"claude code, reminder then yes", agent.IdentifyUserAgent("claude-cli/2.1.337 (external, cli)"), reminder + "," + yes, true},
+		{"claude code, yes then reminder", agent.IdentifyUserAgent("claude-cli/2.1.337 (external, cli)"), yes + "," + reminder, true},
+		{"claude code, reminder only", agent.IdentifyUserAgent("claude-cli/2.1.337 (external, cli)"), reminder, false},
+		{"claude code, reminder inside the yes block", agent.IdentifyUserAgent("claude-cli/2.1.337 (external, cli)"),
+			`{"type":"text","text":"sure <system-reminder>x</system-reminder>"}`, false},
+		{"claude code, other extra block", agent.IdentifyUserAgent("claude-cli/2.1.337 (external, cli)"),
+			`{"type":"text","text":"also this"},` + yes, false},
+		{"zero client falls back", agent.Client{}, reminder + "," + yes, false},
+		{"another client falls back", agent.IdentifyUserAgent("codex_cli_rs/0.5"), reminder + "," + yes, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := req(opus, "adaptive", userMsg("task"), asstMsg(offerLow), `{"role":"user","content":[`+tc.reply+`]}`)
+			out, res := Apply(schema.WireAnthropic, tc.client, []byte(in))
+			if (res.Applied == 1) != tc.want || (string(out) != in) != tc.want {
+				t.Fatalf("applied = %d, body changed = %v, want applied %v", res.Applied, string(out) != in, tc.want)
+			}
+		})
+	}
+}
+
+func TestExportedListsAreCopies(t *testing.T) {
+	Levels()[0], Affirmatives()[0], SupportedModels()[0] = "x", "x", "x"
+	if Levels()[0] != "low" || Affirmatives()[0] != "yes" || SupportedModels()[0] != "claude-opus-5-5" {
+		t.Fatal("a caller changed a list the package uses")
+	}
+}
+
+// The string form and the array form of the same reply trim the same way.
+func TestAnswerTrimsLikeInBothForms(t *testing.T) {
+	const opus = "claude-opus-5-5"
+	pad := strings.Repeat(" ", 100)
+	for name, content := range map[string]string{
+		"string": quote(pad + "yes" + pad),
+		"array":  `[{"type":"text","text":` + quote(pad+"yes"+pad) + `}]`,
+	} {
+		in := req(opus, "adaptive", userMsg("task"), asstMsg(offerLow), `{"role":"user","content":`+content+`}`)
+		if _, res := Apply(schema.WireAnthropic, agent.Client{}, []byte(in)); res.Applied != 1 {
+			t.Errorf("%s form: applied = %d, want 1", name, res.Applied)
+		}
 	}
 }

@@ -1370,6 +1370,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		prep := lifecycle.Prepare(lifecycle.Pre{
 			Wire: wire, Provider: provider, Mode: tn.Mode, Bypassed: bypassed, Pipe: tn.Pipe,
 			Store: tn.Store, InjectExpand: h.opts.InjectExpand,
+			Client: cl, EffortStore: tn.Store,
 			Orig: orig,
 			MakeThreadOf: func() func(string) thread.Result {
 				return func(sess string) thread.Result {
@@ -1523,11 +1524,6 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			ac.accDrop()
 		}
 		body = prep.Body
-		if prep.EffortOffer.Applied > 0 {
-			// The body carries a per-message effort marker, which the API takes only with its beta.
-			// Set on the request header, so the forward and a later keep-alive ping both send it.
-			r.Header.Set("Anthropic-Beta", effortoffer.BetaHeader(r.Header.Values("Anthropic-Beta")))
-		}
 		preBody, anchor, tr, added, threadID, threadOf := prep.PreBody, prep.Anchor, prep.Trace, prep.Added, prep.ThreadID, prep.ThreadOf
 		// Load the request's one INFO line with everything the pipeline decided. serve
 		// emits it in a defer once the response is finished, so a request produces exactly
@@ -1537,14 +1533,17 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		if threadID != thread.Primary {
 			slg = slg.With("thread", threadID)
 		}
-		if eo := prep.EffortOffer; eo.Applied > 0 {
-			// The measurement row of the effort offer (effortoffer.Result). The prefix fields are set
-			// only on the request that carries the marker for the first time.
-			slg = slg.With("effort_markers_applied", eo.Applied, "effort_model", eo.Model,
-				"effort_prefix_tokens_kept", eo.PrefixTokensKept, "effort_prefix_bytes", eo.PrefixBytes)
+		// An effort marker went in (effortoffer.Apply). The API takes it only with its beta. The
+		// header is set on the request, so the forward, an in-band follow-up and a later keep-alive
+		// ping all send it. serve keeps the client's own header to send on a retry without the marker.
+		var eff *effortRun
+		if prep.EffortOffer.Applied > 0 {
+			eff = &effortRun{res: prep.EffortOffer, before: prep.BeforeEffort, key: prep.EffortThreadKey,
+				hdr: r.Header.Clone()}
+			r.Header.Set("Anthropic-Beta", effortoffer.BetaHeader(r.Header.Values("Anthropic-Beta")))
 		}
 		h.serve(w, r, cl, provider, up, preBody, body, bypassed, cp, ac, tn, tr.Session, threadID, threadOf, anchor, slg,
-			h.newRecCtx(provider, orig, tn, explicitSess, cl), di, tr.TouchAlias, tr.TouchAtMs, tr.TouchSeq, agentCompaction)
+			h.newRecCtx(provider, orig, tn, explicitSess, cl), di, tr.TouchAlias, tr.TouchAtMs, tr.TouchSeq, agentCompaction, eff)
 	}
 }
 
@@ -1735,7 +1734,7 @@ var errNoUpstream = errors.New("no upstream configured")
 // anchor, when non-nil, is where this turn's in-band expands are restored on later turns
 // (expand.fixed_restore, #407): the client never sees the call or its result, so nothing in its
 // next request would otherwise carry the content.
-func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client, provider bschemas.ModelProvider, up upstream, preBody, body []byte, bypassed bool, cp, ac *capture, tn *Tenancy, session, threadID string, threadOf func(session string) thread.Result, anchor *expand.Anchor, lg *slog.Logger, rc recCtx, di *deferInfo, touchAlias string, touchAtMs, touchSeq int64, agentCompaction bool) {
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client, provider bschemas.ModelProvider, up upstream, preBody, body []byte, bypassed bool, cp, ac *capture, tn *Tenancy, session, threadID string, threadOf func(session string) thread.Result, anchor *expand.Anchor, lg *slog.Logger, rc recCtx, di *deferInfo, touchAlias string, touchAtMs, touchSeq int64, agentCompaction bool, eff *effortRun) {
 	wire := schema.WireFor(string(provider), up.path)
 	// The agent that owns the route may correct the shared parser's usage reading
 	// (readAgentUsage). On a route no agent owns, the neutral agent keeps that reading unchanged.
@@ -1934,11 +1933,19 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 		// serve_ms, not total_ms: reqStart is taken here, AFTER the pipeline ran, so this
 		// is the forward-and-respond half. cg_ms above is the other half, and keeping them
 		// separate is the point — one is the upstream's latency and one is ours.
-		lg.Info("cg.request", "status", status, "serve_ms", msSince(reqStart, time.Time{}),
+		line := []any{"status", status, "serve_ms", msSince(reqStart, time.Time{}),
 			"upstream_rounds", rounds, "expands", expanded, "sse", sse, "sse_buffered", sseBuffered,
 			"fresh_input", usage.FreshInput, "cache_read", usage.CacheRead,
 			"cache_write", usage.CacheWrite, "output", usage.Output, "usage_reported", usageOK,
-			"usage_miss", usageWhy.String())
+			"usage_miss", usageWhy.String()}
+		if eff != nil {
+			// The measurement row of the effort offer (effortoffer.Result). Only while the marker was
+			// in the body that went upstream: a retry without it clears eff. The prefix fields are set
+			// only on the request that carries the marker for the first time.
+			line = append(line, "effort_markers_applied", eff.res.Applied, "effort_model", eff.res.Model,
+				"effort_prefix_tokens_kept", eff.res.PrefixTokensKept, "effort_prefix_bytes", eff.res.PrefixBytes)
+		}
+		lg.Info("cg.request", line...)
 		// --record, LAST in this defer and wrapped in its own recover.
 		//
 		// Last, so a recording bug cannot cost the request its dashboard row or its one
@@ -2008,6 +2015,15 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 		upStart := time.Now()
 		lastUpStart = upStart
 		resp, err := h.doUpstream(r, up, body)
+		// The upstream refused the effort marker (or its beta): the client must never see that 400.
+		// Send the request without the marker, once, with the client's own headers, and remember it
+		// for the thread. Round 0 only. This runs before deferral's retry: its original has no marker.
+		if round == 0 && eff != nil {
+			var retried bool
+			if resp, err, body, retried = eff.retryRefused(h, r, up, tn.Store, resp, err, body); retried {
+				r.Header, eff = eff.hdr, nil // a keep-alive ping of this thread then sends no beta either
+			}
+		}
 		// Tool deferral changed this request and the provider refused it: the client must never see
 		// that 400 (Claude Code would turn its own search off for the session). Send the request
 		// without deferral, once, before answering. Round 0 only: a later round is the proxy's own.
@@ -2021,6 +2037,11 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			if retried {
 				// The original declares no search tool of ours: nothing to hold or answer from here on.
 				di, searchOn, respSplice = nil, false, false
+				if eff != nil {
+					// The original is the body from before the marker too, so the marker is gone.
+					eff.retract()
+					r.Header, eff = eff.hdr, nil
+				}
 			}
 		}
 		if err == nil && resp != nil && resp.StatusCode == http.StatusOK {

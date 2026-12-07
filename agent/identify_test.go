@@ -233,3 +233,28 @@ func TestClaudeVersionFromTheUserAgent(t *testing.T) {
 		}
 	}
 }
+
+// IsInjectedOnlyBlock: Claude Code's own <system-reminder> block, and nothing else. Every other
+// client, and a zero Client, gets false (the generic result).
+func TestIsInjectedOnlyBlock(t *testing.T) {
+	block := "<system-reminder>\nnote\n</system-reminder>"
+	cc := IdentifyUserAgent("claude-cli/2.1.337 (external, cli)")
+	for text, want := range map[string]bool{
+		block:                       true,
+		"  " + block + "\n":         true,
+		"yes":                       false,
+		"yes " + block:              false,
+		block + block:               false,
+		"<system-reminder>unclosed": false,
+		"":                          false,
+	} {
+		if got := cc.IsInjectedOnlyBlock(text); got != want {
+			t.Errorf("claude code, %q = %v, want %v", text, got, want)
+		}
+	}
+	for _, c := range []Client{{}, IdentifyUserAgent("codex_cli_rs/0.5"), IdentifyUserAgent("opencode/1.0")} {
+		if c.IsInjectedOnlyBlock(block) {
+			t.Errorf("client %q took Claude Code's rule", c.Name)
+		}
+	}
+}
