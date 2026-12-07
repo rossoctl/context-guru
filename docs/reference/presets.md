@@ -38,6 +38,25 @@ name, `house`, runs the same pipeline. It is [obsolete](#obsolete-presets) as a 
 - `medium`, `high`, `xhigh` and `ultrahigh` call a model. The component gates limit the spend.
 - Full detail for each tier, with the exact rules, is in [Exact pipelines, verbatim](#exact-pipelines-verbatim).
 
+## Context Guru's own skills
+
+Context Guru ships its own Claude Code skills, the `cg-skills` plugin. Each one costs tokens: a line
+in the skills listing of every request, and its whole text for every request after the model loads it.
+
+- **Only `ultrahigh` shows them to the model.** In `off`, `conservative`, `medium`, `high` and `xhigh`
+  the proxy takes their lines out of the skills listing, so they cost nothing and the model never loads them.
+  `off` is no exception: this is the one edit it makes.
+- **A cg-skill is a listed name that starts with `cg-skills:`.** The proxy reads the name only, never
+  a description or a skill text. Every other skill stays.
+- **In `ultrahigh` the skills are a cost.** The proxy counts their listing lines and loaded texts on each
+  request and hands the sizes to the accountant, which takes them off the savings. Nothing is priced in the proxy.
+- **Change it with `cg_skills` in the configuration.** `auto` is the default: keep them when tool
+  deferral is on (`ultrahigh`), else remove them. `keep` keeps them in every preset. `remove` removes them in
+  `ultrahigh` too.
+- **A change of preset in a running session breaks the prompt cache once**, because the listing is part of
+  the cached prompt. A skill text that is already in the history stays: the proxy never edits history.
+- **Only the chat wire (Claude Code).** On the Responses wire nothing is removed.
+
 Order is deliberate. The proxy repacks lossless first, then runs the cheap structural
 offloaders, then anything that costs a model call. The `house` family (`house`, `housellm`,
 `conservative` and up) keeps the operator's order: `dedup` and `cmdfilter` run ahead of the

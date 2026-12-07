@@ -3,6 +3,8 @@ package agent
 import (
 	"strings"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/rossoctl/context-guru/agent/claudecode"
 	"github.com/rossoctl/context-guru/agent/codex"
 )
@@ -75,6 +77,25 @@ func (c Client) IsQuestionTool(tool string) bool {
 		return codexQuestion[tool]
 	}
 	return claudeQuestion[tool] || codexQuestion[tool]
+}
+
+// SkillLoad is how a client loads a skill into the transcript, so a reader can tell which skill a
+// loaded body belongs to without reading the body.
+type SkillLoad struct {
+	// Tool is the tool the model calls to load a skill.
+	Tool string
+	// CallName reads the listed name of the skill off a call of that tool (a tool_use block).
+	CallName func(call gjson.Result) string
+	// BodyPrefix starts the role:user text part that carries the loaded body.
+	BodyPrefix string
+}
+
+// SkillLoad is the client's skill-load rule. Claude Code: the Skill tool, the skill name in its input, and
+// the text part that starts "Base directory for this skill:". Fallback for every other client: Claude Code's
+// rule, as for the rules above. A client with no such tool never matches it, so no loaded body is found and
+// nothing is sized.
+func (c Client) SkillLoad() SkillLoad {
+	return SkillLoad{Tool: claudecode.SkillTool, CallName: claudecode.SkillCallName, BodyPrefix: claudecode.SkillBodyPrefix}
 }
 
 // UserID is the per-person id the request body carries, or "". Only Claude Code sends it, in

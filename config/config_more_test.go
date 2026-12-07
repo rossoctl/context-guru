@@ -500,3 +500,43 @@ func TestRetiredPresetsAndRemovedComponentsLoadWithoutThem(t *testing.T) {
 		t.Fatalf("build: %v", err)
 	}
 }
+
+// TestCGSkillsKey: `cg_skills` takes auto, keep or remove, and a typo is refused when the document is
+// written (Validate), not at the next request.
+func TestCGSkillsKey(t *testing.T) {
+	for _, v := range []string{"", "auto", "keep", "remove"} {
+		doc := "preset: conservative\ncg_skills: " + v + "\n"
+		if err := Validate([]byte(doc)); err != nil {
+			t.Errorf("cg_skills %q refused: %v", v, err)
+		}
+	}
+	for _, v := range []string{"always", "off", "Keep", "true"} {
+		if err := Validate([]byte("preset: conservative\ncg_skills: " + v + "\n")); err == nil {
+			t.Errorf("cg_skills %q accepted", v)
+		}
+	}
+}
+
+// TestCGSkillsByPreset: the preset sets deferral, and deferral decides the default.
+func TestCGSkillsByPreset(t *testing.T) {
+	for _, tc := range []struct {
+		preset, key string
+		keep        bool
+	}{
+		{"off", "", false}, {"conservative", "", false}, {"medium", "", false}, {"high", "", false},
+		{"xhigh", "", false}, {"ultrahigh", "", true},
+		{"ultrahigh", "cg_skills: remove\n", false}, {"off", "cg_skills: keep\n", true},
+	} {
+		c, err := LoadBytes([]byte("preset: " + tc.preset + "\n" + tc.key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := c.Build(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.KeepCGSkills(); got != tc.keep {
+			t.Errorf("preset %s %q: KeepCGSkills = %v, want %v", tc.preset, tc.key, got, tc.keep)
+		}
+	}
+}

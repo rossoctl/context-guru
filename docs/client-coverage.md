@@ -63,6 +63,7 @@ different text, so only Claude Code has rules for these, and Codex has its own q
 | Per-person id in the body (`Client.UserID`: `metadata.user_id`) | covered | fallback: the field is absent, so `""` | fallback | fallback | fallback |
 | Client version (`Client.Version`), from the User-Agent `claude-cli/<version> (...)` (Claude Code 2.1.334 bundle). The learned compaction point expires when it changes (#1629) | covered | fallback: `""`, nothing learned | fallback | fallback | fallback |
 | Learned compaction point (`compactionpoint.LearnKeyFor`): the billed input before the client's own compaction, kept for each client, model and route | covered | fallback: the table | fallback | fallback | fallback |
+| Skill load (`Client.SkillLoad`): the Skill tool, its `skill` argument and the text that starts "Base directory for this skill:". The `cg-skills` reader sizes the loaded body from it (`apply/cgskills.go`) | covered | fallback: Claude Code's rule. A client with no Skill tool never matches, so no loaded body is found and none is sized | fallback | fallback | fallback |
 
 - **Sources:** the injected prefixes and tags were read off real Claude Code transcripts (the
   corpus the comments in `agent/claudecode/inject.go` cite). The source file and version were not
@@ -90,6 +91,13 @@ different text, so only Claude Code has rules for these, and Codex has its own q
   operator stated `compaction_point` wins over the assumption in both. The fallback is the old table.
   Known blind spot: if Claude Code moves its default back up (400k to 1M), the assumed point stays
   and the client never compacts, so nothing corrects it. A user fixes it with `autoCompactWindow`.
+- **Context Guru's own skills (`cg-skills`).** The skills listing is Claude Code's: the header "The following
+  skills are available for use with the Skill tool:" (`internal/skills`) lists a plugin's skill as
+  `plugin:skill`. A cg-skill is a listed name that starts with `cg-skills:`. That name is ours, so the
+  rule that picks it is not a client rule. The lines are removed from the chat wire only. The Responses
+  wire (Codex) is fallback: nothing is removed and nothing is sized. A client that sends no such listing
+  is fallback too. Source of the Skill tool's `skill` argument and of the body marker: real Claude Code
+  transcripts, as for the injected prefixes. No Claude Code source file or version is recorded.
 - **Callers with no request** (`dash` declaration rows, `record` reconstruction) pass the zero
   `Client`. They get the fallback. `respfacts.Spawns` also passes it, but its caller does have the
   request's `Client`: the stream readers belong to another change, which threads it through.

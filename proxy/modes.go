@@ -6,6 +6,7 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
@@ -90,6 +91,7 @@ type reqInfo struct {
 	// apply.Opts.ThreadOf. nil leaves the request to be resolved after the pipeline.
 	threadOf func(session string) thread.Result
 	ctx      context.Context
+	client   agent.Client
 	provider bschemas.ModelProvider
 	api      string
 	body     []byte
@@ -202,7 +204,7 @@ func (h *Handler) observe(r *reqInfo) {
 // requestOf is the part of apply.Opts the enforced path, the observation and /compact share.
 func (h *Handler) requestOf(r *reqInfo) lifecycle.Request {
 	return lifecycle.Request{
-		Provider: r.provider, API: r.api, Body: r.body, Session: r.session, Tenant: r.tn.ID,
+		Provider: r.provider, API: r.api, Body: r.body, Session: r.session, Tenant: r.tn.ID, Client: r.client,
 		Models: r.models, Window: r.window, WindowExact: r.windowExact, CacheMode: h.opts.CacheMode,
 		CompactionPoint: r.compactionPoint, CompactionPointSource: r.compactionPointSource,
 		CompactionPointKind: r.compactionPointKind,

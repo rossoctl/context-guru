@@ -283,6 +283,10 @@ func pendingCallFor(body []byte, names, servers map[string]bool) bool {
 
 type chatEnvelopeAdapter struct{}
 
+// cgSkills is true: the chat wire keeps its listing in a message, where the accountant sees an edit as
+// no operation of its own.
+func (chatEnvelopeAdapter) cgSkills() bool { return true }
+
 func (chatEnvelopeAdapter) pendingCallFor(body []byte, names, servers map[string]bool) bool {
 	last := ""
 	gjson.GetBytes(body, "messages").ForEach(func(_, m gjson.Result) bool {
@@ -482,15 +486,9 @@ func filterSkillListingWithAdapter(body []byte, remove []string, wire envelopeAd
 	if path == "" {
 		return body, 0, 0, 0
 	}
-	i := strings.Index(text, skills.Header)
-	if i < 0 {
+	head, rest, tail, ok := splitListing(text)
+	if !ok {
 		return body, 0, 0, 0 // path said there was one: refuse rather than guess
-	}
-	head := text[:i+len(skills.Header)]
-	rest := text[i+len(skills.Header):]
-	tail := ""
-	if j := strings.Index(rest, skills.ReminderEnd); j >= 0 {
-		rest, tail = rest[:j], rest[j:]
 	}
 	// The prose gate, with the listing itself removed from the region it tests against.
 	prose := strings.Replace(wire.proseRegion(body), text, "", 1)
@@ -518,6 +516,22 @@ func filterSkillListingWithAdapter(body []byte, remove []string, wire envelopeAd
 		return body, 0, 0, 0
 	}
 	return nb, removedTokens, n, removedBytes
+}
+
+// splitListing cuts the text that holds the listing at its header and at its end marker: head is the
+// text up to and with the header, rest the entries, tail the end marker and what follows. ok is false when
+// the header is not there. The filter and the cg-skills reader both call it, so they read the same entries.
+func splitListing(text string) (head, rest, tail string, ok bool) {
+	i := strings.Index(text, skills.Header)
+	if i < 0 {
+		return "", "", "", false
+	}
+	head = text[:i+len(skills.Header)]
+	rest = text[i+len(skills.Header):]
+	if j := strings.Index(rest, skills.ReminderEnd); j >= 0 {
+		rest, tail = rest[:j], rest[j:]
+	}
+	return head, rest, tail, true
 }
 
 // skillListingPath finds the listing: the sjson path of the string that holds it, and that

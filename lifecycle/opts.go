@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
@@ -18,7 +19,10 @@ type Request struct {
 	// Session is the host-supplied session id ("" means a content hash).
 	Session string
 	Tenant  string
-	Models  components.ModelSpec
+	// Client is agent.Identify(headers), found once per request. A host with no headers passes the zero
+	// Client, which gets the rules every client falls back to.
+	Client agent.Client
+	Models components.ModelSpec
 	// Window and WindowExact are ResolveWindow's answer. CompactionPoint and
 	// CompactionPointSource are ResolveCompactionPoint's, as Point.Tokens and Point.Source.
 	Window                int
@@ -36,7 +40,7 @@ type Request struct {
 // result: the bypass flag, the rate card, ThreadOf, the cache and keep-alive hooks, the mode.
 func (q Request) Opts() apply.Opts {
 	return apply.Opts{
-		Provider: q.Provider, API: q.API, Body: q.Body, Session: q.Session, Tenant: q.Tenant,
+		Provider: q.Provider, API: q.API, Body: q.Body, Session: q.Session, Tenant: q.Tenant, Client: q.Client,
 		Models: q.Models, Window: q.Window, WindowExact: q.WindowExact, CacheMode: q.CacheMode,
 		CompactionPoint: q.CompactionPoint, CompactionPointSource: q.CompactionPointSource,
 		CompactionPointKind: q.CompactionPointKind,
