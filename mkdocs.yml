@@ -144,6 +144,7 @@ nav:
       - Keep an idle prompt cache warm: how-to/cache-keepalive.md
       - Choose a cache strategy: how-to/cache-strategies.md
       - Choose a cache TTL: how-to/kv-cache-ttl.md
+      - Change the effort level without a cache break: how-to/effort-offer.md
       - Budget keep-alive pings: how-to/kv-cache-keepalive-budget.md
   - Components:
       - Overview: components.md

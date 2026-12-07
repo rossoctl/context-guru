@@ -674,6 +674,7 @@ block is covered in [Cache keep-alive](../how-to/cache-keepalive.md)):
 | `mode` | string | Operating mode: `sync` (default) \| `observe`. See [Operating modes](../how-to/operating-modes.md). |
 | `observe` | object | Observe-mode tuning; ignored in sync mode. |
 | `expand` | object | How expanded content is given back on later turns — see [`expand`](#expand) below. |
+| `effort_offer` | object | Turns an answered effort offer into a per-message effort marker — see [`effort_offer`](#effort_offer) below. |
 
 #### `store`
 
@@ -846,6 +847,12 @@ Always explicit — nothing infers it from the rest of the configuration.
 |---|---|---|
 | `fixed_restore` | `false` | After the agent expands an offloaded output, keep the original **compacted** at its own position and give the content back as a separate message, labelled with the same `<<cg:HASH>>` marker, inserted right after the turn that expanded it — at the same index, byte-identical, on every later turn. Off is the older behaviour: the original reverts to full at its own position (kept-verbatim), a change inside the cached prefix that costs a cache-write of the whole suffix. One switch for every offloader, because the compacting component can be any of them. See [What an expand costs](../how-to/recover-context.md#fixed-restore-opt-in). |
 | `inband_breakpoint` | `false` | When the proxy answers an expand call itself and sends the follow-up request upstream, move the last `cache_control` in `messages`, whoever placed it, to the end of that follow-up. The provider then caches the tool call and the expanded original instead of billing them as plain input. The breakpoint keeps the client's TTL, and the count stays the client's count. A client with no breakpoint in `messages` gets none. Anthropic only; a no-op on other wires. Off by default: a cache write costs more than plain input, and the client's next request does not carry the in-band tool call, so it cannot read that entry. Only a later round of the same expand loop can. |
+
+#### `effort_offer`
+
+| Field | Default | Purpose |
+|---|---|---|
+| `enabled` | `false`; `true` in the `ultrahigh` preset | When the model asks "Switch to this effort level?" with the offer marker `[cg:effort-offer=<level>]` and the user answers with a short "yes", insert an effort-only `system` message right after that answer, and add the API beta header. The effort changes without a break of the prompt cache. A reply that is one role name from the offer's own list picks that role's level. A value in the document wins over the preset. See [Effort offer](../how-to/effort-offer.md). |
 
 !!! warning "Strict: unknown keys are rejected"
     The YAML loader runs with `KnownFields(true)`, so a typo'd key fails loudly

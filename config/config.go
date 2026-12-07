@@ -49,7 +49,25 @@ type Config struct {
 	// Events turns on the structural event stream (accountant/events, accountant#85): one
 	// OTel log record per request and per keep-alive ping, to a collector. Off by default.
 	Events EventsConfig `yaml:"events"`
+	// EffortOffer turns on the effort offer; see EffortOfferConfig.
+	EffortOffer EffortOfferConfig `yaml:"effort_offer"`
 }
+
+// EffortOfferConfig is the `effort_offer:` block. When Enabled, an answered effort offer (the
+// effort-offer skill's question, then a short "yes") becomes a per-message effort marker, so the
+// effort level changes without a break of the prompt cache. See package effortoffer.
+//
+// Off by default. Only the `ultrahigh` preset turns it on. A value the document sets (true or
+// false) always wins over the preset's. It reads the offer marker and the one short user reply
+// after it. It stores nothing.
+type EffortOfferConfig struct {
+	// Enabled is nil when the document does not say. The preset then decides, and no preset
+	// decision means off.
+	Enabled *bool `yaml:"enabled"`
+}
+
+// On reports whether the effort offer is on. Nil is off.
+func (e EffortOfferConfig) On() bool { return e.Enabled != nil && *e.Enabled }
 
 // ExpandConfig is the `expand:` block: how content the agent expanded with
 // context_guru_expand is given back to it on the turns after the expand.
@@ -632,7 +650,8 @@ func (c *Config) applyPreset() error {
 	// thresholds). Decode it into a scratch Config, then use its values only where the
 	// user didn't specify (pipeline; per-component config merged with user override).
 	if doc, ok := presetConfigs[c.Preset]; ok {
-		// Decoded into the TWO fields applyPreset actually carries, not into a full Config.
+		// Decoded into the THREE fields applyPreset actually carries (the third is effort_offer,
+		// which only ultrahigh sets), not into a full Config.
 		// With KnownFields(true) that turns "a preset declared a field this function ignores"
 		// from a silent discard into a load error, which TestEveryPresetBuilds already
 		// catches for every preset. The alternative — a test listing the ignored fields by
@@ -641,8 +660,9 @@ func (c *Config) applyPreset() error {
 		// closing: it carries the keep-alive, so a preset declaring it would look like it
 		// spends the caller's money per ping and in fact do nothing at all.
 		var pc struct {
-			Pipeline   []string             `yaml:"pipeline"`
-			Components map[string]yaml.Node `yaml:"components"`
+			Pipeline    []string             `yaml:"pipeline"`
+			Components  map[string]yaml.Node `yaml:"components"`
+			EffortOffer EffortOfferConfig    `yaml:"effort_offer"`
 		}
 		dec := yaml.NewDecoder(bytes.NewReader([]byte(doc)))
 		dec.KnownFields(true)
@@ -651,6 +671,9 @@ func (c *Config) applyPreset() error {
 		}
 		if len(c.Pipeline) == 0 {
 			c.Pipeline = pc.Pipeline
+		}
+		if c.EffortOffer.Enabled == nil { // the document's own value, true or false, wins
+			c.EffortOffer.Enabled = pc.EffortOffer.Enabled
 		}
 		if len(pc.Components) > 0 {
 			merged := make(map[string]yaml.Node, len(pc.Components)+len(c.Components))
@@ -1033,9 +1056,12 @@ components:
       min_request_tokens: 3000
   extract_llm_sweep:
     min_tokens: 1000`,
-	// ultrahigh = xhigh + toolfilter `defer: auto` (#485). Everything else is xhigh's block, copied
-	// verbatim; TestUltrahighIsXhighPlusDeferral pins that the two cannot drift.
+	// ultrahigh = xhigh + toolfilter `defer: auto` (#485) + the effort offer (#1694). Everything
+	// else is xhigh's block, copied verbatim; TestUltrahighIsXhighPlusDeferral pins that the two
+	// cannot drift. No other preset turns the effort offer on.
 	"ultrahigh": `pipeline: [cache_aware_summarizer, format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, toolfilter]
+effort_offer:
+  enabled: true
 components:
   cache_aware_summarizer:
     model:
@@ -1105,6 +1131,7 @@ func (c *Config) Build(e components.Emitter) (*components.Pipeline, error) {
 	pipe.SetFixedRestore(c.Expand.FixedRestore)
 	pipe.SetInBandBreakpoint(c.Expand.InBandBreakpoint)
 	pipe.SetTailBreakpoint(len(comps) > 0 && (c.Cache.TailBreakpoint == nil || *c.Cache.TailBreakpoint))
+	pipe.SetEffortOffer(c.EffortOffer.On())
 	return pipe, nil
 }
 

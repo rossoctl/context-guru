@@ -31,10 +31,10 @@ name, `house`, runs the same pipeline. It is [obsolete](#obsolete-presets) as a 
 | `medium` | `conservative` plus `extract_llm` plus `cache_aware_summarizer` (`cache_state: pre_expiry`). The summary stays in reserve. The proxy uses it only when the cache has expired. | `cache_aware_summarizer, format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract, toolfilter` |
 | `high` | `medium`, with the summarizer at `cache_state: any`. The summary is made at 90% of the window and used on the next request. | same pipeline as `medium` |
 | `xhigh` | `high` plus `extract_llm_sweep`. It asks the model at the keep-alive ping which old tool outputs are spent. It removes content only on a cold request. | `cache_aware_summarizer, format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, toolfilter` |
-| `ultrahigh` | `xhigh` plus tool deferral (`toolfilter` with `defer: auto`). **Opt-in. Experimental.** | same pipeline as `xhigh` |
+| `ultrahigh` | `xhigh` plus tool deferral (`toolfilter` with `defer: auto`) plus the effort offer (`effort_offer.enabled: true`). **Opt-in. Experimental.** | same pipeline as `xhigh` |
 
 - `medium` and `high` differ in the settings of `cache_aware_summarizer`, not in the pipeline.
-- `xhigh` and `ultrahigh` differ in the setting `defer: auto` of `toolfilter`, not in the pipeline.
+- `xhigh` and `ultrahigh` differ in the setting `defer: auto` of `toolfilter` and in `effort_offer.enabled`, not in the pipeline. Only `ultrahigh` turns the [effort offer](../how-to/effort-offer.md) on.
 - `medium`, `high`, `xhigh` and `ultrahigh` call a model. The component gates limit the spend.
 - Full detail for each tier, with the exact rules, is in [Exact pipelines, verbatim](#exact-pipelines-verbatim).
 

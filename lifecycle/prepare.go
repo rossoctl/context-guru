@@ -5,9 +5,11 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/adjudicate"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
+	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/thread"
@@ -25,6 +27,12 @@ type Pre struct {
 	// Store is the tenant's store. Expand injection asks it whether it persists. It is read inside
 	// Prepare, where a panic fails open.
 	Store interface{ Persists() bool }
+	// Client is the request's client (agent.Identify). The effort offer reads it to know which
+	// extra user text blocks to ignore. The zero value is the generic fallback.
+	Client agent.Client
+	// EffortStore holds the effort offer's per-thread refusal flag (effortoffer.Refused). nil
+	// means no memory: the host then retries each refused request on its own.
+	EffortStore effortoffer.KV
 	// InjectExpand is the expand injection mode ("" means expand.InjectAuto).
 	InjectExpand string
 	// Orig is the request as the agent sent it. Prepare forwards it when a step panics.
@@ -55,7 +63,9 @@ type Pre struct {
 	// ToolDefer runs last, on the final tools array, only when the host rewrites the request. It
 	// gives back the body to forward.
 	ToolDefer func(tr *apply.Trace, th thread.Result, body []byte) []byte
-	// Done runs at the end with the body that goes upstream. The host closes the savings record.
+	// Done runs at the end with the body that goes upstream, before the effort offer step: the
+	// effort marker is not part of the body the accountant prices, so no operation position
+	// moves. The host closes the savings record.
 	Done func(th thread.Result, body []byte, tr apply.Trace)
 	// OnRepair and OnStray report counts of repaired and answered calls, for the host's log.
 	OnRepair func(n int)
@@ -77,6 +87,15 @@ type Prepared struct {
 	ThreadID string
 	// ThreadOf is the resolver MakeThreadOf built. nil when a step before it panicked.
 	ThreadOf func(session string) thread.Result
+	// EffortOffer is what the effort offer step did. Applied > 0 means Body holds a per-message
+	// effort marker, and the host must send the header effortoffer.BetaHeader gives.
+	EffortOffer effortoffer.Result
+	// BeforeEffort is the body from before the effort step. Set only when EffortOffer.Applied > 0.
+	// A host that sees the upstream refuse the marker sends it (effortoffer.RetryRefused).
+	BeforeEffort []byte
+	// EffortThreadKey is the thread key (thread.Key) that holds the refusal flag of the effort
+	// offer. Set with BeforeEffort.
+	EffortThreadKey string
 	// Panic is the recovered value, nil when no step panicked.
 	Panic any
 }
@@ -88,9 +107,11 @@ type Prepared struct {
 //  3. the pipeline (Pre.Apply), with the keep-alive start time taken just before it;
 //  4. the thread (from apply, else resolved here);
 //  5. Pre.Observed, then Pre.Arrive, then the clear of the stale keep-alive candidate;
-//  6. the expand injection, then the adjudication injection, then tool deferral.
+//  6. the expand injection, then the adjudication injection, then tool deferral;
+//  7. Pre.Done, then the effort offer (Pipeline.EffortOffer): an answered offer becomes a
+//     per-message effort marker. It comes last so every earlier step sees the body without it.
 //
-// Steps 1, 2 and 6 run only when the host rewrites the request (not in observe mode, not bypassed).
+// Steps 1, 2, 6 and 7 run only when the host rewrites the request (not in observe mode, not bypassed).
 // Prepare fails open: a panic in any step, hooks included, gives back Pre.Orig.
 func Prepare(p Pre) *Prepared {
 	out := &Prepared{Body: p.Orig}
@@ -169,6 +190,16 @@ func Prepare(p Pre) *Prepared {
 		out.Body = body
 		if p.Done != nil {
 			p.Done(th, body, tr)
+		}
+		// No marker on a thread where the upstream refused one before (effortoffer.NoteRefused).
+		if key := thread.Key(tr.Session, th.ID); enforce && p.Pipe.EffortOffer() && !effortoffer.Refused(p.EffortStore, key) {
+			// effortoffer.Apply fails open: a body it cannot read comes back unchanged.
+			before := body
+			body, out.EffortOffer = effortoffer.Apply(p.Wire, p.Client, body)
+			if out.EffortOffer.Applied > 0 {
+				out.BeforeEffort, out.EffortThreadKey = before, key
+			}
+			out.Body = body
 		}
 	}()
 	return out
