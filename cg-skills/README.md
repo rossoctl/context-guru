@@ -14,4 +14,8 @@ Extra Claude Code skills from Context Guru.
 
 Claude Code lists the skills of this plugin as `cg-skills:<skill>`. Context Guru knows them by that name.
 
-This plugin holds no skill yet. The skills arrive in later changes.
+Skills in this plugin:
+
+- `cg-skills:effort-offer`: offers to change the effort level without a cache break.
+
+More skills arrive in later changes.
