@@ -8,6 +8,7 @@ import (
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
+	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/thread"
@@ -55,7 +56,9 @@ type Pre struct {
 	// ToolDefer runs last, on the final tools array, only when the host rewrites the request. It
 	// gives back the body to forward.
 	ToolDefer func(tr *apply.Trace, th thread.Result, body []byte) []byte
-	// Done runs at the end with the body that goes upstream. The host closes the savings record.
+	// Done runs at the end with the body that goes upstream, before the effort offer step: the
+	// effort marker is not part of the body the accountant prices, so no operation position
+	// moves. The host closes the savings record.
 	Done func(th thread.Result, body []byte, tr apply.Trace)
 	// OnRepair and OnStray report counts of repaired and answered calls, for the host's log.
 	OnRepair func(n int)
@@ -77,6 +80,9 @@ type Prepared struct {
 	ThreadID string
 	// ThreadOf is the resolver MakeThreadOf built. nil when a step before it panicked.
 	ThreadOf func(session string) thread.Result
+	// EffortOffer is what the effort offer step did. Applied > 0 means Body holds a per-message
+	// effort marker, and the host must send the header effortoffer.BetaHeader gives.
+	EffortOffer effortoffer.Result
 	// Panic is the recovered value, nil when no step panicked.
 	Panic any
 }
@@ -88,9 +94,11 @@ type Prepared struct {
 //  3. the pipeline (Pre.Apply), with the keep-alive start time taken just before it;
 //  4. the thread (from apply, else resolved here);
 //  5. Pre.Observed, then Pre.Arrive, then the clear of the stale keep-alive candidate;
-//  6. the expand injection, then the adjudication injection, then tool deferral.
+//  6. the expand injection, then the adjudication injection, then tool deferral;
+//  7. Pre.Done, then the effort offer (Pipeline.EffortOffer): an answered offer becomes a
+//     per-message effort marker. It comes last so every earlier step sees the body without it.
 //
-// Steps 1, 2 and 6 run only when the host rewrites the request (not in observe mode, not bypassed).
+// Steps 1, 2, 6 and 7 run only when the host rewrites the request (not in observe mode, not bypassed).
 // Prepare fails open: a panic in any step, hooks included, gives back Pre.Orig.
 func Prepare(p Pre) *Prepared {
 	out := &Prepared{Body: p.Orig}
@@ -169,6 +177,11 @@ func Prepare(p Pre) *Prepared {
 		out.Body = body
 		if p.Done != nil {
 			p.Done(th, body, tr)
+		}
+		if enforce && p.Pipe.EffortOffer() {
+			// effortoffer.Apply fails open: a body it cannot read comes back unchanged.
+			body, out.EffortOffer = effortoffer.Apply(p.Wire, body)
+			out.Body = body
 		}
 	}()
 	return out

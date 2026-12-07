@@ -196,6 +196,7 @@ config	ToolfilterComponent	2	untyped string	"toolfilter"
 dispatch	MaxResponseBytes	3	untyped int	1048576
 dispatch	PurposeCheapModel	2	untyped string	"cheapmodel.complete"
 dispatch	PurposeKeepAlivePing	2	untyped string	"keepalive.ping"
+effortoffer	Beta	2	untyped string	"mid-conversation-output-config-2026-07-01"
 expand	InjectAlways	2	untyped string	"always"
 expand	InjectAuto	2	untyped string	"auto"
 expand	InjectNever	2	untyped string	"never"

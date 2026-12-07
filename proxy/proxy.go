@@ -41,6 +41,7 @@ import (
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/dash"
+	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/inband"
 	"github.com/rossoctl/context-guru/internal/logging"
@@ -1522,6 +1523,11 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			ac.accDrop()
 		}
 		body = prep.Body
+		if prep.EffortOffer.Applied > 0 {
+			// The body carries a per-message effort marker, which the API takes only with its beta.
+			// Set on the request header, so the forward and a later keep-alive ping both send it.
+			r.Header.Set("Anthropic-Beta", effortoffer.BetaHeader(r.Header.Values("Anthropic-Beta")))
+		}
 		preBody, anchor, tr, added, threadID, threadOf := prep.PreBody, prep.Anchor, prep.Trace, prep.Added, prep.ThreadID, prep.ThreadOf
 		// Load the request's one INFO line with everything the pipeline decided. serve
 		// emits it in a defer once the response is finished, so a request produces exactly
@@ -1530,6 +1536,12 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		slg := lifecycleLogger(lg, tr, bypassed, added)
 		if threadID != thread.Primary {
 			slg = slg.With("thread", threadID)
+		}
+		if eo := prep.EffortOffer; eo.Applied > 0 {
+			// The measurement row of the effort offer (effortoffer.Result). The prefix fields are set
+			// only on the request that carries the marker for the first time.
+			slg = slg.With("effort_markers_applied", eo.Applied, "effort_model", eo.Model,
+				"effort_prefix_tokens_kept", eo.PrefixTokensKept, "effort_prefix_bytes", eo.PrefixBytes)
 		}
 		h.serve(w, r, cl, provider, up, preBody, body, bypassed, cp, ac, tn, tr.Session, threadID, threadOf, anchor, slg,
 			h.newRecCtx(provider, orig, tn, explicitSess, cl), di, tr.TouchAlias, tr.TouchAtMs, tr.TouchSeq, agentCompaction)

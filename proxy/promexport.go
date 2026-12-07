@@ -15,6 +15,7 @@ import (
 	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components/offload"
+	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/metrics"
@@ -570,6 +571,22 @@ func (h *Handler) renderMetrics() string {
 		promHeaderProc(&b, "cg_adjudicate_stray_total",
 			"Times the AGENT called the proxy-injected context_guru_adjudicate tool, which it is told not to. Each one is a lost agent turn, not a correctness failure; rising means the tool's description has stopped working.", "counter")
 		promLine(&b, "cg_adjudicate_stray_total", "", float64(adjudicate.StrayAnswered()))
+
+		// The effort offer (package effortoffer). Read from the library's own counters, like the
+		// adjudicate counter above, so every host reports the same figures.
+		eff := effortoffer.Stats()
+		promHeaderProc(&b, "cg_effort_offer_applied_total",
+			"Per-message effort markers inserted into requests, counted on every request that carries one (a marker is inserted again on each later request of the thread).", "counter")
+		promLine(&b, "cg_effort_offer_applied_total", "", float64(eff.Applied))
+		promHeaderProc(&b, "cg_effort_offer_fresh_total",
+			"Effort markers inserted on the request right after the user's answer. Each one is an effort change that did not break the prompt cache. The accountant prices them.", "counter")
+		promLine(&b, "cg_effort_offer_fresh_total", "", float64(eff.Fresh))
+		promHeaderProc(&b, "cg_effort_offer_fresh_prefix_bytes_total",
+			"Bytes of the prompt prefix (tools, system, messages) before each fresh effort marker. Bytes, not tokens: the host turns them into tokens with the accountant's live request ratio.", "counter")
+		promLine(&b, "cg_effort_offer_fresh_prefix_bytes_total", "", float64(eff.FreshPrefixBytes))
+		promHeaderProc(&b, "cg_effort_offer_fresh_prefix_tokens_total",
+			"The host's own token count of the same prefix before each fresh effort marker (prefix_tokens_kept). A host estimate, not the provider's count.", "counter")
+		promLine(&b, "cg_effort_offer_fresh_prefix_tokens_total", "", float64(eff.FreshPrefixTokens))
 
 		// THE ONE THAT SAYS THE THRESHOLDS ARE MEANINGLESS. A non-zero value here means the operator's
 		// model-window document did not load, so every fraction-based trigger is being evaluated

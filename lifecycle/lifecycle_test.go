@@ -450,3 +450,52 @@ func TestFinishKeepsTheRequestRatioForTheNextTurn(t *testing.T) {
 		t.Fatalf("ratio = %q, want the last known one to stay", got)
 	}
 }
+
+const offerBody = `{"model":"claude-opus-5-5","thinking":{"type":"adaptive"},"messages":[` +
+	`{"role":"user","content":"task"},` +
+	`{"role":"assistant","content":[{"type":"text","text":"Switch to low? [cg:effort-offer=low]"}]},` +
+	`{"role":"user","content":[{"type":"text","text":"yes"}]}]}`
+
+// The effort offer runs last, after Done, and only when the config turns it on and the host
+// rewrites the request.
+func TestPrepareEffortOffer(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		on       bool
+		mode     components.Mode
+		bypassed bool
+		want     int
+	}{
+		{"on", true, components.ModeSync, false, 1},
+		{"off by default", false, components.ModeSync, false, 0},
+		{"observe mode", true, components.ModeObserve, false, 0},
+		{"bypassed", true, components.ModeSync, true, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var log []string
+			p := preFor(c.mode, c.bypassed, &log)
+			p.Orig = []byte(offerBody)
+			p.InjectExpand = expand.InjectNever
+			p.Pipe = components.NewPipeline(nil, nil)
+			p.Pipe.SetEffortOffer(c.on)
+			var doneBody []byte
+			p.Done = func(_ thread.Result, b []byte, _ apply.Trace) { doneBody = b }
+			out := Prepare(p)
+			if out.EffortOffer.Applied != c.want {
+				t.Fatalf("applied = %d, want %d", out.EffortOffer.Applied, c.want)
+			}
+			if c.want == 0 {
+				if string(out.Body) != offerBody {
+					t.Fatal("the body must stay byte-identical")
+				}
+				return
+			}
+			if !bytes.Contains(out.Body, []byte(`"output_config":{"effort":"low"}`)) {
+				t.Fatalf("no marker in %s", out.Body)
+			}
+			if string(doneBody) != offerBody {
+				t.Fatalf("Done saw the marker: %s", doneBody)
+			}
+		})
+	}
+}
