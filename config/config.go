@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rossoctl/context-guru/cgskills"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/store"
@@ -49,6 +50,14 @@ type Config struct {
 	// Events turns on the structural event stream (accountant/events, accountant#85): one
 	// OTel log record per request and per keep-alive ping, to a collector. Off by default.
 	Events EventsConfig `yaml:"events"`
+	// CGSkills says whether Context Guru's own Claude Code skills (the `cg-skills` plugin, package
+	// cgskills) stay in the skills listing of a request: `auto` (the default, also when absent),
+	// `keep` or `remove`. `auto` keeps them only while tool deferral is on, which is the `ultrahigh`
+	// preset, so in every lower preset except `off` their lines are taken out of the listing and
+	// cost nothing. `off` forwards every request untouched: it edits nothing, so this key does nothing there. `keep` leaves them in every preset. `remove` takes them out in `ultrahigh` too.
+	// The decision reads the skill names only. A change of the value changes the listing, so it
+	// breaks the prompt cache once, in a session that is already running.
+	CGSkills string `yaml:"cg_skills"`
 	// EffortOffer turns on the effort offer; see EffortOfferConfig.
 	EffortOffer EffortOfferConfig `yaml:"effort_offer"`
 }
@@ -572,6 +581,9 @@ func LoadBytes(b []byte) (*Config, error) {
 	}
 	if err := c.Events.validate(); err != nil {
 		return nil, err
+	}
+	if _, err := cgskills.Keep(c.CGSkills, false); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
 	}
 	return &c, nil
 }
@@ -1130,6 +1142,10 @@ func (c *Config) Build(e components.Emitter) (*components.Pipeline, error) {
 	pipe := components.NewPipeline(comps, e)
 	pipe.SetFixedRestore(c.Expand.FixedRestore)
 	pipe.SetInBandBreakpoint(c.Expand.InBandBreakpoint)
+	if _, err := cgskills.Keep(c.CGSkills, false); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	pipe.SetCGSkills(c.CGSkills)
 	pipe.SetTailBreakpoint(len(comps) > 0 && (c.Cache.TailBreakpoint == nil || *c.Cache.TailBreakpoint))
 	pipe.SetEffortOffer(c.EffortOffer.On())
 	return pipe, nil

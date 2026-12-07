@@ -8,6 +8,7 @@ import (
 	"regexp"
 
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/cgskills"
 	"github.com/rossoctl/context-guru/schema"
 )
 
@@ -29,6 +30,9 @@ type Pipeline struct {
 	effortOffer bool
 	// tailBreakpoint is the config's `cache.tail_breakpoint` (#795), resolved by the builder.
 	tailBreakpoint bool
+	// cgSkills is the config's `cg_skills` (auto, keep or remove): whether Context Guru's own skills
+	// stay in the skills listing. See package cgskills.
+	cgSkills string
 }
 
 // NewPipeline builds a pipeline from already-constructed components in order.
@@ -68,6 +72,10 @@ func (p *Pipeline) Names() []string {
 	}
 	return out
 }
+
+// Empty reports whether the pipeline runs no component. That is the `off` preset, which forwards every request
+// untouched. A nil pipeline is empty.
+func (p *Pipeline) Empty() bool { return p == nil || len(p.comps) == 0 }
 
 // Run applies every enabled component to req in place and returns the aggregate
 // report. req is mutated; on any per-component failure that component's changes
@@ -562,6 +570,27 @@ func (p *Pipeline) SetTailBreakpoint(on bool) { p.tailBreakpoint = on }
 // its last one far from the end (#795). Nil-safe: false, which is also what a pipeline built
 // without the config's builder reads.
 func (p *Pipeline) TailBreakpoint() bool { return p != nil && p.tailBreakpoint }
+
+// SetCGSkills records the config's `cg_skills` value. Set once by the builder, before the pipeline
+// serves a request. The empty string means auto.
+func (p *Pipeline) SetCGSkills(mode string) { p.cgSkills = mode }
+
+// KeepCGSkills reports whether Context Guru's own skills (package cgskills) stay in the skills
+// listing of a request. With `cg_skills: auto`, the default, they stay only while tool deferral is
+// on, which is the `ultrahigh` preset. A pipeline with no component (`off`) never edits a request, so apply
+// does not ask it: see Empty. A value the builder never checked keeps them: fail open, nothing is edited.
+// Nil-safe.
+func (p *Pipeline) KeepCGSkills() bool {
+	if p == nil {
+		return false
+	}
+	deferOn := false
+	if d, ok := p.Find("toolfilter").(interface{ Defers() bool }); ok {
+		deferOn = d.Defers()
+	}
+	keep, err := cgskills.Keep(p.cgSkills, deferOn)
+	return err != nil || keep
+}
 
 // Has reports whether a component with this name is configured in the pipeline.
 // Hosts use it to gate body-level work that belongs to a component's concern but

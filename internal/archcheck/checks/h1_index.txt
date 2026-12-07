@@ -52,6 +52,8 @@ agent/bob	MaxModelWindows	3	untyped int	512
 agent/bob	ModelPath	2	untyped string	"/inference/v1/chat/completions"
 agent/bob	ProfilePath	2	untyped string	"/admin/v1/profile"
 agent/claudecode	AgentHeader	2	untyped string	"x-claude-code-agent-id"
+agent/claudecode	SkillBodyPrefix	2	untyped string	"Base directory for this skill:"
+agent/claudecode	SkillTool	2	untyped string	"Skill"
 agent/claudecode	SubagentTypeField	2	untyped string	"subagent_type"
 agent/claudecode	ToolSearch	2	untyped string	"ToolSearch"
 agent/codex	Name	2	untyped string	"codex"
@@ -82,6 +84,8 @@ campaign	FidPFirst	4	untyped float	0.0089
 campaign	Late	4	untyped float	1
 campaign	PingDur	4	untyped float	2
 campaign	PingScale	4	untyped float	1.346
+cgskills	Plugin	2	untyped string	"cg-skills"
+cgskills	Prefix	2	untyped string	"cg-skills:"
 cheapmodel	DefaultMaxTokens	3	untyped int	4096
 cheapmodel	PrefixAskMaxTokens	3	untyped int	16000
 cmd/cg-cache-campaign	MaxUpload	3	untyped int	245760

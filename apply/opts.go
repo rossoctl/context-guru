@@ -1,10 +1,11 @@
 package apply
 
 import (
-	"github.com/rossoctl/context-guru/compactionpoint"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/modes"
 	"github.com/rossoctl/context-guru/thread"
@@ -76,6 +77,10 @@ type Opts struct {
 	// anything wrong.
 	Tenant string
 	Bypass bool
+	// Client is the client that sent the request, agent.Identify(headers), found once by the host. A zero
+	// Client is fine: it gets the rules every client falls back to (agent/rules.go). apply reads it to find
+	// the skills the model loaded (cgskills).
+	Client agent.Client
 	Models components.ModelSpec
 	// Window is the model's resolved context window (max input tokens; 0 = unknown).
 	Window int

@@ -917,7 +917,7 @@ func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
 	// C is resolved beside the window because the fill fraction belongs over it rather than over
 	// the window — see compactionpoint.
 	o := lifecycle.Request{
-		Provider: provider, Body: body, Session: r.Header.Get("x-context-guru-session"), Tenant: tn.ID,
+		Provider: provider, Body: body, Session: r.Header.Get("x-context-guru-session"), Tenant: tn.ID, Client: cl,
 		Models: models, Window: window, WindowExact: windowExact,
 		CompactionPoint: cpoint.Tokens(window), CompactionPointSource: string(cpoint.Source),
 		CompactionPointKind: cpoint.Kind(),
@@ -1401,6 +1401,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 					// cp.llmCtx: context-guru's OWN compaction-model spend under this context
 					// is charged to this request's row, and to no other tenant's.
 					ctx:         rctx,
+					client:      cl,
 					provider:    provider,
 					api:         api,
 					body:        b,
@@ -1587,6 +1588,11 @@ func lifecycleLogger(lg *slog.Logger, tr apply.Trace, bypassed bool, added time.
 	if tr.Restored > 0 {
 		// Inserted after the pipeline, so tokens_after above does not include them.
 		lg = lg.With("expand_restored", tr.Restored, "expand_restored_tokens", tr.RestoredTokens)
+	}
+	if cg := tr.CGSkills; cg.Present() || cg.Removed > 0 {
+		// Context Guru's own skills (package cgskills): counts and byte sizes, no names, no text.
+		lg = lg.With("cg_skills_removed", cg.Removed, "cg_skills_listing_entries", cg.ListingEntries,
+			"cg_skills_listing_bytes", cg.ListingBytes, "cg_skills_loaded", cg.LoadedSkills, "cg_skills_loaded_bytes", cg.LoadedBytes)
 	}
 	return lg
 }

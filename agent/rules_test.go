@@ -3,6 +3,8 @@ package agent
 import (
 	"testing"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/rossoctl/context-guru/agent/claudecode"
 )
 
@@ -104,5 +106,20 @@ func TestUserIDIsClaudeCodesBodyField(t *testing.T) {
 	}
 	if got := (Client{}).UserID([]byte(`{"metadata":{"taskId":"x"}}`)); got != "" {
 		t.Errorf("a body with no user_id gave %q", got)
+	}
+}
+
+// TestSkillLoadRule: every client reads Claude Code's rule (the fallback), and the body marker is the one the
+// injected-text list already holds, so a transcript reader drops the body and the cg-skills reader sizes it.
+func TestSkillLoadRule(t *testing.T) {
+	for _, c := range []Client{{}, {Name: ClientClaude}, {Name: ClientCodex}} {
+		r := c.SkillLoad()
+		call := gjson.Parse(`{"type":"tool_use","name":"Skill","input":{"skill":"cg-skills:effort-offer"}}`)
+		if r.Tool != "Skill" || r.CallName(call) != "cg-skills:effort-offer" || r.BodyPrefix != "Base directory for this skill:" {
+			t.Errorf("%q: SkillLoad = %+v", c.Name, r)
+		}
+		if !c.Injected().HasPrefix(r.BodyPrefix + " /x") {
+			t.Errorf("%q: the body marker is not in the injected-text list", c.Name)
+		}
 	}
 }

@@ -39,6 +39,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/cgskills"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/internal/logging"
@@ -286,6 +287,12 @@ type Trace struct {
 	FilteredDeclBytes int
 	// FilteredDecls is how many declarations went, for the component's own report.
 	FilteredDecls int
+	// CGSkills is what Context Guru's own skills (package cgskills) add to this request: sizes of their
+	// listing lines and of the bodies the model loaded, plus the model id. Counts and sizes only. The
+	// removal of their lines in a preset below ultrahigh is counted in CGSkills.Removed and is NOT in
+	// FilteredDecls or FilteredDeclTokens, because it is no saving. The zero value says the request
+	// carries none, or the wire is not the chat wire.
+	CGSkills cgskills.Row
 	// HeadTTL1h says this request asked for the provider's ONE-HOUR cache tier on its head
 	// breakpoints (`tools`, `system`) while leaving the trailing message breakpoint at five
 	// minutes. False on every request unless the account opted in.
@@ -553,7 +560,11 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	// here, from the one configured list, and both report into the same two counters — the
 	// component's ledger says "declarations no longer sent", and a reader does not care which of
 	// the two shapes each one had.
-	body, toolSchema, filteredTokens, filteredDecls, filteredBytes := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
+	body, toolSchema, filteredTokens, filteredDecls, filteredBytes, cgRemoved := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
+	// What Context Guru's own skills add to this request, for the host that prices it. Read-only: counts and
+	// sizes. See cgskills.Row.
+	tr.CGSkills = measureCGSkills(body, pipe, o.Client, chatEnvelopeAdapter{}, cgRemoved)
+	envChanged := toolSchema || filteredDecls > 0 || cgRemoved > 0
 
 	// Mixed TTL: ask for the one-hour tier on the head's existing breakpoints. Here for the
 	// third time for the same reason as the two rewrites above — it edits `tools` and
@@ -571,7 +582,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		// Assign rather than return a fresh Result: res already carries the trace fields
 		// set above, and a bypassed request that also lacks a messages array must still
 		// report itself as bypassed rather than as "no messages".
-		res.Body, res.Changed = body, toolSchema || filteredDecls > 0 || headTTL1h
+		res.Body, res.Changed = body, envChanged || headTTL1h
 		tr.FilteredDeclTokens, tr.FilteredDecls, tr.FilteredDeclBytes = filteredTokens, filteredDecls, filteredBytes
 		return res
 	}
@@ -581,7 +592,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	msgs := msgsRaw.Array()
 	norm, slots := normalize(provider, msgs)
 	if len(norm) == 0 {
-		res.Body, res.Changed = body, toolSchema || filteredDecls > 0 || headTTL1h // keep the envelope rewrites even with nothing to compact
+		res.Body, res.Changed = body, envChanged || headTTL1h // keep the envelope rewrites even with nothing to compact
 		tr.FilteredDeclTokens, tr.FilteredDecls, tr.FilteredDeclBytes = filteredTokens, filteredDecls, filteredBytes
 		return res
 	}
@@ -971,7 +982,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		} else {
 			giveUp()
 		}
-		res.Body, res.Changed = nb, ok || toolSchema || filteredDecls > 0 || headTTL1h
+		res.Body, res.Changed = nb, ok || envChanged || headTTL1h
 		if ok {
 			res = finishRestore(res, restore, string(provider), body, msgs, mode == components.ModeObserve)
 		}
@@ -980,7 +991,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 
 	// The envelope rewrites (tool-schema strip) already rewrote `body`, so
 	// the result must be forwarded even if no component changes a message.
-	changed := toolSchema || filteredDecls > 0 || headTTL1h
+	changed := envChanged || headTTL1h
 	// Each changed message's new bytes, keyed by its index in the body's messages array,
 	// spliced into the body in ONE pass after the loop (spliceMessages). The loop used to
 	// sjson.SetBytes into the whole body per changed message, which copies the entire
@@ -1832,10 +1843,10 @@ func SessionIDFor(tenant, explicitSess string, provider bschemas.ModelProvider, 
 // call it only when there is state to write.
 func EnforcedSessionIDFor(pipe *components.Pipeline, tenant, explicitSess, api string, provider bschemas.ModelProvider, bypass bool, body []byte) string {
 	if schema.IsResponses(schema.WireFor(string(provider), api)) {
-		out, _, _, _, _ := transformEnvelope(body, pipe, bypass, responsesEnvelopeAdapter{})
+		out, _, _, _, _, _ := transformEnvelope(body, pipe, bypass, responsesEnvelopeAdapter{})
 		return SessionIDFor(tenant, explicitSess, provider, out)
 	}
-	out, _, _, _, _ := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
+	out, _, _, _, _, _ := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
 	return SessionIDFor(tenant, explicitSess, provider, out)
 }
 

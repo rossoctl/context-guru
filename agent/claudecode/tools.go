@@ -14,6 +14,14 @@ const SubagentTypeField = "subagent_type"
 // the user chose.
 var BuiltinSubagentTypes = []string{"general-purpose", "Explore", "Plan", "statusline-setup", "claude-code-guide"}
 
+// SkillTool is the tool whose call loads a skill. The call's input names the skill by its listed name,
+// `plugin:skill` for a plugin's skill (SkillCallName). The body comes back as a text part that starts with
+// SkillBodyPrefix. Both are read off real transcripts (the status line reads the same input field).
+const SkillTool = "Skill"
+
+// SkillCallName is the listed name of the skill a SkillTool call loads, or "". call is the tool_use block.
+func SkillCallName(call gjson.Result) string { return call.Get("input.skill").String() }
+
 // ToolSearch is Claude Code's own client-side tool search tool.
 const ToolSearch = "ToolSearch"
 

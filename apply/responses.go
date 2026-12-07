@@ -92,6 +92,9 @@ func (responsesEnvelopeAdapter) pendingCallFor(body []byte, names, servers map[s
 	return false
 }
 
+// cgSkills is false: see apply/cgskills.go, "Only the chat wire".
+func (responsesEnvelopeAdapter) cgSkills() bool { return false }
+
 func (responsesEnvelopeAdapter) skillListingPath(body []byte) (string, string) {
 	return skills.LocateResponses(body) // the one rule, shared with dash's reader
 }
@@ -512,7 +515,7 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 	// preserve the original body on a parse or safety-check failure.
 	var toolSchema bool
 	var filteredTokens, filteredDecls, filteredBytes int
-	o.Body, toolSchema, filteredTokens, filteredDecls, filteredBytes = transformEnvelope(o.Body, pipe, o.Bypass, responsesEnvelopeAdapter{})
+	o.Body, toolSchema, filteredTokens, filteredDecls, filteredBytes, _ = transformEnvelope(o.Body, pipe, o.Bypass, responsesEnvelopeAdapter{})
 	res.Body, res.Changed = o.Body, toolSchema || filteredDecls > 0
 	res.FilteredDeclTokens, res.FilteredDecls, res.FilteredDeclBytes = filteredTokens, filteredDecls, filteredBytes
 	norm, slots := normalizeResponses(o.Body)
