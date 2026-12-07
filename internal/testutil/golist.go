@@ -39,3 +39,13 @@ func withoutJSON(flags string) string {
 	}
 	return strings.Join(keep, " ")
 }
+
+// DropJSONFromGOFLAGS removes -json from GOFLAGS for the whole test process.
+// Call it from TestMain in a package whose tests run the go tool through a
+// library (analysistest, go/packages). Those tools read GOFLAGS themselves.
+// The other GOFLAGS (for example -tags) stay.
+func DropJSONFromGOFLAGS() {
+	if v, ok := os.LookupEnv("GOFLAGS"); ok {
+		os.Setenv("GOFLAGS", withoutJSON(v))
+	}
+}
