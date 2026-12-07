@@ -27,7 +27,7 @@ func TestAccountantSkipsARequestWithExpandRounds(t *testing.T) {
 			`"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
 	}))
 	defer up.Close()
-	h, rec, tap := accHandler(t, up.URL)
+	h, _, tap := accHandler(t, up.URL)
 	h.store.Put("HASH", []byte(strings.Repeat("the original content that had to come back\n", 20)))
 	srv := httptest.NewServer(h.Mux())
 	defer srv.Close()
@@ -45,8 +45,7 @@ func TestAccountantSkipsARequestWithExpandRounds(t *testing.T) {
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("precondition: expected an expand round (2 upstream calls), got %d", n)
 	}
-	waitForRows(t, rec, 1)
-	e := tap.all()[0]
+	e := tap.waitAll(t, 1)[0]
 	if e.HasAccountant() {
 		t.Fatal("a Result is attached to a request with expand rounds")
 	}

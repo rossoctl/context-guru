@@ -60,7 +60,7 @@ func TestToolDeferIsPricedByTheLibraryFromAStubSizedBody(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	waitForRows(t, rec, 3)
+	evs := tap.waitAll(t, 3)
 
 	// The provider got the real bytes: every deferred definition is still there, marked defer_loading.
 	mu.Lock()
@@ -81,7 +81,7 @@ func TestToolDeferIsPricedByTheLibraryFromAStubSizedBody(t *testing.T) {
 	}
 
 	var rowSum, leverSum, defSum float64
-	for i, e := range tap.all() {
+	for i, e := range evs {
 		if fb := e.AccountantFallback(); fb != "" {
 			t.Fatalf("request %d fell back: %q", i, fb)
 		}
@@ -171,7 +171,7 @@ func TestClientSearchDeferralKeepsTheRealShrinkAndAddsNoFallback(t *testing.T) {
 			`"finish_reason":"stop"}],"usage":{"prompt_tokens":%d,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":%d}}}`, n, n*8/10)
 	}))
 	defer us.Close()
-	h, rec, tap := accHandlerOpts(t, us.URL, "preset: ultrahigh\n", func(o *Options) {
+	h, _, tap := accHandlerOpts(t, us.URL, "preset: ultrahigh\n", func(o *Options) {
 		o.ToolDeferPath = filepath.Join(t.TempDir(), tooldefer.FileName)
 		o.Prices = tdPrices{}
 	})
@@ -186,7 +186,7 @@ func TestClientSearchDeferralKeepsTheRealShrinkAndAddsNoFallback(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	waitForRows(t, rec, 2)
+	evs := tap.waitAll(t, 2)
 	mu.Lock()
 	for i, b := range sentBodies {
 		if bytes.Contains(b, []byte("defer_loading")) {
@@ -200,7 +200,7 @@ func TestClientSearchDeferralKeepsTheRealShrinkAndAddsNoFallback(t *testing.T) {
 	// The accountant cannot price this wire today: Chat Completions usage carries no cache-write tier, so the
 	// event falls back with no_usage, with or without deferral (checked on the branch before this change). What
 	// this test pins is that deferral adds no reason of its own to that: the body is recorded as it was sent.
-	for i, e := range tap.all() {
+	for i, e := range evs {
 		if fb := e.AccountantFallback(); fb != "" && fb != dash.FallbackUnpriced {
 			t.Errorf("request %d fell back with %q, want only the existing unpriced (no_usage) reason", i, fb)
 		}

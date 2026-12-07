@@ -363,8 +363,7 @@ func TestFinishFailsOpenWhenTheAccountantPanics(t *testing.T) {
 	if !returned {
 		t.Fatal("finish did not return")
 	}
-	waitForRows(t, rec, 1)
-	evs := tap.all()
+	evs := tap.waitAll(t, 1)
 	if len(evs) != 1 || evs[0].AccFallback != dash.FallbackNoResult {
 		t.Fatalf("rows = %d, fallback %q: want one row booked as %q", len(evs), func() string {
 			if len(evs) > 0 {

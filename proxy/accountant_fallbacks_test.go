@@ -53,7 +53,7 @@ func accNoSumFailure(t *testing.T, e dash.Event) {
 func TestTailBreakpointReportsItsBytes(t *testing.T) {
 	up := billedUpstream(t)
 	defer up.Close()
-	h, rec, tap := accHandlerYAML(t, up.URL, "preset: conservative\ncache:\n  tail_breakpoint: true\n")
+	h, _, tap := accHandlerYAML(t, up.URL, "preset: conservative\ncache:\n  tail_breakpoint: true\n")
 	build := func(n int) []byte {
 		msgs := []any{map[string]any{"role": "user", "content": []any{
 			map[string]any{"type": "text", "text": "reminder"},
@@ -72,8 +72,7 @@ func TestTailBreakpointReportsItsBytes(t *testing.T) {
 	}
 	accPostBody(t, h, "sess-tail", build(1))
 	accPostBody(t, h, "sess-tail", build(2))
-	waitForRows(t, rec, 2)
-	evs := tap.all()
+	evs := tap.waitAll(t, 2)
 	for _, e := range evs {
 		accNoSumFailure(t, e)
 	}
@@ -114,12 +113,11 @@ func TestCacheinjectMarksAreReportedAndPriced(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			up := billedUpstream(t)
 			defer up.Close()
-			h, rec, tap := accHandlerYAML(t, up.URL, yaml)
+			h, _, tap := accHandlerYAML(t, up.URL, yaml)
 			for n := 2; n <= 4; n++ {
 				accPostBody(t, h, "sess-ci", cacheinjectConversation(n))
 			}
-			waitForRows(t, rec, 3)
-			evs := tap.all()
+			evs := tap.waitAll(t, 3)
 			for i, e := range evs {
 				if res, ok := e.AccountantResult(); ok && i > 0 {
 					for _, c := range res.Checks {
@@ -143,7 +141,7 @@ func TestCacheinjectMarksAreReportedAndPriced(t *testing.T) {
 func TestRemovedToolDeclarationsDoNotTripThePlausibilityBound(t *testing.T) {
 	up := billedUpstream(t)
 	defer up.Close()
-	h, rec, tap := accHandlerYAML(t, up.URL,
+	h, _, tap := accHandlerYAML(t, up.URL,
 		"pipeline: [toolfilter]\ncomponents:\n  toolfilter:\n    remove: [big_one, big_two]\n")
 	decl := func(name string, n int) map[string]any {
 		return map[string]any{"name": name, "description": strings.Repeat("Does a thing. ", n),
@@ -154,8 +152,7 @@ func TestRemovedToolDeclarationsDoNotTripThePlausibilityBound(t *testing.T) {
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}}})
 	accPostBody(t, h, "sess-tools", b)
 	accPostBody(t, h, "sess-tools", b)
-	waitForRows(t, rec, 2)
-	for i, e := range tap.all() {
+	for i, e := range tap.waitAll(t, 2) {
 		accNoSumFailure(t, e)
 		if e.TokensBefore >= 100 {
 			t.Fatalf("precondition: messages must be small, TokensBefore = %d", e.TokensBefore)
@@ -185,7 +182,7 @@ func TestToolDeferReportsItsNamesList(t *testing.T) {
 			map[string]any{"role": "assistant", "content": "hello"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, rec, tap := accHandlerOpts(t, up.URL,
+			h, _, tap := accHandlerOpts(t, up.URL,
 				"pipeline: [toolfilter]\ncomponents:\n  toolfilter:\n    defer: auto\n    always_defer: [mcp__big]\n",
 				func(o *Options) { o.ToolDeferPath = filepath.Join(t.TempDir(), tooldefer.FileName) })
 			// The provider check of deferral runs on the first request; seed it as passed.
@@ -200,8 +197,7 @@ func TestToolDeferReportsItsNamesList(t *testing.T) {
 				"messages": tc.msgs})
 			accPostBody(t, h, "sess-defer", b)
 			accPostBody(t, h, "sess-defer", b)
-			waitForRows(t, rec, 2)
-			for _, e := range tap.all() {
+			for _, e := range tap.waitAll(t, 2) {
 				accNoSumFailure(t, e)
 			}
 		})
@@ -213,7 +209,7 @@ func TestToolDeferReportsItsNamesList(t *testing.T) {
 func TestBypassedRequestStoresNoFallback(t *testing.T) {
 	up := billedUpstream(t)
 	defer up.Close()
-	h, rec, tap := accHandlerYAML(t, up.URL, "preset: conservative\n")
+	h, _, tap := accHandlerYAML(t, up.URL, "preset: conservative\n")
 	b, _ := json.Marshal(map[string]any{"model": "aws/claude-sonnet-5", "max_tokens": 64,
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}}})
 	srv := httptest.NewServer(h.Mux())
@@ -227,8 +223,7 @@ func TestBypassedRequestStoresNoFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	waitForRows(t, rec, 1)
-	evs := tap.all()
+	evs := tap.waitAll(t, 1)
 	if len(evs) != 1 {
 		t.Fatalf("events = %d, want 1", len(evs))
 	}
@@ -332,9 +327,9 @@ func postOpenCodeTurns(t *testing.T, h *Handler, rec *dash.Recorder, tap *accTap
 	for k := from; k <= to; k++ {
 		accPostBody(t, h, "ses_opencode", openCodeConversation(k))
 	}
-	waitForRows(t, rec, int64(to-from+1))
+	evs := tap.waitAll(t, to-from+1)
 	h.Close()
-	return tap.all()
+	return evs
 }
 
 // pricedAfterRestart fails when a request after the restart has no accountant result, failed a check, or fell

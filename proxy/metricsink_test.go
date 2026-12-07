@@ -91,11 +91,10 @@ func (panicSink) Observe(acmetrics.Observation) { panic("boom") }
 // A panic in the sink costs the metric only. The request is answered and recorded (R46, R20).
 func TestPanickingMetricsSinkDoesNotHurtTheRequest(t *testing.T) {
 	up := usageUpstream(t)
-	h, rec, tap := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.MetricsSink = panicSink{} })
+	h, _, tap := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.MetricsSink = panicSink{} })
 	accPost(t, h, "sess-panic")
 	accPost(t, h, "sess-panic")
-	waitForRows(t, rec, 2)
-	if !tap.all()[1].HasAccountant() {
+	if !tap.waitAll(t, 2)[1].HasAccountant() {
 		t.Fatal("the panic in the sink cost the request its accountant result")
 	}
 }

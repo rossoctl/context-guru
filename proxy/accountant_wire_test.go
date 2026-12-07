@@ -109,10 +109,9 @@ func TestNoUsageMeansNoAccountantResult(t *testing.T) {
 		http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
 	}))
 	defer up.Close()
-	h, rec, tap := accHandler(t, up.URL)
+	h, _, tap := accHandler(t, up.URL)
 	accPost(t, h, "sess-err")
-	waitForRows(t, rec, 1)
-	for _, e := range tap.all() {
+	for _, e := range tap.waitAll(t, 1) {
 		if e.HasAccountant() {
 			t.Error("an event without usage carries an accountant result")
 		}

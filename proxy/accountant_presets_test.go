@@ -55,7 +55,7 @@ func TestEveryPresetIsPricedByAccountant(t *testing.T) {
 					`"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}`, len(b)/8, len(b)/16)
 			}))
 			defer up.Close()
-			h, rec, tap := accHandlerYAML(t, up.URL, "preset: "+preset+"\n")
+			h, _, tap := accHandlerYAML(t, up.URL, "preset: "+preset+"\n")
 			srv := httptest.NewServer(h.Mux())
 			defer srv.Close()
 			const turns = 4
@@ -70,8 +70,7 @@ func TestEveryPresetIsPricedByAccountant(t *testing.T) {
 				}
 				resp.Body.Close()
 			}
-			waitForRows(t, rec, turns)
-			for i, e := range tap.all() {
+			for i, e := range tap.waitAll(t, turns) {
 				r, _ := e.AccountantResult()
 				if fb := e.AccountantFallback(); fb != "" {
 					t.Errorf("request %d fell back: %q, checks %+v, unpriced %+v", i+1, fb, r.Checks, r.Unpriced)
