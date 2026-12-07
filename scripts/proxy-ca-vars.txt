@@ -1,0 +1,17 @@
+# Proxy and CA variables. One name per line. Lines that start with # are comments.
+# A local forward proxy (such as Cortex) and its CA bundle can rewrite the requests of a test run.
+# The test setup scripts drop these names from a copied Claude settings env block.
+# They also unset them (env -u) in the processes they start.
+# Readers: scripts/release/part-b-setup.sh, scripts/scenarios/lib.sh.
+HTTPS_PROXY
+HTTP_PROXY
+https_proxy
+http_proxy
+ALL_PROXY
+all_proxy
+SSL_CERT_FILE
+SSL_CERT_DIR
+NODE_EXTRA_CA_CERTS
+REQUESTS_CA_BUNDLE
+CURL_CA_BUNDLE
+GIT_SSL_CAINFO
