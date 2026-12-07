@@ -320,7 +320,7 @@ func TestNoSumFailureAfterAnAdaptChangeAndRestart(t *testing.T) {
 	pricedAfterRestart(t, postOpenCodeTurns(t, h, tap, 3, 4))
 }
 
-// postOpenCodeTurns sends the OpenCode conversation with from to to tool turns, waits for the rows, closes the
+// postOpenCodeTurns sends the OpenCode conversation with from to to tool turns, waits for the tap events (which imply the rows), closes the
 // handler (which saves the state) and returns the events.
 func postOpenCodeTurns(t *testing.T, h *Handler, tap *accTap, from, to int) []dash.Event {
 	t.Helper()
