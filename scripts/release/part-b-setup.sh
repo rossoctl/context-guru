@@ -47,7 +47,9 @@ for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"):
     env.pop(k, None)
 # A forward proxy (such as Cortex) and its CA would rewrite the session's requests. Same for the
 # other CA-bundle variables: they only exist to trust that proxy.
-proxy_keys = [l.strip() for l in open(keyfile) if l.strip() and not l.startswith("#")]
+proxy_keys = [l.strip() for l in open(keyfile) if l.strip() and not l.strip().startswith("#")]
+if not proxy_keys:
+    sys.exit("%s is missing or has no names; refusing to run without the proxy and CA drop list" % keyfile)
 dropped = [k for k in proxy_keys if env.pop(k, None) is not None]
 if dropped:
     print("dropped proxy and CA keys: %s (values not printed)" % ", ".join(dropped))

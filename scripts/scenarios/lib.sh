@@ -42,14 +42,21 @@ GO="${GO:-go}"
 
 # The proxy and CA variables: the one list is scripts/proxy-ca-vars.txt. A local forward proxy (such
 # as Cortex) in the environment would rewrite the run's requests. scen_home drops these names from the
-# copied settings.json. SCEN_UNSET holds "-u NAME" pairs for `env`, for every process this library starts.
+# copied settings.json. SCEN_UNSET holds "-u NAME" pairs for `env`. It goes to the processes that talk
+# to the network: the test proxy (scen_start), the healthz and panel curl calls, and every claude turn
+# (scen_turn). scen_build and scen_tail do not get it: they make no network call to the proxy.
 SCEN_PROXY_VARS_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../proxy-ca-vars.txt"
 SCEN_UNSET=()
-while IFS= read -r _v; do
+while IFS= read -r _v || [ -n "$_v" ]; do
+  _v="${_v//[[:space:]]/}"
   case "$_v" in ''|'#'*) continue ;; esac
   SCEN_UNSET+=(-u "$_v")
 done < "$SCEN_PROXY_VARS_FILE"
 unset _v
+if [ "${#SCEN_UNSET[@]}" -eq 0 ]; then
+  echo "lib.sh: $SCEN_PROXY_VARS_FILE is missing or has no names; refusing to run without the proxy and CA drop list" >&2
+  exit 2
+fi
 
 mkdir -p "$SCEN_ROOT"
 

@@ -15,12 +15,13 @@ J
 out=$(CG_SCEN_ROOT="$d/root" CG_SCEN_UPSTREAM=https://gw.example CG_SCEN_HOME_SRC="$d/src" bash -c '
   . "$1/lib.sh"; scen_home t 8124; printf "UNSET=%s\n" "${SCEN_UNSET[*]}"' _ "$here" 2>&1) || { echo "FAIL scen_home exited non-zero: $out"; exit 1; }
 has() { printf "%s\n" "$1" | grep -q -e "$2"; }
+dropline=$(printf "%s\n" "$out" | grep "dropped proxy and CA keys")
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=1; fi; }
 s="$d/root/t/claude-home/settings.json"
 keys=$(python3 -I -c 'import json,sys;print(" ".join(json.load(open(sys.argv[1]))["env"]))' "$s")
 for k in $(grep -v "^#" "$here/../proxy-ca-vars.txt"); do
   check "drops $k" '! has "$keys" "$k"'
-  check "prints $k" 'has "$out" "$k"'
+  check "prints $k" 'has "$dropline" "$k"'
   check "unsets $k" 'has "$out" "-u $k"'
 done
 check "keeps KEEP_ME" 'has "$keys" KEEP_ME'

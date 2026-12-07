@@ -20,7 +20,7 @@ for k in $(grep -v "^#" "$list"); do
   check "prints $k" 'grep -qw "$k" <<<"$out"'
 done
 check "list has SSL_CERT_DIR" 'grep -qx SSL_CERT_DIR "$list"'
-check "list has 12 names" '[ "$(grep -vc "^#" "$list")" = 12 ]'
+check "list has 12 names" '[ "$(grep -vcE "^(#|$)" "$list")" = 12 ]'
 check "keeps KEEP_ME" 'grep -qw KEEP_ME <<<"$keys"'
 check "sets the test proxy URL" 'grep -q "127.0.0.1:8123/anthropic" "$d/o/cc/settings.json"'
 check "prints no value" '! grep -q -e secret <<<"$out"'
