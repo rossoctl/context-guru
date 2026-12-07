@@ -8,7 +8,9 @@
 //
 // The offer. The effort-offer skill asks the user a question that ends with `[cg:effort-offer=
 // <level>]`. When the next user message is only a short "yes", Apply inserts the marker message
-// right after that "yes". The level then applies to the reply to the "yes".
+// right after that "yes". The level then applies to the reply to the "yes". An offer may list
+// roles (`roles=<name>:<level>,...`). A reply that is exactly one of those names chooses that
+// role's level. The grammar is above the constants below.
 //
 // No state. The client sends the whole history on every request, and it never sends our marker
 // back. Apply is a pure function of the history: it finds the same pairs on every request and
@@ -50,11 +52,30 @@ var SupportedModels = []string{
 	"claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2",
 }
 
-// markerOpen starts the offer marker. The marker is `[cg:effort-offer=<level>]`.
-const markerOpen = "[cg:effort-offer="
+// The offer marker grammar. This is the one place that states it. The marker is the LAST text of
+// an assistant message, and it has one of two forms:
+//
+//	[cg:effort-offer=<level>]
+//	[cg:effort-offer=<level> roles=<name>:<level>(,<name>:<level>)*]
+//
+// <level> is one of Levels. A <name> is 1 to MaxRoleNameBytes of a-z, 0-9, "_" and "-". There are
+// at most MaxRoles roles, and no name repeats. A marker that does not match is no offer.
+//
+// A short affirmative reply accepts the offer's own <level>. A reply that is exactly one role name
+// from the marker's own list chooses that role's <level>. Any other reply changes nothing.
+const (
+	markerOpen = "[cg:effort-offer="
+	rolesKey   = " roles="
 
-// maxAnswerBytes bounds a user message that may be an answer. The longest affirmative is 5 bytes.
-const maxAnswerBytes = 24
+	// MaxRoles is the most roles one marker may list.
+	MaxRoles = 20
+	// MaxRoleNameBytes is the longest role name.
+	MaxRoleNameBytes = 32
+)
+
+// maxAnswerBytes bounds a user message that may be an answer: the longest role name or affirmative
+// and some punctuation.
+const maxAnswerBytes = MaxRoleNameBytes + 8
 
 // Result says what Apply did, and is the row of the measurement. The zero value means Apply
 // changed nothing. The dollars are the accountant's: this package states facts only.
@@ -130,8 +151,12 @@ func Apply(wire string, body []byte) (out []byte, res Result) {
 	}
 	var points []point
 	for i := 0; i+1 < len(items); i++ {
-		level, ok := offerLevel(items[i])
-		if !ok || !isAffirmative(items[i+1]) {
+		o, ok := parseOffer(items[i])
+		if !ok {
+			continue
+		}
+		level, ok := answerLevel(items[i+1], o)
+		if !ok {
 			continue
 		}
 		if i+2 < len(items) && isEffortMessage(items[i+2]) {
@@ -229,30 +254,65 @@ func allDigits(s string) bool {
 	return s != ""
 }
 
-// offerLevel returns the level of the offer an assistant message ends with.
-func offerLevel(m gjson.Result) (string, bool) {
+// offer is a parsed offer marker.
+type offer struct {
+	level string
+	roles map[string]string // role name to level; nil when the marker has no roles
+}
+
+// parseOffer returns the offer an assistant message ends with. A marker that does not match the
+// grammar above is no offer.
+func parseOffer(m gjson.Result) (offer, bool) {
 	if m.Get("role").String() != "assistant" {
-		return "", false
+		return offer{}, false
 	}
 	text, ok := lastText(m.Get("content"))
 	if !ok {
-		return "", false
+		return offer{}, false
 	}
 	text = strings.TrimRight(text, " \t\r\n")
 	if !strings.HasSuffix(text, "]") {
-		return "", false
+		return offer{}, false
 	}
 	i := strings.LastIndex(text, markerOpen)
 	if i < 0 {
-		return "", false
+		return offer{}, false
 	}
-	level := text[i+len(markerOpen) : len(text)-1]
-	for _, l := range Levels {
-		if level == l {
-			return level, true
+	body := text[i+len(markerOpen) : len(text)-1]
+	level, rest, hasRoles := strings.Cut(body, rolesKey)
+	if !validLevel(level) {
+		return offer{}, false
+	}
+	o := offer{level: level}
+	if !hasRoles {
+		return o, true
+	}
+	o.roles = map[string]string{}
+	for _, pair := range strings.Split(rest, ",") {
+		name, lvl, ok := strings.Cut(pair, ":")
+		if !ok || !validRoleName(name) || !validLevel(lvl) || len(o.roles) >= MaxRoles {
+			return offer{}, false
+		}
+		if _, dup := o.roles[name]; dup {
+			return offer{}, false
+		}
+		o.roles[name] = lvl
+	}
+	return o, true
+}
+
+func validLevel(l string) bool { return slices.Contains(Levels, l) }
+
+func validRoleName(n string) bool {
+	if n == "" || len(n) > MaxRoleNameBytes {
+		return false
+	}
+	for _, r := range n {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return false
 		}
 	}
-	return "", false
+	return true
 }
 
 // lastText is the text of the last text block of a message content (a string is one block).
@@ -277,12 +337,14 @@ const (
 	reminderClose = "</system-reminder>"
 )
 
-// isAffirmative says whether a user message is only a short "yes". A text block that is only a
-// <system-reminder> is ignored: Claude Code adds such blocks to a user message. Any other kind
-// of block (a tool result, an image) makes the message more than an answer.
-func isAffirmative(m gjson.Result) bool {
+// answerLevel returns the level a user message chooses for an offer. The message must be only a
+// short reply: a short affirmative gives the offer's level, and exactly one role name from the
+// offer's list gives that role's level. A text block that is only a <system-reminder> is ignored:
+// Claude Code adds such blocks to a user message. Any other kind of block (a tool result, an
+// image) makes the message more than a reply. An affirmative wins over a role of the same name.
+func answerLevel(m gjson.Result, o offer) (string, bool) {
 	if m.Get("role").String() != "user" {
-		return false
+		return "", false
 	}
 	c := m.Get("content")
 	var texts []string
@@ -292,7 +354,7 @@ func isAffirmative(m gjson.Result) bool {
 	case c.IsArray():
 		for _, b := range c.Array() {
 			if b.Get("type").String() != "text" {
-				return false
+				return "", false
 			}
 			t := strings.TrimSpace(b.Get("text").String())
 			if strings.HasPrefix(t, reminderOpen) && strings.HasSuffix(t, reminderClose) &&
@@ -302,19 +364,20 @@ func isAffirmative(m gjson.Result) bool {
 			texts = append(texts, t)
 		}
 	default:
-		return false
+		return "", false
 	}
 	if len(texts) != 1 || len(texts[0]) > maxAnswerBytes {
-		return false
+		return "", false
 	}
 	t := strings.ToLower(strings.TrimSpace(texts[0]))
 	t = strings.TrimRight(t, ".!,;: \t\r\n")
-	for _, a := range Affirmatives {
-		if t == a {
-			return true
-		}
+	if slices.Contains(Affirmatives, t) {
+		return o.level, true
 	}
-	return false
+	if lvl, ok := o.roles[t]; ok {
+		return lvl, true
+	}
+	return "", false
 }
 
 // isEffortMessage says whether a message is already an effort-only system message.

@@ -246,3 +246,82 @@ func TestBaseModel(t *testing.T) {
 		}
 	}
 }
+
+func offerWith(marker string) string { return "Pick one. " + marker }
+
+func TestRoles(t *testing.T) {
+	const opus = "claude-opus-5-5"
+	roles := "[cg:effort-offer=low roles=integrator:low,reviewer:high,qa-2_x:xhigh]"
+	names := make([]string, 0, 21)
+	for i := 0; i < 21; i++ {
+		names = append(names, "r"+strings.Repeat("a", i%3)+string(rune('a'+i))+":low")
+	}
+	tests := []struct {
+		name  string
+		offer string
+		reply string
+		want  string // the level of the inserted marker, "" for none
+	}{
+		{"role reply", roles, "reviewer", "high"},
+		{"role reply, case and punctuation", roles, "  Reviewer! ", "high"},
+		{"role reply, trailing period", roles, "integrator.", "low"},
+		{"role with digits, dash and underscore", roles, "QA-2_x", "xhigh"},
+		{"yes takes the offer level", roles, "yes", "low"},
+		{"yes takes the offer level, other level", "[cg:effort-offer=max roles=a:low]", "ok", "max"},
+		{"unknown role", roles, "planner", ""},
+		{"role plus words", roles, "reviewer please", ""},
+		{"two role names", roles, "reviewer integrator", ""},
+		{"role named in a different marker", "[cg:effort-offer=low roles=integrator:low]", "reviewer", ""},
+		{"role reply to an offer without roles", "[cg:effort-offer=low]", "reviewer", ""},
+		{"no", roles, "no", ""},
+		{"malformed: roles key without a list", "[cg:effort-offer=low roles=]", "yes", ""},
+		{"malformed: no colon", "[cg:effort-offer=low roles=reviewer]", "yes", ""},
+		{"malformed: bad role level", "[cg:effort-offer=low roles=reviewer:turbo]", "yes", ""},
+		{"malformed: bad offer level", "[cg:effort-offer=turbo roles=reviewer:high]", "yes", ""},
+		{"malformed: upper-case role name", "[cg:effort-offer=low roles=Reviewer:high]", "yes", ""},
+		{"malformed: bad character in role name", "[cg:effort-offer=low roles=a.b:high]", "yes", ""},
+		{"malformed: empty role name", "[cg:effort-offer=low roles=:high]", "yes", ""},
+		{"malformed: repeated role name", "[cg:effort-offer=low roles=a:high,a:low]", "yes", ""},
+		{"malformed: trailing comma", "[cg:effort-offer=low roles=a:high,]", "yes", ""},
+		{"malformed: space in the list", "[cg:effort-offer=low roles=a:high, b:low]", "yes", ""},
+		{"malformed: no space before roles", "[cg:effort-offer=lowroles=a:high]", "yes", ""},
+		{"malformed: role name over the limit", "[cg:effort-offer=low roles=" + strings.Repeat("a", MaxRoleNameBytes+1) + ":high]", "yes", ""},
+		{"role name at the limit", "[cg:effort-offer=low roles=" + strings.Repeat("a", MaxRoleNameBytes) + ":high]", strings.Repeat("a", MaxRoleNameBytes), "high"},
+		{"20 roles", "[cg:effort-offer=low roles=" + strings.Join(names[:20], ",") + "]", "yes", "low"},
+		{"more than 20 roles", "[cg:effort-offer=low roles=" + strings.Join(names, ",") + "]", "yes", ""},
+		{"an affirmative wins over a role of the same name", "[cg:effort-offer=low roles=go:max]", "go", "low"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			in := req(opus, "adaptive", userMsg("task"), asstMsg(offerWith(tc.offer)), userMsg(tc.reply))
+			out, res := Apply(schema.WireAnthropic, []byte(in))
+			if tc.want == "" {
+				if string(out) != in || res.Applied != 0 {
+					t.Fatalf("changed the body: %s (%+v)", out, res)
+				}
+				return
+			}
+			want := req(opus, "adaptive", userMsg("task"), asstMsg(offerWith(tc.offer)), userMsg(tc.reply), marker(tc.want))
+			if string(out) != want || res.Applied != 1 || !res.Fresh {
+				t.Fatalf("body\n got %s\nwant %s\nresult %+v", out, want, res)
+			}
+			if again, _ := Apply(schema.WireAnthropic, out); !bytes.Equal(again, out) {
+				t.Fatal("not idempotent")
+			}
+		})
+	}
+}
+
+// A role reply is re-derived the same way on every later request: same place, same level.
+func TestRoleMarkerStaysInPlace(t *testing.T) {
+	const opus = "claude-opus-5-5"
+	offer := asstMsg(offerWith("[cg:effort-offer=low roles=reviewer:high]"))
+	later, res := Apply(schema.WireAnthropic, []byte(req(opus, "adaptive", userMsg("task"), offer, userMsg("reviewer"), asstMsg("done"), userMsg("next"))))
+	if res.Fresh || res.Applied != 1 {
+		t.Fatalf("later request: %+v", res)
+	}
+	m := gjson.GetBytes(later, "messages").Array()
+	if len(m) != 6 || m[3].Raw != marker("high") {
+		t.Fatalf("messages = %s", gjson.GetBytes(later, "messages").Raw)
+	}
+}

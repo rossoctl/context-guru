@@ -197,6 +197,8 @@ dispatch	MaxResponseBytes	3	untyped int	1048576
 dispatch	PurposeCheapModel	2	untyped string	"cheapmodel.complete"
 dispatch	PurposeKeepAlivePing	2	untyped string	"keepalive.ping"
 effortoffer	Beta	2	untyped string	"mid-conversation-output-config-2026-07-01"
+effortoffer	MaxRoleNameBytes	3	untyped int	32
+effortoffer	MaxRoles	3	untyped int	20
 expand	InjectAlways	2	untyped string	"always"
 expand	InjectAuto	2	untyped string	"auto"
 expand	InjectNever	2	untyped string	"never"

@@ -1,13 +1,12 @@
 ---
 name: effort-offer
-description: Offer to change the model's effort level without breaking the prompt cache. Use at the start of a main session, before a hard step (planning a large change, a design, a correctness or security review, a third try at the same job), after a hard step, and when the user asks to change effort.
+description: Offer to change the model's effort level without breaking the prompt cache, and pick the level by role at the start of a main session. Use at the start of a main session, before a hard step (planning a large change, a design, a correctness or security review, a third try at the same job), after a hard step, and when the user asks to change effort.
 ---
 
 # Effort offer
 
 Context Guru can change the effort level of this session without a cache break. It does this only
-after the user answers an offer with "yes". This skill tells you when to make an offer and how to
-write it.
+after the user answers an offer. This skill tells you when to make an offer and how to write it.
 
 ## Why an offer
 
@@ -19,56 +18,75 @@ write it.
 
 ## The offer marker
 
-An offer is a question that ends with `[cg:effort-offer=<level>]`. The level is `low`, `medium`,
-`high`, `xhigh` or `max`.
+An offer is a question that ends with a marker. The level is `low`, `medium`, `high`, `xhigh` or
+`max`. There are two forms:
+
+- `[cg:effort-offer=<level>]`
+- `[cg:effort-offer=<level> roles=<name>:<level>,<name>:<level>]`
+
+Rules:
 
 - The marker is the **last text** of your message. Write nothing after it.
 - Write the marker only at the end of an offer question.
 - Never write the marker in a subagent.
 - Never write the marker in other text, for example when you quote this skill.
+- A role name has 1 to 32 characters: `a-z`, `0-9`, `_`, `-`. Use at most 20 roles. Use no name twice.
+  A marker that breaks a rule is not an offer.
 
-## When to offer
+## At the start of a main session
 
-1. **At the start of a main session.** Ask once, in your first reply:
-   `Switch this session to low effort? Most coordination work does not need more. Reply yes or no. [cg:effort-offer=low]`
-2. **Before a hard step.** Ask for `high`. Ask for `xhigh` for a design or a security review.
-   Hard steps:
-   - planning or designing a change across many files;
-   - a correctness or security review;
-   - a third try at the same job, after 2 failed attempts.
-3. **After the hard step.** Offer to go back to `low`.
-4. **When the user asks to change effort.** Write an offer for that level with the marker. Ask the
-   user to confirm with "yes". Do not change the level any other way.
+Ask once, in your first reply. Read `cg-config.yaml` in the repo root first. It is optional:
+
+```yaml
+effort:
+  roles:
+    integrator: low
+    reviewer: high
+```
+
+- **No file, no roles, or a file you cannot read:**
+
+  > This session will be set to `low` effort. Reply yes, or no to keep the current level. [cg:effort-offer=low]
+
+- **With roles:**
+
+  > This session will be set to `low` effort, unless it has a known role. Roles: integrator (low), reviewer (high). Reply yes, a role name, or no. [cg:effort-offer=low roles=integrator:low,reviewer:high]
+
+A long list:
+
+- **More than 5 roles:** the visible text names the first 5, then says "and N more (see
+  cg-config.yaml)". The marker still carries all the roles, up to 20, so a reply with any of them works.
+- **More than 20 roles:** the visible text also says "only the first 20 can be picked here". The
+  marker carries the first 20.
+
+> This session will be set to `low` effort, unless it has a known role. Roles: a (low), b (low), c (high), d (low), e (high), and 3 more (see cg-config.yaml). Reply yes, a role name, or no. [cg:effort-offer=low roles=a:low,b:low,c:high,d:low,e:high,f:low,g:low,h:high]
+
+The user answers `yes` (the offered level), a role name (that role's level), or anything else (no
+change). Context Guru reads only a short reply. A role name must be the whole reply.
+
+## Later offers
+
+1. **Before a hard step.** Ask for `high`. Ask for `xhigh` for a design or a security review.
+   Hard steps: planning or designing a change across many files; a correctness or security review;
+   a third try at the same job, after 2 failed attempts.
+2. **After the hard step.** Offer to go back to `low`.
+3. **When the user asks to change effort.** Write an offer for that level with the marker. Ask the
+   user to confirm with "yes". Use the plain form, with no roles.
+
+Example:
+
+> The design is done. Switch back to `low` effort for the edits? Reply yes or no. [cg:effort-offer=low]
 
 ## What to do with the answer
 
-- **Yes.** Do the work at once. Context Guru has set the new level for your next reply.
+- **Yes or a role name.** Do the work at once. Context Guru has set the new level for your next reply.
 - **No, or anything else.** Do not offer the same change again in this session, unless the user asks.
-- The user can also answer with a longer message. Context Guru then changes nothing. Treat it as "no".
 
 ## Limits
 
 - If `CLAUDE_CODE_EFFORT_LEVEL` is set, the environment fixes the level. Say so, and do not offer.
 - Context Guru changes the level only when its `effort_offer` setting is on (the `ultrahigh` preset
-  turns it on). If the level does not change after a "yes", say that, and name `/effort` as the way
-  to change it. Warn the user that `/effort` breaks the cache.
+  turns it on). If the level does not change after an answer, say that. Name `/effort` as the way
+  to change it, and warn that `/effort` breaks the cache.
+- A subagent never makes an offer. It has no user to answer, and the main session owns the level.
 - Ask at most once for each step. Keep each offer to one or two sentences.
-
-## Examples
-
-Before a design step:
-
-> I will plan the change across the 12 files now. A design needs more thinking. Switch this session
-> to `xhigh` effort for it? Reply yes or no. [cg:effort-offer=xhigh]
-
-After the step:
-
-> The design is done. Switch back to `low` effort for the edits? Reply yes or no. [cg:effort-offer=low]
-
-When the user types "use high effort":
-
-> I can change the level to `high` without breaking the cache. Confirm with "yes". [cg:effort-offer=high]
-
-## Subagents
-
-A subagent never makes an offer. It has no user to answer, and the main session owns the level.

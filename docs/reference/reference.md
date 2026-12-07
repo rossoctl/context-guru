@@ -852,7 +852,7 @@ Always explicit — nothing infers it from the rest of the configuration.
 
 | Field | Default | Purpose |
 |---|---|---|
-| `enabled` | `false`; `true` in the `ultrahigh` preset | When the model asks "Switch to this effort level?" with the offer marker `[cg:effort-offer=<level>]` and the user answers with a short "yes", insert an effort-only `system` message right after that answer, and add the API beta header. The effort changes without a break of the prompt cache. A value in the document wins over the preset. See [Effort offer](../how-to/effort-offer.md). |
+| `enabled` | `false`; `true` in the `ultrahigh` preset | When the model asks "Switch to this effort level?" with the offer marker `[cg:effort-offer=<level>]` and the user answers with a short "yes", insert an effort-only `system` message right after that answer, and add the API beta header. The effort changes without a break of the prompt cache. A reply that is one role name from the offer's own list picks that role's level. A value in the document wins over the preset. See [Effort offer](../how-to/effort-offer.md). |
 
 !!! warning "Strict: unknown keys are rejected"
     The YAML loader runs with `KnownFields(true)`, so a typo'd key fails loudly
