@@ -26,6 +26,8 @@ type Pipeline struct {
 	fixedRestore bool
 	// inBandBreakpoint is the config's `expand.inband_breakpoint` (#784).
 	inBandBreakpoint bool
+	// effortOffer is the config's `effort_offer.enabled`.
+	effortOffer bool
 	// tailBreakpoint is the config's `cache.tail_breakpoint` (#795), resolved by the builder.
 	tailBreakpoint bool
 	// cgSkills is the config's `cg_skills` (auto, keep or remove): whether Context Guru's own skills
@@ -551,6 +553,14 @@ func (p *Pipeline) SetInBandBreakpoint(on bool) { p.inBandBreakpoint = on }
 // InBandBreakpoint reports whether the host moves the last cache_control in messages to the end
 // of an in-band follow-up request (#784). Nil-safe: false, the default.
 func (p *Pipeline) InBandBreakpoint() bool { return p != nil && p.inBandBreakpoint }
+
+// SetEffortOffer records the config's `effort_offer.enabled` switch. Set once by the builder,
+// before the pipeline serves a request.
+func (p *Pipeline) SetEffortOffer(on bool) { p.effortOffer = on }
+
+// EffortOffer reports whether an answered effort offer becomes a per-message effort marker
+// (package effortoffer). Nil-safe: false, the default.
+func (p *Pipeline) EffortOffer() bool { return p != nil && p.effortOffer }
 
 // SetTailBreakpoint records the config's `cache.tail_breakpoint` switch, as resolved by the
 // builder. Set once, before the pipeline serves a request.

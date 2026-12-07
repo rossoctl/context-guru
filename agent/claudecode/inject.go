@@ -96,3 +96,14 @@ func IsSkillReloadNotice(n string) bool {
 	name, ok := strings.CutSuffix(strings.TrimSuffix(rest, "."), tail)
 	return ok && name != "" && !strings.ContainsAny(name, " \t")
 }
+
+// IsReminderBlock reports whether text, trimmed, is exactly one <system-reminder> block and
+// nothing else. Claude Code adds such a block to a user message as a text block of its own (see
+// WrapperTags: "a <system-reminder> appended after a real prompt"). Source: the same tag in
+// apply/reminder.go, seen from 2.1.241 and in the 2.1.290 to 2.1.299 captures it cites.
+func IsReminderBlock(text string) bool {
+	t := strings.TrimSpace(text)
+	const tag = "system-reminder" // the same name as in WrapperTags
+	const open, close = "<" + tag + ">", "</" + tag + ">"
+	return strings.HasPrefix(t, open) && strings.HasSuffix(t, close) && strings.Count(t, open) == 1
+}

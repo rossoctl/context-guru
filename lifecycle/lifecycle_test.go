@@ -9,6 +9,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/schema"
@@ -448,5 +449,93 @@ func TestFinishKeepsTheRequestRatioForTheNextTurn(t *testing.T) {
 	Finish(Fin{Store: st, Session: "s", ThreadID: "t1", UsageOK: false, Billed: 100, RatioTokens: 1, RatioBytes: 2})
 	if got := billedOf(st, key); got != "3000:6000" {
 		t.Fatalf("ratio = %q, want the last known one to stay", got)
+	}
+}
+
+const offerBody = `{"model":"claude-opus-5-5","thinking":{"type":"adaptive"},"messages":[` +
+	`{"role":"user","content":"task"},` +
+	`{"role":"assistant","content":[{"type":"text","text":"Switch to low? [cg:effort-offer=low]"}]},` +
+	`{"role":"user","content":[{"type":"text","text":"yes"}]}]}`
+
+// The effort offer runs last, after Done, and only when the config turns it on and the host
+// rewrites the request.
+func TestPrepareEffortOffer(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		on       bool
+		mode     components.Mode
+		bypassed bool
+		want     int
+	}{
+		{"on", true, components.ModeSync, false, 1},
+		{"off by default", false, components.ModeSync, false, 0},
+		{"observe mode", true, components.ModeObserve, false, 0},
+		{"bypassed", true, components.ModeSync, true, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var log []string
+			p := preFor(c.mode, c.bypassed, &log)
+			p.Orig = []byte(offerBody)
+			p.InjectExpand = expand.InjectNever
+			p.Pipe = components.NewPipeline(nil, nil)
+			p.Pipe.SetEffortOffer(c.on)
+			var doneBody []byte
+			p.Done = func(_ thread.Result, b []byte, _ apply.Trace) { doneBody = b }
+			out := Prepare(p)
+			if out.EffortOffer.Applied != c.want {
+				t.Fatalf("applied = %d, want %d", out.EffortOffer.Applied, c.want)
+			}
+			if c.want == 0 {
+				if string(out.Body) != offerBody {
+					t.Fatal("the body must stay byte-identical")
+				}
+				return
+			}
+			if !bytes.Contains(out.Body, []byte(`"output_config":{"effort":"low"}`)) {
+				t.Fatalf("no marker in %s", out.Body)
+			}
+			if string(doneBody) != offerBody {
+				t.Fatalf("Done saw the marker: %s", doneBody)
+			}
+		})
+	}
+}
+
+// anyRefused is a store that says the upstream refused a marker on every thread.
+type anyRefused struct{}
+
+func (anyRefused) Get(string) ([]byte, bool) { return []byte{1}, true }
+func (anyRefused) Put(string, []byte)        {}
+
+// After the upstream refused a marker on a thread, Prepare inserts none there. Without a refusal
+// the step gives back the body from before it.
+func TestPrepareEffortOfferStopsAfterARefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		store effortoffer.KV
+		want  int
+	}{
+		{"no refusal on record", nil, 1},
+		{"a refusal on record", anyRefused{}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log []string
+			p := preFor(components.ModeSync, false, &log)
+			p.Orig = []byte(offerBody)
+			p.InjectExpand = expand.InjectNever
+			p.Pipe = components.NewPipeline(nil, nil)
+			p.Pipe.SetEffortOffer(true)
+			p.EffortStore = tc.store
+			out := Prepare(p)
+			if out.EffortOffer.Applied != tc.want {
+				t.Fatalf("applied = %d, want %d", out.EffortOffer.Applied, tc.want)
+			}
+			if tc.want == 1 && string(out.BeforeEffort) != offerBody {
+				t.Fatalf("BeforeEffort = %s", out.BeforeEffort)
+			}
+			if tc.want == 0 && (out.BeforeEffort != nil || string(out.Body) != offerBody) {
+				t.Fatal("the body must stay byte-identical, with no BeforeEffort")
+			}
+		})
 	}
 }

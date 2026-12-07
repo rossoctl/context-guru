@@ -169,3 +169,15 @@ func (t InjectedText) HasTag(text string) bool {
 	}
 	return false
 }
+
+// IsInjectedOnlyBlock reports whether a user text block is only client-injected packaging that sits
+// beside the person's own text, such as Claude Code's <system-reminder> block, so a reader that
+// asks "is this message only a short reply?" may ignore it.
+//
+// Fallback: false for every client but Claude Code, and for a zero Client. The reader then treats
+// any extra block as more than a short reply, which is the generic result and never wrong. This
+// rule does not use the union of the other rules above, on purpose: no source shows another
+// client adds such a block.
+func (c Client) IsInjectedOnlyBlock(text string) bool {
+	return c.Name == ClientClaude && claudecode.IsReminderBlock(text)
+}

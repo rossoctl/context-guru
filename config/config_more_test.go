@@ -540,3 +540,47 @@ func TestCGSkillsByPreset(t *testing.T) {
 		}
 	}
 }
+
+// `effort_offer.enabled` (#1694) is off unless set. Only the ultrahigh preset sets it. A value in
+// the document, true or false, wins over the preset.
+func TestEffortOfferReachesThePipeline(t *testing.T) {
+	for doc, want := range map[string]bool{
+		"preset: off\n":          false,
+		"preset: conservative\n": false,
+		"preset: medium\n":       false,
+		"preset: high\n":         false,
+		"preset: xhigh\n":        false,
+		"preset: ultrahigh\n":    true,
+		"preset: ultrahigh\neffort_offer:\n  enabled: false\n": false,
+		"preset: xhigh\neffort_offer:\n  enabled: true\n":      true,
+		"preset: off\neffort_offer:\n  enabled: true\n":        true,
+		"preset: off\neffort_offer:\n  enabled: false\n":       false,
+	} {
+		c, err := LoadBytes([]byte(doc))
+		if err != nil {
+			t.Fatalf("%q: %v", doc, err)
+		}
+		pipe, err := c.Build(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pipe.EffortOffer() != want {
+			t.Errorf("%q: EffortOffer() = %v, want %v", doc, pipe.EffortOffer(), want)
+		}
+	}
+	for name := range presets {
+		if name == "ultrahigh" {
+			continue
+		}
+		c, err := LoadBytes([]byte("preset: " + name + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.EffortOffer.On() {
+			t.Errorf("preset %s turns the effort offer on: only ultrahigh may", name)
+		}
+	}
+	if _, err := LoadBytes([]byte("effort_offer:\n  enable: true\n")); err == nil {
+		t.Error("a typo'd effort_offer key was accepted")
+	}
+}
