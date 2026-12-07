@@ -16,6 +16,17 @@
       "license": "Apache-2.0",
       "keywords": ["cache", "cost", "proxy", "tokens", "prompt-caching"],
       "category": "productivity"
+    },
+    {
+      "name": "cg-skills",
+      "source": "./cg-skills",
+      "displayName": "cg-skills",
+      "description": "Opt-in extra skills from Context Guru. Context Guru keeps them in the context only in the ultrahigh preset.",
+      "homepage": "https://github.com/rossoctl/context-guru",
+      "repository": "https://github.com/rossoctl/context-guru",
+      "license": "Apache-2.0",
+      "keywords": ["skills", "tokens", "context-guru"],
+      "category": "productivity"
     }
   ]
 }

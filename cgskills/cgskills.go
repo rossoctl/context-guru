@@ -3,8 +3,9 @@
 //
 // The skills cost tokens. Each one adds a line (name and description) to the skills listing of
 // every request. A skill the model loads adds its whole body, and every later request carries it
-// again. So the skills are in the model's context only in the `ultrahigh` preset. In every lower
-// preset Context Guru takes their lines out of the listing.
+// again. So Context Guru keeps them in the model's context only in the `ultrahigh` preset. In every lower
+// preset except `off` Context Guru takes their lines out of the listing. `off` forwards every request
+// untouched, so it removes nothing.
 //
 // # How a cg-skill is known
 //

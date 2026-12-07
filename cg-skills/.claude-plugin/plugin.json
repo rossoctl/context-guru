@@ -1,0 +1,18 @@
+{
+  "name": "cg-skills",
+  "displayName": "cg-skills",
+  "description": "Opt-in extra skills from Context Guru. Context Guru keeps them in the context only in the ultrahigh preset.",
+  "version": "0.1.0",
+  "author": {
+    "name": "rossoctl",
+    "url": "https://github.com/rossoctl/context-guru"
+  },
+  "homepage": "https://github.com/rossoctl/context-guru",
+  "repository": "https://github.com/rossoctl/context-guru",
+  "license": "Apache-2.0",
+  "keywords": [
+    "skills",
+    "tokens",
+    "context-guru"
+  ]
+}

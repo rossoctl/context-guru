@@ -22,7 +22,7 @@ func TestProxyRemovesCGSkillsBelowUltrahigh(t *testing.T) {
 		name, doc string
 		kept      bool
 	}{
-		{"off", "preset: off\n", false},
+		{"off forwards untouched", "preset: off\n", true},
 		{"conservative", "preset: conservative\n", false},
 		{"xhigh", "preset: xhigh\n", false},
 		{"ultrahigh", "preset: ultrahigh\n", true},

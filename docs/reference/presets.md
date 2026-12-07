@@ -43,9 +43,10 @@ name, `house`, runs the same pipeline. It is [obsolete](#obsolete-presets) as a 
 Context Guru ships its own Claude Code skills, the `cg-skills` plugin. Each one costs tokens: a line
 in the skills listing of every request, and its whole text for every request after the model loads it.
 
-- **Only `ultrahigh` shows them to the model.** In `off`, `conservative`, `medium`, `high` and `xhigh`
+- **Only `ultrahigh` shows them to the model.** In `conservative`, `medium`, `high` and `xhigh`
   the proxy takes their lines out of the skills listing, so they cost nothing and the model never loads them.
-  `off` is no exception: this is the one edit it makes.
+- **`off` makes no edit.** It forwards every request untouched, so the proxy removes nothing and counts
+  nothing. If the plugin is installed, its lines reach the model. Install it only when you use `ultrahigh`.
 - **A cg-skill is a listed name that starts with `cg-skills:`.** The proxy reads the name only, never
   a description or a skill text. Every other skill stays.
 - **In `ultrahigh` the skills are a cost.** The proxy counts their listing lines and loaded texts on each

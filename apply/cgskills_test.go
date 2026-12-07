@@ -71,7 +71,7 @@ func TestCGSkillsByPreset(t *testing.T) {
 		name, doc, want string
 		changed         bool
 	}{
-		{"off", "preset: off\n", withOthers, true},
+		{"off is a pure passthrough", "preset: off\n", all, false},
 		{"conservative", "preset: conservative\n", withOthers, true},
 		{"medium", "preset: medium\n", withOthers, true},
 		{"high", "preset: high\n", withOthers, true},
@@ -79,6 +79,7 @@ func TestCGSkillsByPreset(t *testing.T) {
 		{"ultrahigh keeps them", "preset: ultrahigh\n", all, false},
 		{"keep in a lower preset", "preset: conservative\ncg_skills: keep\n", all, false},
 		{"keep in off", "preset: off\ncg_skills: keep\n", all, false},
+		{"remove in off: still no edit", "preset: off\ncg_skills: remove\n", all, false},
 		{"remove in ultrahigh", "preset: ultrahigh\ncg_skills: remove\n", withOthers, true},
 		{"auto is the default", "preset: xhigh\ncg_skills: auto\n", withOthers, true},
 		{"a pipeline with no toolfilter", "pipeline: [format]\n", withOthers, true},
@@ -339,5 +340,24 @@ func TestCGSkillsUsersOwnEntryBooksASaving(t *testing.T) {
 	}
 	if res.CGSkills.Removed != 1 {
 		t.Errorf("Removed = %d, want 1 (the other cg line only)", res.CGSkills.Removed)
+	}
+}
+
+// TestCGSkillsOffMakesNoEdit: `off` forwards the request untouched. With a cg-skills listing and a loaded
+// cg-skill body present, the body is byte-identical, nothing is removed and no row is made.
+func TestCGSkillsOffMakesNoEdit(t *testing.T) {
+	extra := loadedPair("t1", "cg-skills:subagent-effort", `Base directory for this skill: /x\n\nText.`)
+	for _, doc := range []string{"preset: off\n", "preset: off\ncg_skills: remove\n", "pipeline: []\n"} {
+		body := cgBody(sysPlain, extra, cgLineA, otherLine, cgLineB)
+		res := runCG(t, doc, body, false)
+		if !bytes.Equal(res.Body, body) {
+			t.Errorf("%q: the body changed:\n%s", doc, res.Body)
+		}
+		if res.Changed {
+			t.Errorf("%q: Changed = true", doc)
+		}
+		if res.CGSkills != (cgskills.Row{}) {
+			t.Errorf("%q: row = %+v, want none", doc, res.CGSkills)
+		}
 	}
 }

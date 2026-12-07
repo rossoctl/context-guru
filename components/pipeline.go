@@ -71,6 +71,10 @@ func (p *Pipeline) Names() []string {
 	return out
 }
 
+// Empty reports whether the pipeline runs no component. That is the `off` preset, which forwards every request
+// untouched. A nil pipeline is empty.
+func (p *Pipeline) Empty() bool { return p == nil || len(p.comps) == 0 }
+
 // Run applies every enabled component to req in place and returns the aggregate
 // report. req is mutated; on any per-component failure that component's changes
 // are rolled back, so the returned request is never worse than the input.
@@ -563,8 +567,9 @@ func (p *Pipeline) SetCGSkills(mode string) { p.cgSkills = mode }
 
 // KeepCGSkills reports whether Context Guru's own skills (package cgskills) stay in the skills
 // listing of a request. With `cg_skills: auto`, the default, they stay only while tool deferral is
-// on, which is the `ultrahigh` preset. The preset that builds no toolfilter (`off`) removes them. A
-// value the builder never checked keeps them: fail open, nothing is edited. Nil-safe.
+// on, which is the `ultrahigh` preset. A pipeline with no component (`off`) never edits a request, so apply
+// does not ask it: see Empty. A value the builder never checked keeps them: fail open, nothing is edited.
+// Nil-safe.
 func (p *Pipeline) KeepCGSkills() bool {
 	if p == nil {
 		return false

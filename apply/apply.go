@@ -563,7 +563,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	body, toolSchema, filteredTokens, filteredDecls, filteredBytes, cgRemoved := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
 	// What Context Guru's own skills add to this request, for the host that prices it. Read-only: counts and
 	// sizes. See cgskills.Row.
-	tr.CGSkills = measureCGSkills(body, o.Client, chatEnvelopeAdapter{}, cgRemoved)
+	tr.CGSkills = measureCGSkills(body, pipe, o.Client, chatEnvelopeAdapter{}, cgRemoved)
 	envChanged := toolSchema || filteredDecls > 0 || cgRemoved > 0
 
 	// Mixed TTL: ask for the one-hour tier on the head's existing breakpoints. Here for the

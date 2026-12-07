@@ -43,3 +43,18 @@ func TestKeepCGSkills(t *testing.T) {
 		})
 	}
 }
+
+// TestPipelineEmpty: a pipeline with no component is `off`, which edits nothing.
+func TestPipelineEmpty(t *testing.T) {
+	var nilPipe *components.Pipeline
+	if !nilPipe.Empty() || !components.NewPipeline(nil, nil).Empty() {
+		t.Error("a nil or component-less pipeline must be empty")
+	}
+	c, err := components.New("toolfilter", []byte(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if components.NewPipeline([]components.Component{c}, nil).Empty() {
+		t.Error("a pipeline with a component is not empty")
+	}
+}

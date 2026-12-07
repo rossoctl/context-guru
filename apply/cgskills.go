@@ -3,6 +3,9 @@ package apply
 // Context Guru's own skills (package cgskills): out of the skills listing in every preset below
 // ultrahigh, and sized, for the accountant, in the requests that carry them.
 //
+// The `off` preset is a pure passthrough: its pipeline runs no component (Pipeline.Empty), and then this
+// file does nothing at all. No line is removed and no row is made.
+//
 // # The removal reuses the declaration filter
 //
 // A cg-skill is a line of the skills listing, so removing it is the same edit as `skill__<name>` in
@@ -50,7 +53,7 @@ import (
 // (Pipeline.KeepCGSkills is false), and returns how many lines went. The caller has handled a bypassed request. Fails open: any doubt returns the
 // body untouched and 0.
 func removeCGSkills(body []byte, pipe *components.Pipeline, wire envelopeAdapter) (out []byte, removed int) {
-	if pipe == nil || !wire.cgSkills() || pipe.KeepCGSkills() {
+	if pipe.Empty() || !wire.cgSkills() || pipe.KeepCGSkills() {
 		return body, 0
 	}
 	// Every request has no cg-skill, so the cheap byte search comes first: the prefix survives JSON
@@ -94,8 +97,8 @@ func listedSkills(body []byte, wire envelopeAdapter) listing {
 // skill it reads the size of the text part that carries the body, and never the text itself, except to
 // tell it starts with the client's marker. Counts and sizes only, nothing kept. removed is how many
 // listing lines removeCGSkills took out of this request.
-func measureCGSkills(body []byte, client agent.Client, wire envelopeAdapter, removed int) (row cgskills.Row) {
-	if !wire.cgSkills() {
+func measureCGSkills(body []byte, pipe *components.Pipeline, client agent.Client, wire envelopeAdapter, removed int) (row cgskills.Row) {
+	if pipe.Empty() || !wire.cgSkills() {
 		return cgskills.Row{}
 	}
 	defer func() { // a size is a side figure: a panic here costs the figure, never the request

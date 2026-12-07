@@ -53,8 +53,8 @@ type Config struct {
 	// CGSkills says whether Context Guru's own Claude Code skills (the `cg-skills` plugin, package
 	// cgskills) stay in the skills listing of a request: `auto` (the default, also when absent),
 	// `keep` or `remove`. `auto` keeps them only while tool deferral is on, which is the `ultrahigh`
-	// preset, so in every lower preset (`off` included) their lines are taken out of the listing and
-	// cost nothing. `keep` leaves them in every preset. `remove` takes them out in `ultrahigh` too.
+	// preset, so in every lower preset except `off` their lines are taken out of the listing and
+	// cost nothing. `off` forwards every request untouched: it edits nothing, so this key does nothing there. `keep` leaves them in every preset. `remove` takes them out in `ultrahigh` too.
 	// The decision reads the skill names only. A change of the value changes the listing, so it
 	// breaks the prompt cache once, in a session that is already running.
 	CGSkills string `yaml:"cg_skills"`
