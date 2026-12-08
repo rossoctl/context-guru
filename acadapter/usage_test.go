@@ -38,6 +38,9 @@ func TestUsageParseAgreesWithProviderusage(t *testing.T) {
 		if !puOK {
 			continue
 		}
+		// host/usage v0.19.0 sets Present (field-presence bits). providerusage has no such
+		// bits, so FromProviderUsage cannot set it. Compare the five counts only.
+		hu.Present = 0
 		if got := acadapter.FromProviderUsage(pu); got != hu {
 			t.Errorf("tiers mismatch for %s:\n  providerusage->host = %+v\n  host/usage.Parse    = %+v", b, got, hu)
 		}
