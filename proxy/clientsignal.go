@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/session"
@@ -158,18 +158,10 @@ func (h *Handler) clientSignal(w http.ResponseWriter, r *http.Request) {
 	applied, retired := h.keeper.signal(tn.ID, scoped, in.Event, in.Kind, now)
 	// The events stream (Sub-plan C3): one accountant.signal record per signal the host accepted
 	// (it reached here; a malformed one already 400'd above), whether or not the keeper acted on
-	// it. signal.effect is "retired" only when applied AND the keeper actually dropped entries;
-	// "recorded" covers both "applied but nothing to retire" and "not applied at all" — the spec's
-	// only two values are about what the keeper did, not a third "ignored" state.
+	// it. The event/kind-to-enum mapping and the effect rule live in accrec.BuildSignal, per the
+	// Cortex test (CLAUDE.md: Cortex would otherwise have to copy this mapping).
 	if h.opts.Events != nil {
-		effect := "recorded"
-		if applied && retired > 0 {
-			effect = "retired"
-		}
-		h.opts.Events.Signal(events.Signal{
-			Session: scoped, Tenant: tn.ID,
-			Event: in.Event, Kind: in.Kind, Effect: effect,
-		})
+		h.opts.Events.Signal(accrec.BuildSignal(tn.ID, scoped, in.Event, in.Kind, applied, retired))
 	}
 	// Kept in the dashboard database too (#1198), with the dashboard's own switch: enums and ids only.
 	// A Notification that raises a prompt also marks the request it interrupted.

@@ -421,7 +421,19 @@ func TestSignalEmitsAnEventWithEffect(t *testing.T) {
 	if got, ok := attr(recs[0], "signal.effect"); !ok || got.AsString() != "recorded" {
 		t.Errorf("resume: signal.effect = %v (ok=%v), want \"recorded\" (nothing to retire)", got, ok)
 	}
+	if got, ok := attr(recs[0], "signal.event"); !ok || got.AsString() != "session_start" {
+		t.Errorf("resume: signal.event = %v (ok=%v), want \"session_start\" (round-1 review finding: the wire name \"SessionStart\" must not reach the record verbatim)", got, ok)
+	}
+	if got, ok := attr(recs[0], "signal.kind"); !ok || got.AsString() != "resume" {
+		t.Errorf("resume: signal.kind = %v (ok=%v), want \"resume\"", got, ok)
+	}
 	if got, ok := attr(recs[1], "signal.effect"); !ok || got.AsString() != "retired" {
 		t.Errorf("SessionEnd: signal.effect = %v (ok=%v), want \"retired\"", got, ok)
+	}
+	if got, ok := attr(recs[1], "signal.event"); !ok || got.AsString() != "session_end" {
+		t.Errorf("SessionEnd: signal.event = %v (ok=%v), want \"session_end\"", got, ok)
+	}
+	if got, ok := attr(recs[1], "signal.kind"); !ok || got.AsString() != "other" {
+		t.Errorf("SessionEnd: signal.kind = %v (ok=%v), want \"other\"", got, ok)
 	}
 }

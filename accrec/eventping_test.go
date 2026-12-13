@@ -68,10 +68,17 @@ func TestBuildPingSweepQuestion(t *testing.T) {
 }
 
 func TestBuildPingTTLFromOneHour(t *testing.T) {
-	if got := BuildPing(components.KeepAliveReport{}).Ping.TTL; got.String() != "5m0s" {
-		t.Errorf("TTL = %v, want 5m0s by default", got)
+	if got := BuildPing(components.KeepAliveReport{}).Ping.TTL; got != 0 {
+		t.Errorf("TTL = %v, want 0 (not known) by default", got)
 	}
 	if got := BuildPing(components.KeepAliveReport{OneHour: true}).Ping.TTL; got.String() != "1h0m0s" {
 		t.Errorf("TTL = %v, want 1h0m0s", got)
+	}
+}
+
+func TestBuildPingCostAbsentWhenZero(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{CostUSD: 0})
+	if p.Host.Fields.Cost != nil || p.Host.Fields.Currency != "" {
+		t.Errorf("Cost = %v, Currency = %q, want both absent when CostUSD is 0 (unknown, not free)", p.Host.Fields.Cost, p.Host.Fields.Currency)
 	}
 }

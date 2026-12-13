@@ -29,7 +29,10 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 		outcome = "failed"
 	}
 
-	ttl := 5 * time.Minute
+	// 0 unless OneHour, the same rule accrec's own pingOf uses: the ping renews the entry at
+	// whatever tier its markers set, not a fixed 5m, and the events module does not encode
+	// Ping.TTL today (Emitter.Ping never reads it), so this value is otherwise inert.
+	var ttl time.Duration
 	if r.OneHour {
 		ttl = time.Hour
 	}
@@ -47,10 +50,14 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 		latency := int(r.DurationMs)
 		fields.LatencyMs = &latency
 	}
-	// CostUSD (components.KeepAliveReport's own doc) is always US dollars.
-	cost := r.CostUSD
-	fields.Cost = &cost
-	fields.Currency = "usd"
+	// CostUSD (components.KeepAliveReport's own doc) is always US dollars, but 0 is ambiguous
+	// between "priced at zero" and "not priced" (KeepAliveReport carries no priced flag) — E4
+	// treats that as unknown, so leave Cost/Currency absent rather than claim "free".
+	if r.CostUSD != 0 {
+		cost := r.CostUSD
+		fields.Cost = &cost
+		fields.Currency = "usd"
+	}
 
 	return events.Ping{
 		Ping: accountant.Ping{
