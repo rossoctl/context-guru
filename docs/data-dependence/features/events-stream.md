@@ -15,6 +15,6 @@ uses (`config.CheckCollectorURL`). If the collector asks for a bearer token, it 
 and is never logged. The stream holds no retry queue: a failed export is counted
 (`stats.exportErrors`) and dropped, the same fail-open rule the metrics push follows. Decided by:
 David Boaz, rossoctl/context-guru#1623 (2026-12-02), for the Sub-plan A shutdown snapshot. Sub-plan
-C2's per-request record (rossoctl/context-guru#TBD) is a new behavior change — the provider name,
+C2's per-request record (rossoctl/context-guru#1708) is a new behavior change — the provider name,
 model id and client name/version now leave the machine in clear on every priced request, not only
 as a shutdown snapshot — and needs its own explicit sign-off before merge, per RELEASING.md.
