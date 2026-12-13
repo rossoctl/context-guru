@@ -755,8 +755,8 @@ func Main(hooks Hooks) {
 	// The structural event stream (accountant/events, accountant#85). Off unless events.enabled. It
 	// reuses the SAME persisted service.instance.id the metrics push keeps (eventsInstanceID reads
 	// the file metricspush already wrote), so one process reports one instance id to both exporters.
-	// SCOPE: Sub-plan A builds the scaffold only; eventsEmitter is constructed but nothing emits
-	// through it yet. Sub-plan C wires Emitter.Request/Ping/Signal.
+	// SCOPE: Sub-plan A built the scaffold; Sub-plan C threads the resulting *events.Emitter into
+	// proxy.Options (this wiring) and, in a later PR, calls Emitter.Request/Ping/Signal from it.
 	eventsInstanceIDValue := ""
 	if cfg.Events.Enabled {
 		// Only read (and, on first run, create) the persisted machine-id file when the stream is
@@ -779,7 +779,6 @@ func Main(hooks Hooks) {
 		slog.Warn("context-guru: events stream is off; the proxy runs without it", "err", err)
 	}
 	defer stopEventsStream(stopEvents) // flush the last records; alongside stopMetrics in the chain
-	_ = eventsEmitter                  // Sub-plan A: constructed, not yet wired to emit (Sub-plan C)
 	popts := proxy.Options{
 		BaseConfig:    baseConfig,
 		BuildConfig:   buildTenantConfig,
@@ -834,6 +833,7 @@ func Main(hooks Hooks) {
 		Dashboard:        rec, // nil unless --dashboard
 		MetricsSink:      sinks.savings,
 		InferenceMetrics: sinks.inference,
+		Events:           eventsEmitter,
 		// The accountant's thread state survives a restart; it sits beside the dashboard database.
 		AccountantState: accountantStatePath(*dashDB, rec != nil),
 		Pings:           kaKeepAlive.pings,
