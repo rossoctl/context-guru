@@ -1,0 +1,73 @@
+package accrec
+
+import (
+	"time"
+
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/components"
+)
+
+// BuildPing fills events.Ping from a components.KeepAliveReport
+// (docs/accountant/events-integration-plan.md, Sub-plan C3). Every KeepAliveEmitter.KeepAlivePing
+// call today is for an attempted ping — sent (keepalive/keeper.go's record1, keepalive/manual.go),
+// failed by timeout (keeper.go's recordTimedOut), or a sweep-question substitute
+// (keepalive/substitute.go) — never a decision to refuse a ping without attempting one, which has
+// no call site yet. So this never reports outcome "refused": a known, documented gap, not a
+// silent one.
+func BuildPing(r components.KeepAliveReport) events.Ping {
+	kind := "plain"
+	switch {
+	case r.Manual:
+		kind = "manual"
+	case r.SweepAnswerUSD != 0 || r.SweepAnswer != (components.SweepAnswerTokens{}):
+		kind = "sweep_question"
+	}
+
+	outcome := "sent"
+	if r.TimedOut || (r.Status != 0 && (r.Status < 200 || r.Status >= 300)) {
+		outcome = "failed"
+	}
+
+	ttl := 5 * time.Minute
+	if r.OneHour {
+		ttl = time.Hour
+	}
+
+	fields := events.PingHostFields{Kind: kind, Outcome: outcome}
+	if r.Pings > 0 { // 0 is manual.go's zero value (Pings not set there): not a window sequence number.
+		idx := r.Pings
+		fields.Index = &idx
+	}
+	if r.Status != 0 {
+		status := r.Status
+		fields.Status = &status
+	}
+	if r.DurationMs != 0 {
+		latency := int(r.DurationMs)
+		fields.LatencyMs = &latency
+	}
+	// CostUSD (components.KeepAliveReport's own doc) is always US dollars.
+	cost := r.CostUSD
+	fields.Cost = &cost
+	fields.Currency = "usd"
+
+	return events.Ping{
+		Ping: accountant.Ping{
+			Session: r.Session, ThreadID: r.Thread, Model: r.Model,
+			Usage: accountant.CallUsage{
+				Usage: accountant.Usage{
+					Input: int(r.FreshInput), CacheRead: int(r.CacheRead),
+					CacheWrite: int(r.CacheWrite), CacheWrite1h: int(r.CacheWrite1h),
+				},
+				Output: int(r.Output), CostUSD: r.CostUSD,
+			},
+			At: time.UnixMilli(r.TS), Window: r.Window, TTL: ttl,
+		},
+		Window: accountant.PingWindowID(r.Thread, r.Window),
+		Host: events.PingHostFacts{
+			Identity: events.IdentityFacts{TenantHash: r.Tenant},
+			Fields:   fields,
+		},
+	}
+}

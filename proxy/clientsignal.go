@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/session"
@@ -154,18 +155,35 @@ func (h *Handler) clientSignal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.keeper.now()
-	h.keeper.signal(tn.ID, scoped, in.Event, in.Kind, now)
+	applied, retired := h.keeper.signal(tn.ID, scoped, in.Event, in.Kind, now)
+	// The events stream (Sub-plan C3): one accountant.signal record per signal the host accepted
+	// (it reached here; a malformed one already 400'd above), whether or not the keeper acted on
+	// it. signal.effect is "retired" only when applied AND the keeper actually dropped entries;
+	// "recorded" covers both "applied but nothing to retire" and "not applied at all" — the spec's
+	// only two values are about what the keeper did, not a third "ignored" state.
+	if h.opts.Events != nil {
+		effect := "recorded"
+		if applied && retired > 0 {
+			effect = "retired"
+		}
+		h.opts.Events.Signal(events.Signal{
+			Session: scoped, Tenant: tn.ID,
+			Event: in.Event, Kind: in.Kind, Effect: effect,
+		})
+	}
 	// Kept in the dashboard database too (#1198), with the dashboard's own switch: enums and ids only.
 	// A Notification that raises a prompt also marks the request it interrupted.
 	h.rec.RecordSignal(dash.ClientSignal{TS: now.UnixMilli(), TenantID: tn.ID, Session: scoped, Event: in.Event, Reason: in.Kind, PermissionMode: permissionModeOf(in.PermissionMode)})
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// signal applies one event. Returns whether it changed anything. What each event does is
+// signal applies one event. Returns whether it changed anything, and how many live entries it
+// retired (events.md §6.13's signal.effect: "retired" when this is > 0, else "recorded",
+// Sub-plan C3) — meaningful only when applied is true. What each event does is
 // keepalive.Keeper.ApplyClientSignal; the host tells the campaign and counts it.
-func (k *keeper) signal(tenantID, scoped, event, kind string, now time.Time) bool {
+func (k *keeper) signal(tenantID, scoped, event, kind string, now time.Time) (applied bool, retired int) {
 	if k == nil {
-		return false
+		return false, 0
 	}
 	res := k.Keeper.ApplyClientSignal(tenantID, scoped, event, kind, now, func(r keepalive.SignalResult) {
 		// The hook's id is the campaign's key: campaign decisions are never made on the OpenAI route (keeper.record), and Codex, whose hook id now
@@ -176,10 +194,10 @@ func (k *keeper) signal(tenantID, scoped, event, kind string, now time.Time) boo
 	if res.Applied {
 		slog.Debug("cg.client_signal", "event", event, "kind", kind, "session", scoped, "retired", res.Retired)
 		k.signalApplied.Add(1)
-		return true
+		return true, res.Retired
 	}
 	slog.Debug("cg.client_signal", "event", event, "kind", kind, "session", scoped, "applied", false)
-	return false
+	return false, 0
 }
 
 // toolSearchSignal receives the raw ENABLE_TOOL_SEARCH value of one session, from the plugin's

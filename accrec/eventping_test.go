@@ -1,0 +1,77 @@
+package accrec
+
+import (
+	"testing"
+
+	"github.com/rossoctl/context-guru/components"
+)
+
+func TestBuildPingManual(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{
+		Tenant: "acme", Session: "s1", Thread: "main", Model: "claude-3",
+		CostUSD: 0.01, Status: 200, DurationMs: 120, TS: 1_000_000, Manual: true,
+	})
+	if p.Host.Fields.Kind != "manual" {
+		t.Errorf("Kind = %q, want manual", p.Host.Fields.Kind)
+	}
+	if p.Host.Fields.Outcome != "sent" {
+		t.Errorf("Outcome = %q, want sent", p.Host.Fields.Outcome)
+	}
+	if p.Host.Fields.Index != nil {
+		t.Errorf("Index = %v, want nil (manual.go never sets Pings)", p.Host.Fields.Index)
+	}
+	if p.Host.Fields.Currency != "usd" {
+		t.Errorf("Currency = %q, want usd", p.Host.Fields.Currency)
+	}
+	if p.Host.Identity.TenantHash != "acme" {
+		t.Errorf("TenantHash = %q, want acme (raw; the events module hashes it)", p.Host.Identity.TenantHash)
+	}
+}
+
+func TestBuildPingPlainSent(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{
+		Pings: 2, Status: 200, DurationMs: 80,
+	})
+	if p.Host.Fields.Kind != "plain" {
+		t.Errorf("Kind = %q, want plain", p.Host.Fields.Kind)
+	}
+	if p.Host.Fields.Outcome != "sent" {
+		t.Errorf("Outcome = %q, want sent", p.Host.Fields.Outcome)
+	}
+	if p.Host.Fields.Index == nil || *p.Host.Fields.Index != 2 {
+		t.Errorf("Index = %v, want 2", p.Host.Fields.Index)
+	}
+}
+
+func TestBuildPingPlainFailedStatus(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{Pings: 1, Status: 500})
+	if p.Host.Fields.Outcome != "failed" {
+		t.Errorf("Outcome = %q, want failed (5xx)", p.Host.Fields.Outcome)
+	}
+}
+
+func TestBuildPingTimedOut(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{Pings: 1, TimedOut: true})
+	if p.Host.Fields.Outcome != "failed" {
+		t.Errorf("Outcome = %q, want failed (timed out)", p.Host.Fields.Outcome)
+	}
+	if p.Host.Fields.Status != nil {
+		t.Errorf("Status = %v, want nil (recordTimedOut never sets Status)", p.Host.Fields.Status)
+	}
+}
+
+func TestBuildPingSweepQuestion(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{Pings: 1, Status: 200, SweepAnswerUSD: 0.002})
+	if p.Host.Fields.Kind != "sweep_question" {
+		t.Errorf("Kind = %q, want sweep_question", p.Host.Fields.Kind)
+	}
+}
+
+func TestBuildPingTTLFromOneHour(t *testing.T) {
+	if got := BuildPing(components.KeepAliveReport{}).Ping.TTL; got.String() != "5m0s" {
+		t.Errorf("TTL = %v, want 5m0s by default", got)
+	}
+	if got := BuildPing(components.KeepAliveReport{OneHour: true}).Ping.TTL; got.String() != "1h0m0s" {
+		t.Errorf("TTL = %v, want 1h0m0s", got)
+	}
+}
