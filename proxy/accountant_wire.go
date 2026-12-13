@@ -67,6 +67,7 @@ func (c *capture) accWait() {
 	<-job.done
 	c.accJob = nil
 	c.accReq, c.accThread, c.accPingWindow, c.accFacts = job.w.accReq, job.w.accThread, job.w.accPingWindow, job.w.accFacts
+	c.inherits, c.hasInherit = job.w.inherits, job.w.hasInherit
 	if job.w.accNoResult != "" {
 		c.accNoResult = job.w.accNoResult
 	}
@@ -96,6 +97,7 @@ func (c *capture) accEndNow(th thread.Result, forwarded []byte, ops []accountant
 	// Set before the record runs, so a panic inside it still leaves the thread named, as it always did.
 	c.accThread = accrec.ThreadID(th.ID)
 	parent, hasParent := th.InheritsFrom()
+	c.inherits, c.hasInherit = parent, hasParent // copied back by accWait for events.Request.Thread (Sub-plan C2)
 	out := c.savings.Record(c.accReq, accrec.RecordIn{
 		Meta: c.accMeta, Client: c.accClient, PreDefer: c.accPreDefer, Forwarded: forwarded, Ops: ops,
 		ThreadID: th.ID, Parent: parent, HasParent: hasParent,
@@ -187,6 +189,7 @@ func (c *capture) accCompute(usage Usage, usageOK bool) (accountant.Result, bool
 			// The metrics are booked before the rescue counter and the ping-facts drop, as they always were.
 			AfterCompute: func(res accountant.Result) {
 				c.observeMetrics(res, usage.accrec().Accountant(), int(usage.Output))
+				c.emitEvent(res, usage)
 			},
 			Session: c.accMeta.Session, Thread: c.accThread, KaPings: c.kaPings, PingWindow: c.accPingWindow, Pings: c.pings,
 		})
