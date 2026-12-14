@@ -95,7 +95,7 @@ func dropCGSkillLines(body []byte, wire envelopeAdapter) (out []byte, removed in
 //
 // A user's own `skill__cg-skills:<name>` in toolfilter's `remove` takes a line out before the automatic step, so
 // this finds more lines than removed. All of them go from the client body: the user's own removal is no more
-// reported to the accountant than the automatic one (see the skill listing note in the PR), and the request
+// reported to the accountant than the automatic one (see #1732), and the request
 // ties. Fewer lines than removed is a mismatch.
 //
 // Fails open: when the request removed none, or this finds fewer lines than it removed, it returns orig. The accountant then sees the old bodies, and the sum check says so as before.
