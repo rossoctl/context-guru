@@ -182,6 +182,23 @@ func TestEmitEventPricedCarriesResultAndUsage(t *testing.T) {
 	}
 }
 
+// TestEmitEventUsageWithNoResult: a multi-round request bills usage on a round that itself books
+// no figure (accNoResult), so its record carries tokens.* but no acct.computed:true, the pairing
+// round-1 review on #1710 (reviewer 2) noted had no test.
+func TestEmitEventUsageWithNoResult(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.emitEvent(Usage{FreshInput: 12, Output: 3}, true)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "acct.computed"); !ok || v.AsBool() {
+		t.Errorf("acct.computed = %v (present %v), want false: no accRes was set", v, ok)
+	}
+	if v, ok := attr(r, "tokens.input"); !ok || v.AsInt64() != 12 {
+		t.Errorf("tokens.input = %v (present %v), want 12: the response billed usage", v, ok)
+	}
+}
+
 // TestEmitEventDroppedRecordStillSends: a record dropped after a pipeline panic (accDrop clears
 // accReq) still sends its request record, with no figure.
 func TestEmitEventDroppedRecordStillSends(t *testing.T) {

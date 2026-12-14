@@ -25,7 +25,9 @@ type ResponseIn struct {
 // clientGone is the host's own answer to "did the client's request context end?". A host can
 // cancel an upstream call itself (for example a watchdog for a silent upstream), so a
 // context.Canceled alone does not prove the client left: without clientGone it is the host's own
-// deadline, upstream_timeout.
+// deadline, upstream_timeout. A transport cause (DNS, TLS, the connection refused) wins over
+// clientGone: it names the real failure, and the client leaving at the same moment does not change
+// what actually went wrong.
 func UpstreamErrorKind(err error, clientGone bool) string {
 	if err == nil {
 		return ""
@@ -38,8 +40,6 @@ func UpstreamErrorKind(err error, clientGone bool) string {
 	var recErr tls.RecordHeaderError
 	var netErr net.Error
 	switch {
-	case clientGone:
-		return "client_canceled"
 	case errors.As(err, &dnsErr):
 		return "upstream_dns"
 	case errors.As(err, &certErr), errors.As(err, &hostErr), errors.As(err, &authErr),
@@ -47,6 +47,8 @@ func UpstreamErrorKind(err error, clientGone bool) string {
 		return "upstream_tls"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "upstream_refused"
+	case clientGone:
+		return "client_canceled"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
 		errors.As(err, &netErr) && netErr.Timeout():
 		return "upstream_timeout"

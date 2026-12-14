@@ -76,9 +76,11 @@ Split into 4 stacked PRs rather than one, to keep each review small:
       enum was never mapped, so every signal read as `other`/`other`).
 - [x] **C4 — `accountant.request` for every opened request** (rossoctl/context-guru#1710).
       Closes a gap found reviewing C1-C3 against the plan: C2 sent a record only when the
-      request was priced, so an upstream failure, a rejected status, a multi-round request, a
-      plugin-refused gate, or a record dropped after a pipeline panic sent nothing — contrary to
-      events.md's "one record per request" and the data-dependence row's own claim. `emitEvent`
+      request was priced, so an upstream failure, a rejected status, a multi-round request, or a
+      record dropped after a pipeline panic sent nothing — contrary to events.md's "one record per
+      request" and the data-dependence row's own claim. (A request a gate refuses never reaches
+      `accBegin`, so it sends no record either way, same as before C4 — round-1 review on #1710
+      caught an earlier draft of this note overclaiming that case.) `emitEvent`
       now runs once from each of the two places a request ends (`finish`/`finishAccountant`,
       guarded by a new `evSent` flag so only one fires), after `accCompute`, sending a record with
       no `Result`/no `Usage` (E4) when the request has neither. A new `accrec.UpstreamErrorKind`/

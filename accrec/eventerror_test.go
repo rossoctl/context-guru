@@ -40,6 +40,9 @@ func TestUpstreamErrorKind(t *testing.T) {
 		{"deadline", wrapURL(context.DeadlineExceeded), false, "upstream_timeout"},
 		{"net timeout", wrapURL(timeoutErr{}), false, "upstream_timeout"},
 		{"other", errors.New("boom"), false, "upstream_error"},
+		// A transport cause wins over clientGone: round-1 review on #1710 (reviewer 1) noted the
+		// original order hid the real failure behind client_canceled when both were true.
+		{"transport wins over client gone", wrapURL(os.NewSyscallError("connect", syscall.ECONNREFUSED)), true, "upstream_refused"},
 	}
 	for _, c := range cases {
 		if got := UpstreamErrorKind(c.err, c.clientGone); got != c.want {
