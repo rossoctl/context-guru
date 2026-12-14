@@ -348,6 +348,7 @@ One PR that bumps each plugin that changed in this release:
 - `codex-marketplace/plugins/context-guru/.codex-plugin/plugin.json` (Codex);
 - `bob-plugin/context-guru/plugin.json` (Bob);
 - `pi-package/package.json` (Pi);
+- `cg-skills/.claude-plugin/plugin.json` (cg-skills). Check whether it changed since the last tag: `git diff --stat <last-tag> origin/main -- cg-skills`. No output means no bump;
 - OpenCode has no version file. The bump moves `PINNED_VERSION` in `opencode-plugin/index.js` to the new proxy release, and the same version in `docs/how-to/install-opencode-plugin.md` and `opencode-plugin/README.md`. This is the practice in the last bump PR (#1136).
 
 Say in the PR body what changed in each plugin. A plugin that did not change keeps its version.
