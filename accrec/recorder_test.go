@@ -279,6 +279,11 @@ func TestRecordGivesTheLibraryTheStubbedBodyOfADeferral(t *testing.T) {
 	if !reflect.DeepEqual(rec.Forwarded, stubbed) || reflect.DeepEqual(rec.Forwarded, plain) {
 		t.Error("End must get the body the provider bills (the stub), not the bytes sent")
 	}
+	// events.md §6.5: body.out is the body that went upstream, the full definition, not the
+	// accountant's own billed stub (Sub-plan C6a round-1 review finding).
+	if !reflect.DeepEqual(out.Forwarded, plain) || reflect.DeepEqual(out.Forwarded, stubbed) {
+		t.Error("RecordOut.Forwarded (the events copy) must be the body sent upstream, not the billed stub")
+	}
 	found := false
 	for _, o := range res.Ops {
 		found = found || o.Operator == "context-guru.tooldefer"
@@ -298,6 +303,9 @@ func TestRecordNamesAnUnplacedDeferralAndKeepsTheForwardedBody(t *testing.T) {
 	}
 	if !reflect.DeepEqual(rec.Forwarded, plain) {
 		t.Error("End must get the forwarded body as it was")
+	}
+	if !reflect.DeepEqual(out.Forwarded, plain) {
+		t.Error("RecordOut.Forwarded must be the body as it was too, when nothing was billed differently")
 	}
 }
 

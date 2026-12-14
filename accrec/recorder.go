@@ -371,8 +371,18 @@ func (s *Recorder) Record(req *accountant.Request, in RecordIn) RecordOut {
 	facts := EntryFacts(in.Provider, in.Meta.Model, in.Forwarded, in.Pings, in.Meta.Session, t)
 	out.Facts = facts
 	rec := s.End(req, t, billed, ops, facts)
-	out.Client, out.Forwarded = rec.Client, rec.Forwarded
-	out.ClientBP, out.ForwardBP = rec.ClientBP, rec.ForwardBP
+	out.Client, out.ClientBP = rec.Client, rec.ClientBP
+	// events.md §6.5: body.out is the body that went upstream. billed is what the accountant prices
+	// (accrec/billed.go: under tool deferral it is a stub of the forwarded definition, smaller than
+	// what was actually sent), not the sent bytes — End's own parse of it is right for the accountant,
+	// wrong for the events copy. The common case (no deferral, or nothing to defer) has billed ==
+	// in.Forwarded byte for byte, so End's parse already is the sent body's parse: reuse it, no second
+	// parse. Only a placed deferral needs its own parse of the real sent bytes.
+	if bytes.Equal(billed, in.Forwarded) {
+		out.Forwarded, out.ForwardBP = rec.Forwarded, rec.ForwardBP
+	} else {
+		out.Forwarded, out.ForwardBP = accwire.For(in.Forwarded).Parse(in.Forwarded, s.Thinking.Lookup)
+	}
 	return out
 }
 

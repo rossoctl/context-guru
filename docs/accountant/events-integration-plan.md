@@ -127,6 +127,20 @@ below but not started):
       from these four values alone (`events/structure.go`). The H-sourced pieces below are not
       touched by this PR.
 
+      Round-1 review (both reviewers) caught a real bug: `Record` passes `End` the body the
+      accountant **bills**, not the body that was **sent** — under tool deferral these differ (the
+      billed copy is a stub of the deferred definition), so `body.out` would have reported the
+      stub's size, contrary to events.md §6.5's own definition. Fixed: `Record` now parses the real
+      sent bytes separately for the events copy, only on the (rare) path where billed and sent
+      differ; the common case still reuses `End`'s one parse, no second cost. One reviewer also
+      flagged, as a real but accepted gap: a record dropped before `accEndNow` ran (a pipeline
+      panic) still sends `body.in`/`body.out` counts of 0, which should read as "unknown," not
+      "empty" — the events module has no presence flag a host can set for this (unlike
+      `UsagePresent`), so a real fix needs an accountant module change. Named in the data-dependence
+      row rather than fixed here; this was already true of every record before this PR (Client/
+      Forwarded were always the zero value), so C6a narrows the gap to one path instead of closing
+      it.
+
 ## Sub-plan C, remaining — a closer look at what is left
 
 C1-C6a cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered, the

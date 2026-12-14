@@ -235,7 +235,7 @@ type capture struct {
 	// accClientBody/accForwardedBody are the accountant.Body values accEndNow's Record call built for
 	// the client body and the body sent upstream (body.in/body.out, events.md §6.5). accClientBP/
 	// accForwardedBP are their own breakpoints, which can differ when a component added or removed a
-	// cache mark on the way upstream. Kept for emitEvent (Sub-plan C6); zero-value when accEndNow never ran.
+	// cache mark on the way upstream. Kept for emitEvent (Sub-plan C6a); zero-value when accEndNow never ran.
 	accClientBody, accForwardedBody accountant.Body
 	accClientBP, accForwardedBP     []accountant.Breakpoint
 	// rounds is the number of upstream rounds of the expand loop (noteRounds). The usage is the
