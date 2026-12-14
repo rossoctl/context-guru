@@ -42,8 +42,8 @@ type Wire interface {
 	// EnvelopeOps lists the operations that explain the tools and system sections' difference
 	// between the client body and the forwarded body. It is nil when either has no conversation.
 	EnvelopeOps(client, forwarded []byte) []accountant.Operation
-	// MessageOps explains a change to the messages that an edit made AFTER the pipeline, with the
-	// edit's own operator.
+	// MessageOps explains a change to the messages that an edit made AFTER the pipeline (tool deferral),
+	// or BEFORE it (the toolfilter's skill removal, #1732), with the edit's own operator.
 	MessageOps(operator string, before, after []byte) []accountant.Operation
 	// WireIndex maps a normalized slot path, such as "messages.3.content.1.text" or
 	// "input.3.content.1.text", to the wire position it sits in. ok is false when the path names

@@ -563,7 +563,8 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	body, toolSchema, filteredTokens, filteredDecls, filteredBytes, cgRemoved, skillOps := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
 	if len(skillOps) > 0 {
 		// The user's skill removal ran before the pipeline, so its operation comes first (#1732). Deferred
-		// after the tail mark's, so it runs before it, and the tail operation stays last.
+		// after the tail mark's, so it runs before it. The 1-hour relabel defer (above) is registered before both,
+		// so it runs after both and its operations come last. Order: skill, pipeline, tail, relabel.
 		defer func() {
 			res.Trace.Ops = append(append([]accountant.Operation(nil), skillOps...), res.Trace.Ops...)
 		}()
