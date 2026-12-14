@@ -71,6 +71,7 @@ func (c *capture) accWait() {
 	c.inherits, c.hasInherit = job.w.inherits, job.w.hasInherit
 	c.accClientBody, c.accForwardedBody = job.w.accClientBody, job.w.accForwardedBody
 	c.accClientBP, c.accForwardedBP = job.w.accClientBP, job.w.accForwardedBP
+	c.accForwardedRaw = job.w.accForwardedRaw
 	if job.w.accNoResult != "" {
 		c.accNoResult = job.w.accNoResult
 	}
@@ -115,6 +116,7 @@ func (c *capture) accEndNow(th thread.Result, forwarded []byte, ops []accountant
 	c.accThread, c.accPingWindow, c.accFacts = out.Thread, out.Facts.PingWindow, out.Facts
 	c.accClientBody, c.accForwardedBody = out.Client, out.Forwarded
 	c.accClientBP, c.accForwardedBP = out.ClientBP, out.ForwardBP
+	c.accForwardedRaw = forwarded
 	if out.NoResult != "" {
 		c.accNoResult = out.NoResult
 	}

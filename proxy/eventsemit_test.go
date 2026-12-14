@@ -455,6 +455,64 @@ func TestEmitEventBodyStructureEndToEnd(t *testing.T) {
 	}
 }
 
+// TestEmitEventMessageShapeEndToEnd (Sub-plan C6b): the H-sourced message-shape breakdown reaches
+// the wire from a real request through the full path, not only the unit-level BuildMessageShape
+// call. anthropicRequest has 2 user messages (one plain text, one tool_result) and one assistant
+// message with one tool_use.
+func TestEmitEventMessageShapeEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-message-shape")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "body.in.msg.user"); !ok || v.AsInt64() != 2 {
+		t.Errorf("body.in.msg.user = %v (present %v), want 2", v, ok)
+	}
+	if v, ok := attr(r, "body.in.msg.assistant"); !ok || v.AsInt64() != 1 {
+		t.Errorf("body.in.msg.assistant = %v (present %v), want 1", v, ok)
+	}
+	if v, ok := attr(r, "body.in.blk.tool_use"); !ok || v.AsInt64() != 1 {
+		t.Errorf("body.in.blk.tool_use = %v (present %v), want 1", v, ok)
+	}
+	if v, ok := attr(r, "body.in.blk.tool_result"); !ok || v.AsInt64() != 1 {
+		t.Errorf("body.in.blk.tool_result = %v (present %v), want 1", v, ok)
+	}
+	if v, ok := attr(r, "body.in.tool_result.bytes"); !ok || v.AsInt64() != int64(len(bigToolOutput())) {
+		t.Errorf("body.in.tool_result.bytes = %v (present %v), want %d", v, ok, len(bigToolOutput()))
+	}
+	if _, ok := attr(r, "body.out.msg.user"); !ok {
+		t.Error(`"body.out.msg.user" is missing: the forwarded body's own shape must reach the record too`)
+	}
+}
+
+// TestEmitEventMessageShapeDroppedRecordIsAbsent (Sub-plan C6b): unlike the A-sourced body counts
+// (body.in.*.count, a known pre-existing gap: see docs/data-dependence/features/events-stream.md),
+// a dropped record's message shape (an H-sourced, Parsed-gated field) is genuinely absent, not a
+// false zero: accForwardedRaw/accClient's own parse only runs on bytes accEndNow actually had, and
+// BuildMessageShape on a nil/empty body returns Parsed=false, which the events module encodes as
+// nothing at all.
+func TestEmitEventMessageShapeDroppedRecordIsAbsent(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em) // accEndNow never ran: accClient/accForwardedRaw stay nil, as on a drop
+	c.emitEvent(Usage{}, false)
+
+	r := onlyRecord(t, logger)
+	if _, ok := attr(r, "body.in.msg.user"); ok {
+		t.Error(`"body.in.msg.user" is present on a record with no captured body, want absent`)
+	}
+	if _, ok := attr(r, "body.in.blk.text"); ok {
+		t.Error(`"body.in.blk.text" is present on a record with no captured body, want absent`)
+	}
+}
+
 // TestEmitEventRateLimitedDashboardOff: an upstream 429 on the dashboard-off path
 // (finishAccountant) sends a record with resp.error_kind rate_limited.
 func TestEmitEventRateLimitedDashboardOff(t *testing.T) {

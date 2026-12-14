@@ -3,7 +3,7 @@
 Plan for wiring `accountant/events` (see accountant's `docs/events/events.md`, and
 `docs/events/implementation-plan.md`, Phase 3) into context-guru. `go.mod` pins
 `github.com/rossoctl/accountant v0.19.0`, which carries the `events` module. Sub-plans A and B are
-merged; Sub-plan C is underway, split into stacked PRs (C1-C6a built, C6b-C8 scoped below but not
+merged; Sub-plan C is underway, split into stacked PRs (C1-C6b built, C6c-C8 scoped below but not
 started); Sub-plan D has not started.
 
 ## Pre-existing assets this plan reuses
@@ -58,7 +58,7 @@ decision (keep for a future view-side consumer, or remove) once C is done.
 
 ## Sub-plan C — HostFacts fill, Ping, Signal
 
-Split into stacked PRs rather than one, to keep each review small (C1-C6a built, C6b-C8 scoped
+Split into stacked PRs rather than one, to keep each review small (C1-C6b built, C6c-C8 scoped
 below but not started):
 
 - [x] **C1 — wiring** (rossoctl/context-guru#1707, approved round 1, zero findings, no behavior
@@ -141,26 +141,34 @@ below but not started):
       Forwarded were always the zero value), so C6a narrows the gap to one path instead of closing
       it.
 
+- [x] **C6b — message shape, H-sourced (§6.5 `StructureIn`/`StructureOut.Shape`: `msg.user`/
+      `.assistant`, `blk.text`/`.tool_use`/`.tool_result`/`.thinking`, `blk.image.*`/`.document.*`,
+      `tool_result.bytes`/`.max_bytes`, `opaque_bytes`)** (rossoctl/context-guru#TBD). A real new
+      parse of the client/forwarded body: `respfacts`/`schema` had no existing block-shape counter
+      for a *request* body (only for a response body), and it is provider-shaped, so
+      `accrec.BuildMessageShape(wire, raw)` (`accrec/eventshape.go`) dispatches on `schema.WireFor`'s
+      own three values — Anthropic Messages (default case, also Bedrock/Vertex/gateway/other, which
+      relay an Anthropic-shaped body) walks typed content blocks; Chat Completions walks content
+      parts plus the sibling `tool_calls` array and `role:"tool"` messages; Responses walks input
+      items (a message item's own parts, or a flat `function_call`/`function_call_output`/
+      `reasoning` item). `events.MessageShape.Parsed` gates the whole group off when the body has no
+      transcript array to walk (E4) — unlike C6a's A-sourced body counts, a dropped record's message
+      shape comes out genuinely absent, not a false zero, since `BuildMessageShape` on a nil/empty
+      body never sets `Parsed`. Needed one new field on `capture`, `accForwardedRaw` (the raw bytes
+      sent upstream, since the body-shape parse needs the real JSON text, not the hashed
+      `accountant.Body` C6a already carries) alongside the existing `accClient`. Per-section
+      `tokens`/`tokens_basis` are not in this PR: context-guru keeps no per-section token count
+      today (only the response's billed usage), so filling them would mean a byte-based estimate,
+      a separate design decision — left absent (E4) rather than guessed.
+
 ## Sub-plan C, remaining — a closer look at what is left
 
-C1-C6a cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered, the
-full ping/signal records, and now the A-sourced half of request/forwarded body structure.
-Everything else `HostFacts` has a slot for needs real new host logic, not a thin wrapper over data
-the request path already tracks for another reason — each is its own sub-plan, scoped here so the
-gap is a concrete plan, not an open-ended "later":
+C1-C6b cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered, the
+full ping/signal records, and now the full request/forwarded body structure (A-sourced counts plus
+the H-sourced message shape). Everything else `HostFacts` has a slot for needs real new host logic,
+not a thin wrapper over data the request path already tracks for another reason — each is its own
+sub-plan, scoped here so the gap is a concrete plan, not an open-ended "later":
 
-- **C6b — message shape, H-sourced (§6.5 `StructureIn`/`StructureOut`: `msg.user`/`.assistant`,
-  `blk.text`/`.tool_use`/`.tool_result`/`.thinking`, `blk.image.*`/`.document.*`,
-  `tool_result.bytes`/`.max_bytes`, `opaque_bytes`, per-section `tokens`/`tokens_basis`).** A real
-  new parse of the client/forwarded body the host does not do today: `respfacts`/`schema` have no
-  existing block-shape counter for a *request* body (only for a response body, which
-  `ToolUseNames`/`callsOf` already read structurally) — and it is provider-shaped (Anthropic content
-  blocks vs. OpenAI Chat/Responses parts differ), so it needs its own per-dialect reader, in
-  `accrec` (the Cortex test: Cortex would have to copy this parse to behave the same). `tokens`/
-  `tokens_basis` additionally needs a decision on whether the host ever has a real per-section token
-  count (today the only token counts context-guru keeps are the response's billed usage, not a
-  per-section breakdown of the request) — likely `tokens_basis: estimate` from a byte-based guess,
-  or left absent (E4) until there is a real count to report.
 - **C6c — trigger (§6.5.1).** Derives from the same body shape (`trigger.tool_results_by`/
   `.tool_errors`/`.tool_result_bytes`) plus `trigger.kind`'s first-match-wins table, which needs the
   *previous* request of the thread (retry/continuation detection) — not yet tracked anywhere

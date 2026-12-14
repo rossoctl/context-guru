@@ -25,8 +25,10 @@ import (
 // Request.Client/Forwarded (the accountant.Body values accEndNow's Record call already builds for
 // the client body and the body sent upstream) and ClientBP/ForwardBP (their own breakpoints). The
 // module derives body.in/out.count/bytes/media_bytes/max_bytes, the breakpoint list,
-// prefix_at_breakpoints and common_prefix from these alone; the H-sourced message-shape counts
-// (StructureIn/StructureOut) and Ops stay at their zero value — absent, unknown — until a later
+// prefix_at_breakpoints and common_prefix from these alone. (Sub-plan C6b) fills the H-sourced
+// message-shape counts (StructureIn/StructureOut.Shape): accrec.BuildMessageShape parses c.accClient/
+// c.accForwardedRaw a second time, since accountant.Body carries no block-type information at all.
+// Per-section tokens/tokens_basis and Ops stay at their zero value — absent, unknown — until a later
 // sub-plan fills them.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {
@@ -76,6 +78,8 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Status: c.status, ErrorKind: errKind,
 		StopReason: accrec.StopReasonKind(wire, usage.StopReason), SSEBuffered: sseBuffered,
 	}, timing)
+	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
+	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
 	req := events.Request{
 		Meta:      c.accMeta,
 		Thread:    accountant.Thread{ID: threadID, Parent: parent},
