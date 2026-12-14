@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/metrics"
@@ -173,7 +174,7 @@ func TestCacheAwareStalePrefixThroughARealOversizedTurn(t *testing.T) {
 
 	t.Run("oversized", func(t *testing.T) {
 		noPrefixBefore := offload.CacheAwareSummarizerNoPrefix()
-		asked, noPrefix, _ := run(t, varyingFiller(maxSentBody+100_000))
+		asked, noPrefix, _ := run(t, varyingFiller(bodystash.DefaultMaxBody+100_000))
 		if len(asked) != 0 {
 			t.Fatalf("got %d ask calls; an oversized turn 2 must decline BEFORE paying for a call "+
 				"that could only answer from turn 1 while claiming to cover turn 2 too: %q",

@@ -37,6 +37,7 @@ import (
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/agent/bob"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
@@ -307,8 +308,8 @@ type Handler struct {
 	staticCheapModel components.Model
 	// sent holds the last body forwarded upstream per session, so a component can put a question to
 	// the request's own model with the bytes the provider's cache was populated from. See
-	// prefixask.go for the bounds and for what happens when one is hit.
-	sent *sentStash
+	// prefixask.go for the askers, and bodystash for the bounds and what happens when one is hit.
+	sent *bodystash.Stash
 	// tracker owns the per-session cached-prefix boundary. Always present: every mode
 	// benefits from reading and recording it in one locked step (the previous
 	// read-then-deferred-write raced between concurrent turns of a session).
@@ -475,7 +476,7 @@ func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opt
 	}
 	h := &Handler{agentFor: agent.ForPath, pipe: pipe, store: st, agg: agg, opts: opts, client: c,
 		tracker: tr, rec: opts.Dashboard, recorder: opts.Record,
-		sent: newSentStash()}
+		sent: bodystash.New()}
 	// The accountant runs on every request, with or without a dashboard (#1451): the dashboard only stores and
 	// shows the Result. The state file is saved only when AccountantState is set, which needs a dashboard database.
 	h.savings = newSavingsTracker()
@@ -2096,7 +2097,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// Ask miss while the mechanism looked switched on.
 			// Per THREAD (#423): a prefix ask reads the last body of ITS thread's conversation.
 			// Both bodies (#414/#431): preBody for CoversSpan, body for Ask's own append.
-			h.sent.put(thread.Key(session, threadID), provider, preBody, body)
+			h.sent.Put(thread.Key(session, threadID), provider, preBody, body)
 		}
 		if err != nil {
 			// LOG it, and record it on the captured row. An upstream failure used to be
