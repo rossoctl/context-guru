@@ -10,12 +10,15 @@ import (
 )
 
 // ResponseIn carries the §6.6 Response facts a host knows when the request ends: the status sent
-// to the client, and resp.error_kind (docs/events/events.md §6.6) when the request failed. ErrorKind
-// is "" when no failure is known; the events module then writes no attribute (E4: absent is
-// unknown).
+// to the client, resp.error_kind when the request failed, resp.stop_reason (Sub-plan C5), and
+// resp.sse_buffered. ErrorKind/StopReason are "" when not known; SSEBuffered is nil when the
+// request was never streamed. The events module then writes no attribute for any of them (E4:
+// absent is unknown).
 type ResponseIn struct {
-	Status    int
-	ErrorKind string
+	Status      int
+	ErrorKind   string
+	StopReason  string
+	SSEBuffered *bool
 }
 
 // UpstreamErrorKind classifies the error of an upstream call that got no response into

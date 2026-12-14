@@ -34,6 +34,32 @@ func TestBuildHostFactsSetsErrorKindWhenKnown(t *testing.T) {
 	}
 }
 
+func TestBuildHostFactsSetsStopReasonWhenKnown(t *testing.T) {
+	got := BuildHostFacts(RouteIn{}, ResponseIn{Status: 200, StopReason: "end_turn"}, TimingIn{})
+	if got.Response.StopReason == nil || *got.Response.StopReason != "end_turn" {
+		t.Errorf("Response.StopReason = %v, want end_turn", got.Response.StopReason)
+	}
+}
+
+func TestBuildHostFactsStopReasonAbsentWhenEmpty(t *testing.T) {
+	got := BuildHostFacts(RouteIn{}, ResponseIn{Status: 200}, TimingIn{})
+	if got.Response.StopReason != nil {
+		t.Errorf("Response.StopReason = %q, want nil (absent, E4)", *got.Response.StopReason)
+	}
+}
+
+func TestBuildHostFactsPassesThroughSSEBuffered(t *testing.T) {
+	yes := true
+	got := BuildHostFacts(RouteIn{}, ResponseIn{Status: 200, SSEBuffered: &yes}, TimingIn{})
+	if got.Response.SSEBuffered == nil || !*got.Response.SSEBuffered {
+		t.Errorf("Response.SSEBuffered = %v, want true", got.Response.SSEBuffered)
+	}
+	got = BuildHostFacts(RouteIn{}, ResponseIn{Status: 200}, TimingIn{})
+	if got.Response.SSEBuffered != nil {
+		t.Errorf("Response.SSEBuffered = %v, want nil (never streamed)", got.Response.SSEBuffered)
+	}
+}
+
 func TestBuildTimingFactsAnchorPairs(t *testing.T) {
 	base := time.UnixMilli(1_000_000)
 	timing := TimingIn{
