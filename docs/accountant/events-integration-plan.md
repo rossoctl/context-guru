@@ -1,10 +1,9 @@
 # Events integration plan
 
-Plan for wiring `accountant/events` (see accountant's `docs/events/events.md`, which the pinned
-`v0.16.0` tag already carries, and `docs/events/implementation-plan.md`, Phase 2, which exists
-only on accountant's `main`) into context-guru. The `events` module itself is done and merged
-into `accountant` main; this repo does not yet depend on it. Not started; nothing here is
-committed behavior.
+Plan for wiring `accountant/events` (see accountant's `docs/events/events.md`, and
+`docs/events/implementation-plan.md`, Phase 3) into context-guru. `go.mod` pins
+`github.com/rossoctl/accountant v0.19.0`, which carries the `events` module. Sub-plans A and B are
+merged; Sub-plan C is underway, split into stacked PRs (C1-C4); Sub-plan D has not started.
 
 ## Pre-existing assets this plan reuses
 
@@ -26,60 +25,78 @@ committed behavior.
 
 ## Sub-plan A — config, persisted instance id, LoggerProvider/Emitter scaffold, shutdown hook
 
-- [ ] `config/config.go`: add `Events EventsConfig` with `Enabled bool`, `Endpoint`, `Token`,
-      `HashKeyFile`, `HashKeyID`. Validate in a new `EventsConfig.validate()`, called the same way
-      `CacheConfig.validate()` is.
-- [ ] A persisted `service.instance.id` for the events producer: reuse
-      `proxyapp/metricspush.MachineID(path)` (a second call with its own path, or share the one
-      `metricspush` already keeps) rather than building a new persisted-id mechanism.
-- [ ] New `events` host package (name TBD, avoid colliding with `accountant/events`): build
-      `LoggerProvider` + OTLP/HTTP logs exporter + `events.NewProducer`/`ResourceAttributes`,
-      construct the `events.Emitter`. Mirror `metricspush.Start/Shutdown`'s shape. Return a no-op
-      when `Events.Enabled` is false, same as `metricspush` does when disabled.
-- [ ] `proxyapp/main_run.go`: add `defer emitter.Close()` alongside the existing
-      `defer stopMetrics()` / `defer traceRec.Close()` deferred-shutdown chain.
+**Merged**, context-guru PR #1623 (2026-12-03, 4 review rounds, approved with zero findings on the
+last).
 
-## Sub-plan B — timing points (the largest build; no existing per-request timing struct)
+- [x] `config/config.go`: `Events EventsConfig` (`Enabled`, `Endpoint`, `Token`, `HashKeyFile`,
+      `HashKeyID`), validated the same way `CacheConfig.validate()` is.
+- [x] A persisted `service.instance.id`, reusing `proxyapp/metricspush.MachineID(path)`.
+- [x] `proxyapp/eventsexport`: `LoggerProvider` + OTLP/HTTP logs exporter +
+      `events.NewProducer`/`ResourceAttributes`, builds the `events.Emitter`. A no-op when
+      `Events.Enabled` is false.
+- [x] `proxyapp/main_run.go`: `stopEventsStream(stopEvents)` in the deferred-shutdown chain,
+      alongside `stopMetrics`/`traceRec.Close()`. `Emitter.Close()` runs inside it, so the final
+      `accountant.stats` snapshot is written before the provider shuts down.
 
-Today only `capStart` (`proxy/proxy.go:1323`, inside `chat`, "one moment for the dashboard row
-and the accountant's At") and first-byte (`streamRecOn`'s `firstByte = time.Now()`,
-`proxy/proxy.go:2452`) exist on the chat request path. `reqStart` (`proxy/proxy.go:1747`) is a
-second point, taken after the pipeline already ran, per that line's own comment — not a raw
-request-start time. (`proxy/proxy.go`'s only `start := time.Now()`, line 909, is inside the
-unrelated `/compact` handler, not on the chat path; do not anchor on it.) There is no forward, connect, or
-first-token point anywhere on the chat path. `predictive.go`'s `pc.pending[tk]` already keeps a
-per-thread previous start/end, which the new per-thread "previous t0 / response end" memory for
-the §6.4 gaps can extend rather than duplicate.
+## Sub-plan B — timing points
 
-- [ ] Define a per-request timing struct (new) carrying t0, last-request-byte, forward, connect,
-      first-byte, first-token, end.
-- [ ] Add the forward/connect/first-token capture points along the existing request path in
-      `proxy/proxy.go` (near `capStart` and `reqStart`).
-- [ ] Extend (not duplicate) `predictive.go`'s `pc.pending[tk]` per-thread memory to also carry
-      the previous forwarded body's t0/end, for the §6.4 timing-gap fields.
+**Merged**, context-guru PR #1628 (2026-12-03, 4 review rounds; round 3 caught 2 real bugs, both
+fixed; round 4 approved with zero findings).
+
+- [x] `proxy/reqtiming.go`: a per-request timing struct (`reqTiming`) carrying t0, last-request-
+      byte, forward, connect, first-byte, first-token, end.
+- [x] The forward/connect/first-token capture points on the request path in `proxy/proxy.go`.
+- [x] `predictive.go`'s `pc.pending[tk]` extended with the previous forwarded body's t0/end
+      (`prevThreadTiming`/`lastResolved`), for the §6.4 timing-gap fields.
+
+Emitted nothing on its own: `capture.timing`/`prevThreadTiming` are the seam Sub-plan C reads.
+events.md §6.4 later clarified that the gap fields (`gap_prev_start_ms`/`gap_prev_end_ms`) are
+computed by a downstream SQL view from stored records, never sent on the wire — so
+`prevThreadTiming`/`lastResolved` has no reader in Sub-plan C and currently sits unused. Worth a
+decision (keep for a future view-side consumer, or remove) once C is done.
 
 ## Sub-plan C — HostFacts fill, Ping, Signal
 
-- [ ] Fill `events.HostFacts` / `PingHostFacts` from the facts already available at the existing
-      `proxy/accountant_wire.go` hook (`accCompute`, `capture.accEnd`/`accRun`), which holds
-      `thread.Result`, the forwarded body, `Usage`, and `accountant.Result` after a request
-      completes. By CLAUDE.md's Cortex test, the *mapping* from those library types to
-      `HostFacts` is business logic Cortex would otherwise have to copy — it belongs in a
-      library package (for example `accrec` or `lifecycle`), called from the existing
-      `proxy/accountant_wire.go` hook, the same shape the plan already uses for `Ping`'s sink
-      interface (`KeepAliveEmitter.KeepAlivePing`, `components/component.go:1352`). The PR that
-      does this fill must state why it cannot live in a library package if it ends up in `proxy/`
-      anyway.
-- [ ] Emit `events.Ping` from the `KeepAlivePing(KeepAliveReport)` sink
-      (`components/component.go:1352`), fed from `keepalive/keeper.go`, `substitute.go`,
-      `manual.go`.
-- [ ] Emit `events.Signal` from the existing `POST /signal` handler
-      (`proxy/clientsignal.go:106`) and, if in scope, `POST /tool-search`
-      (`toolSearchSignal`).
+Split into 4 stacked PRs rather than one, to keep each review small:
+
+- [x] **C1 — wiring** (rossoctl/context-guru#1707, approved round 1, zero findings, no behavior
+      change). Threads `events.Emitter` through `proxy.Options`/`capture`/the lean
+      `accCapture`, with no caller yet.
+- [x] **C2 — `accountant.request`, priced only** (rossoctl/context-guru#1708, approved round 2).
+      `accrec.BuildHostFacts` (new `accrec/eventfacts.go`) fills `Identity.Tenant/Project`,
+      `Route.Provider/Model/ClientName/Version`, the full `Timing` group (exact §6.4 anchor
+      pairs) and `Response.Status`. Called from `proxy/eventsemit.go`'s `emitEvent`, from
+      `accCompute`'s `AfterCompute` hook — so only a request that reached a figure sent a record.
+      By CLAUDE.md's Cortex test, the mapping lives in `accrec`, not `proxy/`.
+- [x] **C3 — `accountant.ping`/`accountant.signal`** (rossoctl/context-guru#1709, approved round
+      2). `accrec.BuildPing` (`accrec/eventping.go`) from the `KeepAlivePing(KeepAliveReport)`
+      sink (`eventsKeepAliveSink`, tee'd into `metrics.Tee` in `main_run.go`). `accrec.BuildSignal`
+      (`accrec/eventsignal.go`) from `POST /signal` (`proxy/clientsignal.go`), mapping the
+      client hook's own wire names to §6.13's lowercase enum (round-1 finding on this PR: the
+      enum was never mapped, so every signal read as `other`/`other`).
+- [x] **C4 — `accountant.request` for every opened request** (rossoctl/context-guru#1710).
+      Closes a gap found reviewing C1-C3 against the plan: C2 sent a record only when the
+      request was priced, so an upstream failure, a rejected status, a multi-round request, a
+      plugin-refused gate, or a record dropped after a pipeline panic sent nothing — contrary to
+      events.md's "one record per request" and the data-dependence row's own claim. `emitEvent`
+      now runs once from each of the two places a request ends (`finish`/`finishAccountant`,
+      guarded by a new `evSent` flag so only one fires), after `accCompute`, sending a record with
+      no `Result`/no `Usage` (E4) when the request has neither. A new `accrec.UpstreamErrorKind`/
+      `StatusErrorKind` (`accrec/eventerror.go`) fills `resp.error_kind` from a transport failure
+      or from 429/529, never from the error text.
+  - [ ] `POST /tool-search` (`toolSearchSignal`) sends no signal: §6.13's `signal.event` enum has
+        no value that fits it (not in scope; left out deliberately, not an oversight).
+  - [ ] No ping is ever sent with `outcome: refused`: no call site reports a refusal decision yet.
+  - [ ] `Client`/`Forwarded` body fingerprints, `ClientBP`/`ForwardBP`, `Ops`, request structure,
+        trigger, tool declarations, `resp.stop_reason`/blocks, cost, cache-host, ops-host, the CG
+        engine group and plugins are still unfilled on `HostFacts` — left for a later sub-plan.
+  - [ ] `Emitter.ForgetThread` is never called; the emitter's own per-thread LRU cap bounds memory,
+        so this is a minor, not urgent, follow-up.
 
 ## Sub-plan D — Names allowlist and extras
 
-No single consolidated allowlist exists today; this is aggregation work, not a single hook.
+**Not started.** No single consolidated allowlist exists today; this is aggregation work, not a
+single hook.
 
 - [ ] Operators/components: `components/registry.go`'s `Register`/`Names()`, each component's
       `Name()` (`components/reformat/*`, `components/offload/*`, ...).
@@ -91,19 +108,14 @@ No single consolidated allowlist exists today; this is aggregation work, not a s
 - [ ] §6.12 extras: the `booked.*` dollar figures (open question 7 in accountant's
       `docs/events/events.md` §12), declared as extras for now.
 
-## Suggested PR split
+## PR split and review
 
-Roughly one PR per sub-plan above (A, B, C, D), in that order: A is the smallest, self-contained
-scaffold with no behavior change; B is the largest and most invasive (touches the hot request
-path, so it gets its own careful review); C depends on A's `Emitter` existing; D can land any time
-after A, independently of B/C, and may be split further if the aggregation turns out large.
+One PR per sub-plan item above. A is the smallest, self-contained scaffold with no behavior
+change; B is the largest and most invasive (touches the hot request path); C1-C4 are each a small,
+independently reviewable slice stacked on the previous one; D can land any time after A,
+independently of B/C, and may be split further if the aggregation turns out large.
 
-Every sub-plan C/D PR sends new facts off-host (identity hashes, model ids, component names,
-reasons, booked dollars). Each one adds or edits its row under `docs/data-dependence/` and runs
-`go run ./cmd/gen-datadep`, per CLAUDE.md's *Metadata first* rule.
-
-## Open question carried over from accountant's plan
-
-Phase 2 cannot emit a real event until `accountant`'s `events` module is released as a versioned
-dependency context-guru can import. That release has not happened yet and is a separate decision
-for a human to make — not assumed here.
+Every C/D PR sends new facts off-host (identity hashes, model ids, component names, reasons,
+booked dollars). Each one adds or edits its row under `docs/data-dependence/` and runs
+`go run ./cmd/gen-datadep`, per CLAUDE.md's *Metadata first* rule, and names the behavior change
+in that row for a human's sign-off per RELEASING.md.

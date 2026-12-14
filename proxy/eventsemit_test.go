@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -77,7 +79,18 @@ func newTestEmitter(t *testing.T) (*acevents.Emitter, *capturingLogger) {
 // a capture with a real Emitter actually calls Emitter.Request, not just builds the struct.
 func TestEmitEventSendsARequestRecordWhenWired(t *testing.T) {
 	em, logger := newTestEmitter(t)
-	c := &capture{
+	c := openedCapture(em)
+
+	c.emitEvent(Usage{}, true)
+
+	if got := logger.all(); len(got) != 1 {
+		t.Fatalf("got %d emitted records, want 1 (one accountant.request record)", len(got))
+	}
+}
+
+// openedCapture is a capture the accountant opened (accBegin ran), with the events stream wired.
+func openedCapture(em *acevents.Emitter) *capture {
+	return &capture{
 		events:    em,
 		accReq:    &accountant.Request{},
 		accMeta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-3"},
@@ -87,36 +100,126 @@ func TestEmitEventSendsARequestRecordWhenWired(t *testing.T) {
 		agent:  agent.Client{Label: "claude-code", Version: "2.1.0"},
 		timing: &reqTiming{t0: time.Now(), end: time.Now().Add(10 * time.Millisecond)},
 	}
+}
 
-	c.emitEvent(accountant.Result{}, Usage{})
-
-	if got := logger.all(); len(got) != 1 {
-		t.Fatalf("got %d emitted records, want 1 (one accountant.request record)", len(got))
+// onlyRecord returns the one record logger holds, or fails the test.
+func onlyRecord(t *testing.T, logger *capturingLogger) log.Record {
+	t.Helper()
+	recs := logger.all()
+	if len(recs) != 1 {
+		t.Fatalf("got %d emitted records, want 1", len(recs))
 	}
+	return recs[0]
 }
 
 // TestEmitEventNilSafe covers the two off states: a nil capture, and a capture with no events
 // stream wired (Options.Events nil, the default). Neither must panic or call Emit.
 func TestEmitEventNilSafe(t *testing.T) {
 	var nilC *capture
-	nilC.emitEvent(accountant.Result{}, Usage{})
+	nilC.emitEvent(Usage{}, true)
 
 	_, logger := newTestEmitter(t)
-	off := &capture{accReq: &accountant.Request{}} // events left nil
-	off.emitEvent(accountant.Result{}, Usage{})
+	off := openedCapture(nil) // events left nil
+	off.emitEvent(Usage{}, true)
 	if got := logger.all(); len(got) != 0 {
 		t.Fatalf("got %d emitted records with events off, want 0", len(got))
 	}
 }
 
-// TestEmitEventNoAccReqIsANoOp: accCompute never reaches AfterCompute without a begun record, but
-// emitEvent's own guard must hold even if called directly with no accReq (nothing to report yet).
-func TestEmitEventNoAccReqIsANoOp(t *testing.T) {
+// TestEmitEventNotOpenedIsANoOp: a request accBegin never opened (no session, /compact, a
+// server-held history) has no RequestMeta, so there is no record to send.
+func TestEmitEventNotOpenedIsANoOp(t *testing.T) {
 	em, logger := newTestEmitter(t)
-	c := &capture{events: em} // accReq nil
-	c.emitEvent(accountant.Result{}, Usage{})
+	c := &capture{events: em, accReq: &accountant.Request{}} // accMeta empty
+	c.emitEvent(Usage{}, true)
 	if got := logger.all(); len(got) != 0 {
-		t.Fatalf("got %d emitted records with no accReq, want 0", len(got))
+		t.Fatalf("got %d emitted records with no RequestMeta, want 0", len(got))
+	}
+}
+
+// TestEmitEventSendsOnce: a second end path on the same capture sends no second record.
+func TestEmitEventSendsOnce(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.emitEvent(Usage{}, true)
+	c.emitEvent(Usage{}, true)
+	onlyRecord(t, logger)
+}
+
+// TestEmitEventUnpricedHasNoResultAndNoUsage is Sub-plan C4's core case: a request with no figure
+// and no billed usage still sends its record, with acct.computed false and no token counts (E4).
+func TestEmitEventUnpricedHasNoResultAndNoUsage(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.status = 500
+	c.emitEvent(Usage{}, false)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "acct.computed"); !ok || v.AsBool() {
+		t.Errorf("acct.computed = %v (present %v), want false: the request has no figure", v, ok)
+	}
+	if _, ok := attr(r, "tokens.input"); ok {
+		t.Error("tokens.input is present, want absent: the response billed no usage")
+	}
+	if v, ok := attr(r, "resp.status"); !ok || v.AsInt64() != 500 {
+		t.Errorf("resp.status = %v (present %v), want 500", v, ok)
+	}
+}
+
+// TestEmitEventPricedCarriesResultAndUsage: a priced request carries its figure and its usage.
+func TestEmitEventPricedCarriesResultAndUsage(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.accRes = &accountant.Result{}
+	c.emitEvent(Usage{FreshInput: 12, Output: 3}, true)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "acct.computed"); !ok || !v.AsBool() {
+		t.Errorf("acct.computed = %v (present %v), want true", v, ok)
+	}
+	if v, ok := attr(r, "tokens.input"); !ok || v.AsInt64() != 12 {
+		t.Errorf("tokens.input = %v (present %v), want 12", v, ok)
+	}
+}
+
+// TestEmitEventDroppedRecordStillSends: a record dropped after a pipeline panic (accDrop clears
+// accReq) still sends its request record, with no figure.
+func TestEmitEventDroppedRecordStillSends(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.savings = newSavingsTracker()
+	c.accDrop()
+	c.emitEvent(Usage{}, false)
+	onlyRecord(t, logger)
+}
+
+// TestEmitEventErrorKind: a transport failure's kind wins; else 429/529 map from the status; else
+// resp.error_kind is absent (E4).
+func TestEmitEventErrorKind(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		upErrKind string
+		want      string // "" = absent
+	}{
+		{"transport failure", 502, "upstream_refused", "upstream_refused"},
+		{"rate limited", 429, "", "rate_limited"},
+		{"overloaded", 529, "", "overloaded"},
+		{"plain error status", 500, "", ""},
+		{"ok", 200, "", ""},
+	}
+	for _, tc := range cases {
+		em, logger := newTestEmitter(t)
+		c := openedCapture(em)
+		c.status, c.upErrKind = tc.status, tc.upErrKind
+		c.emitEvent(Usage{}, false)
+		v, ok := attr(onlyRecord(t, logger), "resp.error_kind")
+		switch {
+		case tc.want == "" && ok:
+			t.Errorf("%s: resp.error_kind = %q, want absent", tc.name, v.AsString())
+		case tc.want != "" && (!ok || v.AsString() != tc.want):
+			t.Errorf("%s: resp.error_kind = %v (present %v), want %q", tc.name, v, ok, tc.want)
+		}
 	}
 }
 
@@ -149,5 +252,73 @@ func TestEmitEventOnLeanCaptureCarriesTenantProjectAndClient(t *testing.T) {
 	// is a log display string, not the real id), so its absence here is correct, not the bug.
 	if _, ok := attr(r, "client.name"); !ok {
 		t.Error(`record is missing "client.name" on the dashboard-off path; want it present (the lean capture must carry agent.Client)`)
+	}
+}
+
+// waitOneRecord waits for the one accountant.request record of a request the handler served.
+func waitOneRecord(t *testing.T, logger *capturingLogger) log.Record {
+	t.Helper()
+	testutil.WaitForState(t, "one accountant.request record",
+		func() bool { return len(logger.all()) >= 1 },
+		func() string { return "waiting for emitEvent" })
+	return onlyRecord(t, logger)
+}
+
+// TestEmitEventUpstreamErrorStatusDashboardOn is Sub-plan C4's regression test on the dashboard
+// path (finish): an upstream 500 bills no usage and books no figure, and before C4 sent no record.
+func TestEmitEventUpstreamErrorStatusDashboardOn(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-500")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "resp.status"); !ok || v.AsInt64() != 500 {
+		t.Errorf("resp.status = %v (present %v), want 500", v, ok)
+	}
+	if v, ok := attr(r, "acct.computed"); !ok || v.AsBool() {
+		t.Errorf("acct.computed = %v (present %v), want false", v, ok)
+	}
+}
+
+// TestEmitEventRateLimitedDashboardOff: an upstream 429 on the dashboard-off path
+// (finishAccountant) sends a record with resp.error_kind rate_limited.
+func TestEmitEventRateLimitedDashboardOff(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"slow down"}`, http.StatusTooManyRequests)
+	}))
+	defer up.Close()
+	h := noDashHandler(t, up.URL, func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-429")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "resp.error_kind"); !ok || v.AsString() != "rate_limited" {
+		t.Errorf("resp.error_kind = %v (present %v), want rate_limited", v, ok)
+	}
+}
+
+// TestEmitEventUpstreamRefusedDashboardOff: an upstream that refuses the connection gets the
+// client a 502, and the record names the failure, never its text.
+func TestEmitEventUpstreamRefusedDashboardOff(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	url := gone.URL
+	gone.Close() // nothing listens on url now: the dial is refused
+	h := noDashHandler(t, url, func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-refused")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "resp.status"); !ok || v.AsInt64() != http.StatusBadGateway {
+		t.Errorf("resp.status = %v (present %v), want 502", v, ok)
+	}
+	if v, ok := attr(r, "resp.error_kind"); !ok || v.AsString() != "upstream_refused" {
+		t.Errorf("resp.error_kind = %v (present %v), want upstream_refused", v, ok)
 	}
 }

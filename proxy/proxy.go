@@ -2084,6 +2084,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			status = http.StatusBadGateway
 			ac.noteUpstream(float64(time.Since(upStart).Microseconds())/1000.0,
 				http.StatusBadGateway)
+			ac.noteUpstreamErr(err, r.Context().Err() != nil) // resp.error_kind for the events record; never the error text
 			// And count it: this path does not go through failAuth, so without this the
 			// only 502s on the dashboard would be our own misconfiguration.
 			recordRefusal(refuseUpstream, tn.ID)
