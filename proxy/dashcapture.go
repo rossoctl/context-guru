@@ -209,9 +209,9 @@ type capture struct {
 	// accClient is the body the agent sent, kept for accEnd's envelope diff (envelopeOps). accRun replaces it
 	// with the same body less the cg-skills lines the request removed, on its own private capture.
 	accClient []byte
-	// accCGRemoved is how many cg-skills lines the request removed: a plain count, noted on the request path.
-	// accRun builds the accountant's client body from it, off the path.
-	accCGRemoved int
+	// accClientOf builds the accountant's client body (lifecycle.Pre.Account). accRun calls it, off the
+	// request path. nil means accClient is used as it is.
+	accClientOf func() []byte
 	// accMeta and accOpen are what accBegin noted for accEnd to hand to the accountant's job.
 	accMeta accountant.RequestMeta
 	accOpen bool
