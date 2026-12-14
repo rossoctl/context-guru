@@ -19,6 +19,7 @@ import (
 	acevents "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/agent/claudecode"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
@@ -81,7 +82,8 @@ func newTestEmitter(t *testing.T) (*acevents.Emitter, *capturingLogger) {
 
 // newTestEmitterWithBuiltinTools is newTestEmitter plus events.WithNames(Names{BuiltinTools:...}),
 // for a test that needs tools.decl[].name to actually leave in clear the way a real Emitter wired
-// with eventsBuiltinTools (eventsexport.go's own WithNames call) would.
+// with claudecode.BuiltinTools (eventsexport.go's own WithNames call, via proxyapp/main_run.go's
+// Config.BuiltinTools) would.
 func newTestEmitterWithBuiltinTools(t *testing.T, builtinTools []string) (*acevents.Emitter, *capturingLogger) {
 	t.Helper()
 	logger := &capturingLogger{}
@@ -645,10 +647,10 @@ func TestEmitEventTriggerRetryOnIdenticalBody(t *testing.T) {
 }
 
 // TestEmitEventToolDeclsEndToEnd (Sub-plan C6d): a real request whose client body declares a
-// builtin tool (Bash, allowlisted via eventsBuiltinTools) and a custom one reaches the record with
-// tools.decl_known=true and a tools.decl list naming the builtin tool in clear.
+// builtin tool (Bash, allowlisted via claudecode.BuiltinTools) and a custom one reaches the
+// record with tools.decl_known=true and a tools.decl list naming the builtin tool in clear.
 func TestEmitEventToolDeclsEndToEnd(t *testing.T) {
-	em, logger := newTestEmitterWithBuiltinTools(t, eventsBuiltinTools)
+	em, logger := newTestEmitterWithBuiltinTools(t, claudecode.BuiltinTools)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",

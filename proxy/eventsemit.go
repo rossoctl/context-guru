@@ -4,17 +4,8 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
-	"github.com/rossoctl/context-guru/agent/claudecode"
 	"github.com/rossoctl/context-guru/schema"
 )
-
-// eventsBuiltinTools is the host's own allowlist of client-shipped tool names, wired into the
-// events.Emitter's own Names.BuiltinTools at construction (eventsexport.go), which decides whether
-// a name may leave in clear on tools.decl[].name at all. accrec.BuildToolDecls's own Kind="builtin"
-// check reads the same list through agent.Client.IsBuiltinTool (agent/rules.go) rather than a
-// second copy of it, so the two decisions ("is this builtin" and "may this name leave in clear")
-// can never drift apart.
-var eventsBuiltinTools = claudecode.BuiltinTools
 
 // emitEvent sends the structural event stream's accountant.request record (accountant/events,
 // accountant#85), once per request the accountant opened (accBegin), whatever way it ended: priced,
