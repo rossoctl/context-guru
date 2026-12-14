@@ -232,6 +232,12 @@ type capture struct {
 	// newer ping that arrived while the request was in flight.
 	accPingWindow string
 	accDone       bool
+	// accClientBody/accForwardedBody are the accountant.Body values accEndNow's Record call built for
+	// the client body and the body sent upstream (body.in/body.out, events.md §6.5). accClientBP/
+	// accForwardedBP are their own breakpoints, which can differ when a component added or removed a
+	// cache mark on the way upstream. Kept for emitEvent (Sub-plan C6); zero-value when accEndNow never ran.
+	accClientBody, accForwardedBody accountant.Body
+	accClientBP, accForwardedBP     []accountant.Breakpoint
 	// rounds is the number of upstream rounds of the expand loop (noteRounds). The usage is the
 	// LAST round's, billed on a body the expand loop grew, while the savings record holds the
 	// first round's body: with rounds > 1 the library's bytes-to-tokens ratio would be wrong, so

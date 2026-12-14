@@ -67,8 +67,8 @@ func TestSavingsRecordEndsWithTheInjectedForwardedBody(t *testing.T) {
 	if len(r.Forwarded.Pos) == 0 || r.Forwarded.Start[1] != 3 {
 		t.Fatalf("the forwarded tools section must hold the client tool and the two injected ones: %+v", r.Forwarded.Start)
 	}
-	if fmt.Sprint(r.Breakpoints) != fmt.Sprint(accBreakpoints(sent)) || len(r.Breakpoints) == 0 {
-		t.Fatalf("breakpoints %+v, want %+v", r.Breakpoints, accBreakpoints(sent))
+	if fmt.Sprint(r.ForwardBP) != fmt.Sprint(accBreakpoints(sent)) || len(r.ForwardBP) == 0 {
+		t.Fatalf("breakpoints %+v, want %+v", r.ForwardBP, accBreakpoints(sent))
 	}
 	// The injected declarations report no operation of their own; envelopeOps finds them in the body
 	// diff and reports each as an added declaration. The sum check passes, the override applies, and

@@ -427,6 +427,34 @@ func TestEmitEventStopReasonEndToEnd(t *testing.T) {
 	}
 }
 
+// TestEmitEventBodyStructureEndToEnd (Sub-plan C6a): the record's body.in/body.out counts reach the
+// wire from the real client and forwarded bodies accEndNow's Record call already parses, not a
+// second parse in emitEvent. anthropicRequest has 3 messages and no tools or system block.
+func TestEmitEventBodyStructureEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-body-structure")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "body.in.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.in.messages.count = %v (present %v), want 3", v, ok)
+	}
+	if v, ok := attr(r, "body.in.tools.count"); !ok || v.AsInt64() != 0 {
+		t.Errorf("body.in.tools.count = %v (present %v), want 0", v, ok)
+	}
+	if _, ok := attr(r, "body.out.messages.count"); !ok {
+		t.Error(`"body.out.messages.count" is missing: Forwarded must reach the record too`)
+	}
+}
+
 // TestEmitEventRateLimitedDashboardOff: an upstream 429 on the dashboard-off path
 // (finishAccountant) sends a record with resp.error_kind rate_limited.
 func TestEmitEventRateLimitedDashboardOff(t *testing.T) {

@@ -101,10 +101,12 @@ type endedRequest struct {
 }
 
 // EndRecord is what End gave EndRequest. The library keeps its record in unexported fields, so a test
-// that checks the bodies the library saw reads them here.
+// that checks the bodies the library saw reads them here. ClientBP/ForwardBP are Client's/Forwarded's
+// own breakpoints: a component can add or remove a cache mark on the way upstream, so the two lists can
+// differ (docs/events/events.md §6.5, body.in/body.out).
 type EndRecord struct {
-	Client, Forwarded accountant.Body
-	Breakpoints       []accountant.Breakpoint
+	Client, Forwarded   accountant.Body
+	ClientBP, ForwardBP []accountant.Breakpoint
 }
 
 // Drop forgets the client hash of a request that will never end: a panic between Begin and End makes the host
@@ -139,26 +141,28 @@ func (s *Recorder) End(req *accountant.Request, th accountant.Thread, forwarded 
 		req.Add(op)
 	}
 	var fwd accountant.Body
-	var bps []accountant.Breakpoint
+	var fwdBP []accountant.Breakpoint
 	var client accountant.Body
+	var clientBP []accountant.Breakpoint
 	var meta accountant.RequestMeta
 	if v, ok := s.Clients.LoadAndDelete(req); ok {
 		client, meta = v.(clientHash).body, v.(clientHash).meta
+		clientBP = v.(clientHash).bps
 		if bytes.Equal(v.(clientHash).raw, forwarded) {
-			fwd, bps = client, v.(clientHash).bps
+			fwd, fwdBP = client, clientBP
 		} else {
-			fwd, bps = accwire.For(forwarded).Parse(forwarded, s.Thinking.Lookup)
+			fwd, fwdBP = accwire.For(forwarded).Parse(forwarded, s.Thinking.Lookup)
 		}
 	} else {
-		fwd, bps = accwire.For(forwarded).Parse(forwarded, s.Thinking.Lookup)
+		fwd, fwdBP = accwire.For(forwarded).Parse(forwarded, s.Thinking.Lookup)
 	}
 	var ref SiblingRef
 	// A ping gates the sibling scan: only a thread a ping kept warm can earn a rescue that reads SharedWarm.
-	facts.SharedWarm, ref = s.Siblings.Enter(meta, th.ID, facts.TTL, fwd, bps, facts.PingWindow != "")
-	req.EndRequest(th, fwd, bps, facts)
-	s.Ended.Store(req, endedRequest{thread: th, bps: bps, facts: facts, ref: ref, at: meta.At})
+	facts.SharedWarm, ref = s.Siblings.Enter(meta, th.ID, facts.TTL, fwd, fwdBP, facts.PingWindow != "")
+	req.EndRequest(th, fwd, fwdBP, facts)
+	s.Ended.Store(req, endedRequest{thread: th, bps: fwdBP, facts: facts, ref: ref, at: meta.At})
 	s.Forwarded.Store(req, fwd)
-	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps}
+	rec := EndRecord{Client: client, Forwarded: fwd, ClientBP: clientBP, ForwardBP: fwdBP}
 	if s.OnEnd != nil {
 		s.OnEnd(req, rec)
 	}
@@ -338,11 +342,15 @@ type RecordIn struct {
 }
 
 // RecordOut is what Record decided. NoResult is set only when the request books no figure (a deferral that
-// could not be placed).
+// could not be placed). Client/Forwarded and ClientBP/ForwardBP are End's own EndRecord, carried through
+// for the accountant.request record's body.in/body.out (docs/events/events.md §6.5, Sub-plan C6).
 type RecordOut struct {
 	Thread   string
 	Facts    accountant.EntryFacts
 	NoResult string
+
+	Client, Forwarded   accountant.Body
+	ClientBP, ForwardBP []accountant.Breakpoint
 }
 
 // Record records the thread, the forwarded body and the operations of an open request. A thread that continues
@@ -362,7 +370,9 @@ func (s *Recorder) Record(req *accountant.Request, in RecordIn) RecordOut {
 	ops := append(append([]accountant.Operation(nil), in.Ops...), EnvelopeOpsFor(in.Client, billed, in.PreDefer)...)
 	facts := EntryFacts(in.Provider, in.Meta.Model, in.Forwarded, in.Pings, in.Meta.Session, t)
 	out.Facts = facts
-	s.End(req, t, billed, ops, facts)
+	rec := s.End(req, t, billed, ops, facts)
+	out.Client, out.Forwarded = rec.Client, rec.Forwarded
+	out.ClientBP, out.ForwardBP = rec.ClientBP, rec.ForwardBP
 	return out
 }
 

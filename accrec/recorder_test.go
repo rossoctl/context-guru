@@ -301,6 +301,47 @@ func TestRecordNamesAnUnplacedDeferralAndKeepsTheForwardedBody(t *testing.T) {
 	}
 }
 
+// Sub-plan C6a (docs/accountant/events-integration-plan.md): Record's caller needs the client's and the
+// forwarded body's own breakpoints kept apart, since a component can add or move a cache mark on the way
+// upstream. The client here marks message 0; the forwarded body strips that mark and marks message 1
+// instead, so ClientBP and ForwardBP must each report a different position, and RecordOut must carry
+// EndRecord's own Client/Forwarded/ClientBP/ForwardBP through unchanged.
+func TestRecordKeepsClientAndForwardBreakpointsApart(t *testing.T) {
+	client := []byte(`{"messages":[` +
+		`{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]},` +
+		`{"role":"user","content":"bye"}]}`)
+	fwd := []byte(`{"messages":[` +
+		`{"role":"user","content":"hi"},` +
+		`{"role":"user","content":[{"type":"text","text":"bye","cache_control":{"type":"ephemeral"}}]}]}`)
+	out, rec, _ := recordWith(t, client, nil, fwd)
+	if len(rec.ClientBP) != 1 || rec.ClientBP[0].Pos.Index != 0 {
+		t.Fatalf("ClientBP = %+v, want one breakpoint at message 0", rec.ClientBP)
+	}
+	if len(rec.ForwardBP) != 1 || rec.ForwardBP[0].Pos.Index != 1 {
+		t.Fatalf("ForwardBP = %+v, want one breakpoint at message 1", rec.ForwardBP)
+	}
+	if !reflect.DeepEqual(out.ClientBP, rec.ClientBP) || !reflect.DeepEqual(out.ForwardBP, rec.ForwardBP) {
+		t.Errorf("RecordOut's breakpoints must match EndRecord's: client %+v vs %+v, forward %+v vs %+v",
+			out.ClientBP, rec.ClientBP, out.ForwardBP, rec.ForwardBP)
+	}
+	if !reflect.DeepEqual(out.Client, rec.Client) || !reflect.DeepEqual(out.Forwarded, rec.Forwarded) {
+		t.Error("RecordOut's Client/Forwarded must match EndRecord's")
+	}
+}
+
+// When the forwarded bytes equal the client's (the common case, no component changed the body), ClientBP
+// and ForwardBP must be the same list: there is only one parse, so there is only one set of breakpoints.
+func TestRecordGivesTheSameBreakpointsBothWaysWhenForwardedIsUnchanged(t *testing.T) {
+	body := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]}`)
+	_, rec, _ := recordWith(t, body, nil, body)
+	if len(rec.ClientBP) != 1 || len(rec.ForwardBP) != 1 {
+		t.Fatalf("ClientBP = %+v, ForwardBP = %+v, want one breakpoint each", rec.ClientBP, rec.ForwardBP)
+	}
+	if !reflect.DeepEqual(rec.ClientBP, rec.ForwardBP) {
+		t.Errorf("ClientBP %+v and ForwardBP %+v must be equal when the body was not changed", rec.ClientBP, rec.ForwardBP)
+	}
+}
+
 // #1351: a fold that the host applies again never causes a miss. When a new sweep cut lands on the folded
 // message, the rewrite is charged to the sweep and nothing to searchfold.
 func TestARewriteFromANewSweepCutIsNotChargedToARepeatedFold(t *testing.T) {
