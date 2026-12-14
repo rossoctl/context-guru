@@ -276,9 +276,9 @@ func TestPingFactsSurviveARequestThatBooksNothing(t *testing.T) {
 func TestDropKeepsANewerPing(t *testing.T) {
 	st := NewPingStore()
 	key := accPingKey("s", "main")
-	st.Put(key, accountant.PingFacts{PingWindow: "w1", LastPing: pingAt})
+	st.Put(key, accountant.PingFacts{PingWindow: "w1", LastPing: pingAt}, pingAt)
 	read, _ := st.Peek(key) // the request reads window w1 ...
-	st.Put(key, accountant.PingFacts{PingWindow: "w2", LastPing: pingAt.Add(time.Minute)})
+	st.Put(key, accountant.PingFacts{PingWindow: "w2", LastPing: pingAt.Add(time.Minute)}, pingAt.Add(time.Minute))
 	st.Drop(key, read.PingWindow) // ... and is priced after w2 arrived
 	f, ok := st.Peek(key)
 	if !ok || f.PingWindow != "w2" {

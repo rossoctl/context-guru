@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strconv"
 	"time"
+
+	"github.com/rossoctl/accountant/host/record"
 )
 
 // A thread's state lives in memory in the library. Without a save, every restart drops the active
@@ -41,8 +43,9 @@ type StateFile struct {
 	Siblings json.RawMessage `json:"siblings,omitempty"`
 }
 
-// SnapshotState returns the bytes a host writes to its state file.
-func (s *Recorder) SnapshotState() ([]byte, error) {
+// SnapshotState returns the bytes a host writes to its state file. now is the host's own clock: the sibling
+// store leaves out an entry that no breakpoint could credit any more.
+func (s *Recorder) SnapshotState(now time.Time) ([]byte, error) {
 	snap, err := s.Trackers.Snapshot()
 	if err != nil {
 		return nil, err
@@ -51,7 +54,7 @@ func (s *Recorder) SnapshotState() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	sibs, err := json.Marshal(s.Siblings.Export())
+	sibs, err := json.Marshal(s.Siblings.Export(now))
 	if err != nil {
 		return nil, err
 	}
@@ -72,9 +75,10 @@ type RestoreResult struct {
 }
 
 // RestoreState loads the bytes SnapshotState made. age is how old the file is; the host checks it against
-// ThinkingMaxAge before it reads the file. The thinking counts are restored on their own: from a file up to
+// ThinkingMaxAge before it reads the file. now is the host's own clock at the restore: the sibling store drops an
+// entry that expired between the save and now. The thinking counts are restored on their own: from a file up to
 // ThinkingMaxAge old, and also when the snapshot is refused.
-func (s *Recorder) RestoreState(data []byte, age time.Duration) RestoreResult {
+func (s *Recorder) RestoreState(data []byte, age time.Duration, now time.Time) RestoreResult {
 	var f StateFile
 	var res RestoreResult
 	switch {
@@ -98,9 +102,9 @@ func (s *Recorder) RestoreState(data []byte, age time.Duration) RestoreResult {
 	}
 	if res.Err == nil && len(f.Siblings) > 0 {
 		// A bad store only costs the sibling facts: a lower saving, the safe direction. The snapshot is still read.
-		var in map[string]map[string]siblingWire
+		var in map[string]map[string]record.SiblingWire
 		if json.Unmarshal(f.Siblings, &in) == nil {
-			s.Siblings.Import(in)
+			s.Siblings.Import(in, now)
 		}
 	}
 	res.Restored = res.Err == nil
