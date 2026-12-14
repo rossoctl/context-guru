@@ -16,6 +16,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/config"
+	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
@@ -208,7 +209,7 @@ func (s *syncBuffer) String() string {
 // masked buffer being held.
 func unmasked(b []byte) []byte {
 	out := append([]byte(nil), b...)
-	credMask(out)
+	credmask.Mask(out)
 	return out
 }
 
@@ -309,13 +310,13 @@ func TestCredentialRetentionRules(t *testing.T) {
 		if !ok {
 			t.Fatal("the dispatcher holds nothing for a tracked caller-pays session")
 		}
-		var auth *heldHeader
+		var auth *credmask.HeldHeader
 		for i := range h.auth {
-			if strings.EqualFold(h.auth[i].name, "Authorization") {
+			if strings.EqualFold(h.auth[i].Name, "Authorization") {
 				auth = &h.auth[i]
 			}
 			// Our own token is not a provider credential and must never be retained.
-			if bytes.Contains(unmasked(h.auth[i].val), []byte("cg_live_")) {
+			if bytes.Contains(unmasked(h.auth[i].Val), []byte("cg_live_")) {
 				t.Error("retained a context-guru token as a provider credential")
 			}
 		}
@@ -324,11 +325,11 @@ func TestCredentialRetentionRules(t *testing.T) {
 		}
 		// The bytes AT REST must not contain the credential — that is what a heap dump or a
 		// string scan over a core file would see.
-		if bytes.Contains(auth.val, []byte("sk-caller-secret")) {
+		if bytes.Contains(auth.Val, []byte("sk-caller-secret")) {
 			t.Error("the credential is sitting in memory in plaintext")
 		}
 		// And it must still be recoverable, or the ping cannot authenticate.
-		if got := string(unmasked(auth.val)); got != caller {
+		if got := string(unmasked(auth.Val)); got != caller {
 			t.Errorf("unmasking gave %q, want the caller's own credential back", got)
 		}
 	})
@@ -358,12 +359,12 @@ func TestCredentialRetentionRules(t *testing.T) {
 	t.Run("release ZEROIZES rather than dropping the reference", func(t *testing.T) {
 		k, _, _ := held(t, upstream{base: "http://up", path: "/v1/messages"})
 		h, _ := heldFor(k, s)
-		if len(h.auth) == 0 || len(h.auth[0].val) == 0 {
+		if len(h.auth) == 0 || len(h.auth[0].Val) == 0 {
 			t.Fatal("nothing held to release")
 		}
 		// Our own handle on the exact buffer, so the assertion is about the BYTES and not about
 		// whether the map still points at them.
-		cred := h.auth[0].val
+		cred := h.auth[0].Val
 		k.retireSession("t1", "s")
 		for i := range cred {
 			if cred[i] != 0 {
@@ -379,7 +380,7 @@ func TestCredentialRetentionRules(t *testing.T) {
 	t.Run("forget zeroizes one tenant's credential", func(t *testing.T) {
 		k, _, _ := held(t, upstream{base: "http://up", path: "/v1/messages"})
 		h, _ := heldFor(k, s)
-		cred := h.auth[0].val
+		cred := h.auth[0].Val
 		k.forget("t1")
 		for i := range cred {
 			if cred[i] != 0 {
