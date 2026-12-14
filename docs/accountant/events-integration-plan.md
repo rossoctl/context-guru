@@ -143,7 +143,7 @@ below but not started):
 
 - [x] **C6b — message shape, H-sourced (§6.5 `StructureIn`/`StructureOut.Shape`: `msg.user`/
       `.assistant`, `blk.text`/`.tool_use`/`.tool_result`/`.thinking`, `blk.image.*`/`.document.*`,
-      `tool_result.bytes`/`.max_bytes`, `opaque_bytes`)** (rossoctl/context-guru#TBD). A real new
+      `tool_result.bytes`/`.max_bytes`, `opaque_bytes`)** (rossoctl/context-guru#1724). A real new
       parse of the client/forwarded body: `respfacts`/`schema` had no existing block-shape counter
       for a *request* body (only for a response body), and it is provider-shaped, so
       `accrec.BuildMessageShape(wire, raw)` (`accrec/eventshape.go`) dispatches on `schema.WireFor`'s
