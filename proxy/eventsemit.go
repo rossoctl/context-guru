@@ -8,9 +8,10 @@ import (
 
 // emitEvent sends the structural event stream's accountant.request record (accountant/events,
 // accountant#85), once per request the accountant opened (accBegin), whatever way it ended: priced,
-// unpriced (no billed usage, a rejected status, a multi-round loop, a refused gate), an upstream
-// failure, or a record dropped after a pipeline panic (accDrop). Nil-safe: a no-op when the stream is
-// off (c.events nil) or when accBegin never ran (no session, a /compact call, a server-held history).
+// unpriced (no billed usage, a rejected status, a multi-round loop), an upstream failure, or a
+// record dropped after a pipeline panic (accDrop). Nil-safe: a no-op when the stream is off
+// (c.events nil) or when accBegin never ran (no session, a /compact call, a server-held history, or
+// a request a gate refused before the pipeline — and so accBegin — ever ran).
 //
 // It runs from the two places a request ends, finish (dashboard on) and finishAccountant (dashboard
 // off), after accCompute, so Result is the request's own figure when it has one and nil when it does
@@ -30,10 +31,14 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c.hasInherit {
 		parent = c.inherits
 	}
-	// accThread is set only when the record ended (accEndNow). A record dropped before that still has
-	// the tracker's own thread id from noteThread, when the dashboard capture took one.
+	// accThread is set, to "main" or a real id, only once the record ends (accEndNow) — never to ""
+	// itself, since accrec.ThreadID never returns "". A record dropped before that falls back to the
+	// tracker's own thread id, noted by noteThread earlier in the same Observed callback that opens
+	// the record (proxy.go), so it is already set by the time accBegin — and so accMeta.RequestID —
+	// is. c.thread is "" for the primary thread itself, same as thread.Primary, so the fallback must
+	// still normalize it through accrec.ThreadID rather than skip it as if unset.
 	threadID := c.accThread
-	if threadID == "" && c.thread != "" {
+	if threadID == "" {
 		threadID = accrec.ThreadID(c.thread)
 	}
 	var timing accrec.TimingIn

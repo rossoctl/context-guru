@@ -1443,6 +1443,13 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				// request after the agent's own compaction is found here (thread.Result.AfterCompaction,
 				// #947). It was read off `orig`, the request as the agent sent it.
 				cp.noteThread(th)
+				// ac's own copy (round-2 review on #1710): with the dashboard off, ac is the lean
+				// capture accCapture built, a different value from cp (nil). Without this, a record
+				// accDrop drops before accEnd ever runs carries no thread id at all, and emitEvent's
+				// accrec.ThreadID("") fallback writes the literal "main" — wrong data for a request on
+				// any other thread, not merely absent (E4). Idempotent: when the dashboard is on, ac is
+				// cp, and this repeats the line above harmlessly.
+				ac.noteThread(th)
 				// The savings tracker is told of the request HERE, after the pipeline, and not before
 				// it: the session (tr.Session) is known only once the pipeline has run. accBegin only
 				// notes the client body; accEnd opens the record on another goroutine (issue #1059).

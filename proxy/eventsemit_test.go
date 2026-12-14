@@ -14,6 +14,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	acevents "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
@@ -208,6 +209,57 @@ func TestEmitEventDroppedRecordStillSends(t *testing.T) {
 	c.accDrop()
 	c.emitEvent(Usage{}, false)
 	onlyRecord(t, logger)
+}
+
+// TestEmitEventDroppedRecordBeforeAccEndNowUsesNotedThread is the regression test for round-2
+// review (reviewer 1): a record dropped BEFORE accEndNow ever ran (accThread still "") must fall
+// back to the thread noteThread already set, resolved through accrec.ThreadID — not the literal
+// "main", which is what the lean (dashboard-off) capture's zero-valued accThread would otherwise
+// read as for any thread, right or wrong.
+func TestEmitEventDroppedRecordBeforeAccEndNowUsesNotedThread(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.accThread = "" // accEndNow never ran: this is the state right after accBegin/accDrop, not C1's fixture value
+	c.thread = "sub-1"
+	c.emitEvent(Usage{}, false)
+	subAgentID, ok := attr(onlyRecord(t, logger), "thread.id")
+	if !ok {
+		t.Fatal("thread.id is absent, want present (the noted thread, hashed)")
+	}
+
+	em2, logger2 := newTestEmitter(t)
+	c2 := openedCapture(em2)
+	c2.accThread = accrec.ThreadID("sub-1") // what accEndNow would have set, had it run
+	c2.emitEvent(Usage{}, false)
+	wantID, _ := attr(onlyRecord(t, logger2), "thread.id")
+
+	if subAgentID.AsString() != wantID.AsString() {
+		t.Errorf("thread.id = %q for the dropped record, want %q (the hash of the noted thread, same as a completed record on the same thread)", subAgentID.AsString(), wantID.AsString())
+	}
+}
+
+// TestEmitEventDroppedRecordOnPrimaryThreadUsesMain: the primary thread's id is "" on the wire
+// (thread.Primary), so the fallback must still normalize it to "main" through accrec.ThreadID, not
+// treat "" as "no thread was ever noted" and silently drop the field.
+func TestEmitEventDroppedRecordOnPrimaryThreadUsesMain(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.accThread = ""
+	c.thread = "" // the primary thread's own id
+	c.emitEvent(Usage{}, false)
+	got, ok := attr(onlyRecord(t, logger), "thread.id")
+	if !ok {
+		t.Fatal("thread.id is absent, want present (the primary thread, hashed as \"main\")")
+	}
+
+	em2, logger2 := newTestEmitter(t)
+	c2 := openedCapture(em2) // accThread left at the helper's own "main"
+	c2.emitEvent(Usage{}, false)
+	want, _ := attr(onlyRecord(t, logger2), "thread.id")
+
+	if got.AsString() != want.AsString() {
+		t.Errorf("thread.id = %q for the dropped primary-thread record, want %q (the same hash as a completed main-thread record)", got.AsString(), want.AsString())
+	}
 }
 
 // TestEmitEventErrorKind: a transport failure's kind wins; else 429/529 map from the status; else
