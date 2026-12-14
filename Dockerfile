@@ -7,7 +7,8 @@
 #
 # The image is glibc-based because CGO is enabled below. It also carries a shell +
 # curl for the eval-containers start/health scripts under /opt/gateway.
-FROM golang:1.26 AS build
+# Keep this tag equal to the `toolchain` line in go.mod, so the build does not download Go.
+FROM golang:1.26.12 AS build
 WORKDIR /src
 COPY . .
 ARG VERSION=dev
