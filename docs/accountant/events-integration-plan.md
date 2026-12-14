@@ -113,7 +113,7 @@ below but not started):
       streamed" (E4) when the dashboard is off.
 
 - [x] **C6a — body structure, A-sourced (§6.5 count/bytes/media_bytes/max_bytes, breakpoints,
-      prefix_at_breakpoints, common_prefix)** (rossoctl/context-guru#TBD). The one real blocker
+      prefix_at_breakpoints, common_prefix)** (rossoctl/context-guru#1720). The one real blocker
       checked before scoping C6 ("can `accountant.Body` be read back out of `accrec.Recorder`, or
       does it need a second parse?") resolved in the easy direction: `Recorder.Record` already
       calls `End`, which already builds `Client`/`Forwarded accountant.Body` and each body's own
