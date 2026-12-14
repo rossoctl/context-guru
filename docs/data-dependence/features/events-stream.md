@@ -20,7 +20,6 @@ C2's per-request record (rossoctl/context-guru#1708): David Amid, rossoctl/conte
 request. Sub-plan C3's per-ping and per-signal records (rossoctl/context-guru#1709): David Amid,
 rossoctl/context-guru#1709 (2026-12-14). A ping/signal decision now leaves the machine, not only a
 shutdown snapshot.
-Sub-plan C4 (rossoctl/context-guru#1710) widens C2's record from "every priced request" to
-"every request the accountant opened": an unpriced, rejected or upstream-failed request now also
-leaves the machine, carrying its status and (when known) `resp.error_kind`. This is a further
-behavior change. It needs its own sign-off from the owner before merge.
+Sub-plan C4's record for every opened request, unpriced ones too (rossoctl/context-guru#1710):
+David Amid, rossoctl/context-guru#1710 (2026-12-14). An unpriced, rejected or upstream-failed
+request now also leaves the machine, carrying its status and (when known) `resp.error_kind`.
