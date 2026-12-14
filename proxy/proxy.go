@@ -1480,6 +1480,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 						// R58). The host copies them. Numbers only.
 						Window: accWindow, CompactionPoint: accPoint,
 					}, orig)
+					ac.accCGRemoved = tr.CGSkills.Removed
 				}
 				// Issue #424's RECORD half: stash the PRISTINE body for finish() to scan AFTER this
 				// request has gone upstream — see noteWaitBody's own comment, and dashcapture.go's

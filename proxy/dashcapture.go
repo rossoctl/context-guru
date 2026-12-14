@@ -206,8 +206,12 @@ type capture struct {
 	accServerHeldHistory bool
 	// accNoResult says why no Result was attached when Compute was reached and gave none.
 	accNoResult string
-	// accClient is the body the agent sent, kept for accEnd's envelope diff (envelopeOps).
+	// accClient is the body the agent sent, kept for accEnd's envelope diff (envelopeOps). accRun replaces it
+	// with the same body less the cg-skills lines the request removed, on its own private capture.
 	accClient []byte
+	// accCGRemoved is how many cg-skills lines the request removed: a plain count, noted on the request path.
+	// accRun builds the accountant's client body from it, off the path.
+	accCGRemoved int
 	// accMeta and accOpen are what accBegin noted for accEnd to hand to the accountant's job.
 	accMeta accountant.RequestMeta
 	accOpen bool
