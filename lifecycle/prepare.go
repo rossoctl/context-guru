@@ -65,10 +65,10 @@ type Pre struct {
 	ToolDefer func(tr *apply.Trace, th thread.Result, body []byte) []byte
 	// Done runs at the end with the body that goes upstream, before the effort offer step: the
 	// effort marker is not part of the body the accountant prices, so no operation position
-	// moves. The host closes the savings record.
+	// moves.
 	Done func(th thread.Result, body []byte, tr apply.Trace)
-	// Account runs right after Done, with the same body. A host that opens an accountant record
-	// does it here. client builds, on demand, the client body the accountant must read: Pre.Orig
+	// Account runs right after Done, with the same body. The host closes the savings record here: it
+	// opens the accountant record. client builds, on demand, the client body the accountant must read: Pre.Orig
 	// less the cg-skills lines the request removed (apply.ClientForAccountant). Prepare does no
 	// work on the body until the host calls client, so the host calls it off the request path
 	// (issue #1059). A host never needs its own call to apply.ClientForAccountant.
@@ -117,7 +117,8 @@ type Prepared struct {
 //  7. Pre.Done, then Pre.Account, then the effort offer (Pipeline.EffortOffer): an answered offer becomes a
 //     per-message effort marker. It comes last so every earlier step sees the body without it.
 //
-// Steps 1, 2, 6 and 7 run only when the host rewrites the request (not in observe mode, not bypassed).
+// Steps 1, 2 and 6 run only when the host rewrites the request (not in observe mode, not bypassed).
+// In step 7 only the effort offer is gated that way. Pre.Done and Pre.Account always run.
 // Prepare fails open: a panic in any step, hooks included, gives back Pre.Orig.
 func Prepare(p Pre) *Prepared {
 	out := &Prepared{Body: p.Orig}

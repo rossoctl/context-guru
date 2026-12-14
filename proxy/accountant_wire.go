@@ -15,7 +15,7 @@ import (
 	"github.com/rossoctl/context-guru/thread"
 )
 
-// accBegin notes the body the agent sent (and, in the caller, a plain count of removed cg-skills lines). It does no work: parsing and hashing a large body cost a request
+// accBegin notes the body the agent sent. It does no work: parsing and hashing a large body cost a request
 // milliseconds before it went upstream (issue #1059), so the record is opened by accEnd, off the request
 // path. Nil-safe.
 func (c *capture) accBegin(meta accountant.RequestMeta, client []byte) {
