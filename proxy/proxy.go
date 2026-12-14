@@ -1480,7 +1480,6 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 						// R58). The host copies them. Numbers only.
 						Window: accWindow, CompactionPoint: accPoint,
 					}, orig)
-					ac.accCGRemoved = tr.CGSkills.Removed
 				}
 				// Issue #424's RECORD half: stash the PRISTINE body for finish() to scan AFTER this
 				// request has gone upstream — see noteWaitBody's own comment, and dashcapture.go's
@@ -1535,7 +1534,10 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			// the provider bills the injected tool declarations, so the library's bytes-to-tokens
 			// ratio must count them too. They are appended to `tools`, so no message moves and the
 			// operations' positions stay valid.
-			Done: func(th thread.Result, b []byte, tr apply.Trace) { ac.accEnd(th, b, tr.Ops) },
+			Account: func(th thread.Result, b []byte, tr apply.Trace, client func() []byte) {
+				ac.accClientOf = client
+				ac.accEnd(th, b, tr.Ops)
+			},
 		})
 		if prep.Panic != nil {
 			lg.Error("context-guru: recovered from panic before forward; sending original", "panic", prep.Panic)
