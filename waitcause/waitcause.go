@@ -1050,3 +1050,19 @@ func classifyWake(entries []bschemas.ChatMessage, cl agent.Client) string {
 		return WakeUnknown
 	}
 }
+
+// TeammateMarker and BackgroundFinishMarker are the two textual markers classifyWake itself reads
+// off a text block (teammateMarkerRE / cl.Injected().IsTeammate, and taskNotifMarkerRE /
+// agentMessageFromRE), exported for a caller outside this package that needs exactly these two
+// structural reads and nothing else this package computes — accountant/events' trigger.kind
+// (events.md §6.5.1) separates "a teammate's message" and "a background task's own finish signal"
+// from classifyWake's own, coarser WakeTeammate/WakeBackground classification, which also folds in
+// its own notion of "the last substantive entry" and a tool_result/plain-text priority order that
+// trigger.kind's own rule table does not share. Both are pure text matches; no state, no lock.
+func TeammateMarker(cl agent.Client, text string) bool {
+	return teammateMarkerRE.MatchString(text) || cl.Injected().IsTeammate(text)
+}
+
+func BackgroundFinishMarker(text string) bool {
+	return taskNotifMarkerRE.MatchString(text) || agentMessageFromRE.MatchString(text)
+}

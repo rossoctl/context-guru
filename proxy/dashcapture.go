@@ -259,6 +259,11 @@ type capture struct {
 	// request-path capture by newCapture and on the lean accountant-only capture by accCapture.
 	// emitEvent sends one accountant.request record on it when the request ends.
 	events *events.Emitter
+	// triggers is the Handler's own accrec.TriggerState (Sub-plan C6c), the small per-thread
+	// history trigger.kind's retry/side_call/continuation rules need. Set from h.triggers by both
+	// newCapture and accCapture, same as events; emitEvent's own call is nil-safe when it is nil
+	// (a test capture that does not set it, or a Handler built before h.start ran).
+	triggers *accrec.TriggerState
 	// evSent is true once emitEvent sent this request's record, so a second end path sends none.
 	evSent bool
 	// upErrKind is resp.error_kind for an upstream call that got no response (noteUpstreamErr); "" when
@@ -289,11 +294,12 @@ func (h *Handler) newCapture(r *http.Request, cl agent.Client, provider, route s
 		waits:    h.waits,
 		terminal: h.opts.TerminalTools,
 		savings:  h.savings, pings: h.opts.Pings, metrics: h.opts.MetricsSink, inference: h.opts.InferenceMetrics,
-		observe: tn.Mode == components.ModeObserve,
-		authSub: provider == string(bschemas.Anthropic) && callerIsSubscription(r),
-		hosted:  h.opts.Tenants != nil,
-		timing:  &reqTiming{},
-		events:  h.opts.Events,
+		observe:  tn.Mode == components.ModeObserve,
+		authSub:  provider == string(bschemas.Anthropic) && callerIsSubscription(r),
+		hosted:   h.opts.Tenants != nil,
+		timing:   &reqTiming{},
+		events:   h.opts.Events,
+		triggers: h.triggers,
 	}
 }
 

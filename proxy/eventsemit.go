@@ -33,6 +33,13 @@ import (
 // StructureIn.Shape is present and real on every record this method sends, dropped or not; accEndNow
 // alone sets accForwardedRaw, so StructureOut.Shape alone is genuinely absent (Parsed=false) on such
 // a drop.
+// (Sub-plan C6c) fills trigger.kind/trigger.basis (Host.Trigger): accrec.BuildTriggerInput reads
+// the client body's own last transcript entry and the host's own already-known facts (hasInherit,
+// RequestMeta.Compaction, accClientBody's own cumulative hash), and c.triggers.Classify applies
+// events.md §6.5.1's ordered rule table, consulting and updating the thread's own small stored
+// history (the previous client-body hash, whether the thread ever had tools, the previous
+// response's stop_reason) along the way. trigger.tool_results_by/.tool_errors/.tool_result_bytes/
+// .parallel need a tool key (§6.5.2, tools.decl — a later sub-plan) and stay absent here.
 // Per-section tokens/tokens_basis and Ops stay at their zero value — absent, unknown — until a later
 // sub-plan fills them.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
@@ -75,16 +82,26 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		b := c.sseBuffered
 		sseBuffered = &b
 	}
+	stopReason := accrec.StopReasonKind(wire, usage.StopReason)
 	host := accrec.BuildHostFacts(accrec.RouteIn{
 		Tenant: c.tenant, Project: c.project,
 		Provider: c.provider, ModelRequested: c.model,
 		ClientName: c.agent.Label, ClientVersion: c.agent.Version,
 	}, accrec.ResponseIn{
 		Status: c.status, ErrorKind: errKind,
-		StopReason: accrec.StopReasonKind(wire, usage.StopReason), SSEBuffered: sseBuffered,
+		StopReason: stopReason, SSEBuffered: sseBuffered,
 	}, timing)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
+	triggerKey := accrec.ThreadTriggerKey(c.tenant, c.accMeta.Session, threadID)
+	var bodyHash uint64
+	hasBodyHash := len(c.accClientBody.Pos) > 0
+	if hasBodyHash {
+		bodyHash = c.accClientBody.Pos[len(c.accClientBody.Pos)-1].Hash
+	}
+	triggerIn := accrec.BuildTriggerInput(wire, c.accClient, c.hasInherit, c.accMeta.Compaction != "", 0, bodyHash, hasBodyHash, c.agent)
+	host.Trigger = c.triggers.Classify(triggerKey, triggerIn)
+	c.triggers.RecordStopReason(triggerKey, stopReason)
 	req := events.Request{
 		Meta:      c.accMeta,
 		Thread:    accountant.Thread{ID: threadID, Parent: parent},
