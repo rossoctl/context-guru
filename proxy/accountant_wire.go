@@ -10,12 +10,13 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/thread"
 )
 
-// accBegin notes the body the agent sent. It does no work: parsing and hashing a large body cost a request
+// accBegin notes the body the agent sent (and, in the caller, a plain count of removed cg-skills lines). It does no work: parsing and hashing a large body cost a request
 // milliseconds before it went upstream (issue #1059), so the record is opened by accEnd, off the request
 // path. Nil-safe.
 func (c *capture) accBegin(meta accountant.RequestMeta, client []byte) {
@@ -44,7 +45,7 @@ func (c *capture) accEnd(th thread.Result, forwarded []byte, ops []accountant.Op
 	if c == nil || c.savings == nil || !c.accOpen || c.accJob != nil {
 		return
 	}
-	w := &capture{savings: c.savings, provider: c.provider, pings: c.pings, accClient: c.accClient, accPreDefer: c.accPreDefer, accMeta: c.accMeta,
+	w := &capture{savings: c.savings, provider: c.provider, pings: c.pings, accClient: c.accClient, accCGRemoved: c.accCGRemoved, accPreDefer: c.accPreDefer, accMeta: c.accMeta,
 		route: c.route}
 	job := &accJob{done: make(chan struct{}), w: w}
 	meta, client := c.accMeta, c.accClient
@@ -86,6 +87,10 @@ func (c *capture) accRun(meta accountant.RequestMeta, client []byte, th thread.R
 			c.accDrop()
 		}
 	}()
+	// The client body the accountant reads is the one the agent sent, less the cg-skills lines the request
+	// removed (apply.ClientForAccountant). Built here, off the request path (#1059).
+	client = apply.ClientForAccountant(client, c.accCGRemoved)
+	c.accClient = client
 	c.accReq = c.savings.begin(meta, client)
 	c.accEndNow(th, forwarded, ops)
 }
