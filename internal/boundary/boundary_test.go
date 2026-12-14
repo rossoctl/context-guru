@@ -25,6 +25,10 @@ var hostPackages = []string{
 	"internal/modelinfo/litellm",
 	"models/litellm", // the public facade over internal/modelinfo/litellm (#1251); adds no call of its own
 	"dispatch/dispatchtest",
+	// dispatchhost is the generic send + credential-hold machinery a host shares to implement a
+	// dispatch.Dispatcher (accountant#150 Track B). It sends and holds a credential, so it belongs
+	// here, like dispatch/dispatchtest; its imports_test.go still forbids it from importing a host.
+	"dispatchhost",
 }
 
 // bannedSelectors are the client-side net/http identifiers that make a direct call. http.Header,

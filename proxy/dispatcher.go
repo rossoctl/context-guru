@@ -1,12 +1,8 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"io"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +13,7 @@ import (
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dispatch"
+	"github.com/rossoctl/context-guru/dispatchhost"
 	"github.com/rossoctl/context-guru/keepalive"
 )
 
@@ -44,10 +41,12 @@ type Dispatcher struct {
 	mu   sync.Mutex
 	next uint64
 	held map[dispatch.Ref]*target
-	// incomingByKey indexes the kindIncoming entries in held by their dedupKey, so incoming()
-	// resolves in O(1) instead of scanning every held ref (session and pinned refs included) on
-	// every proxied request.
-	incomingByKey map[string]dispatch.Ref
+	// incomingHolder indexes the kindIncoming entries by their dedup key and owns their idle-TTL
+	// expiry, so incoming() resolves in O(1) instead of scanning every held ref (session and pinned
+	// refs included) on every proxied request. The generic hold-with-TTL mechanism lives in
+	// dispatchhost so the Cortex plugin can share it (accountant#150 Track B); this holder's values
+	// are the Refs whose targets stay in held.
+	incomingHolder *dispatchhost.IdleHolder[string, dispatch.Ref]
 }
 
 type targetKind uint8
@@ -64,10 +63,10 @@ type target struct {
 	auth []credmask.HeldHeader
 	// key is the keep-alive entry a session target belongs to; for tests and debugging only.
 	key keepalive.Key
-	// dedupKey and lastUse are kindIncoming-only: dedupKey groups refs by (base, credential) so
-	// repeated calls for the same caller share one, and lastUse drives IncomingRefTTL expiry.
+	// dedupKey is kindIncoming-only: it groups refs by (base, credential) so repeated calls for
+	// the same caller share one, and it is the key into incomingHolder, which owns the ref's
+	// last-use clock and its IncomingRefTTL expiry.
 	dedupKey string
-	lastUse  time.Time
 }
 
 // NewDispatcher returns an empty Dispatcher sending on a copy of c (nil: a default upstream
@@ -80,8 +79,13 @@ func NewDispatcher(c *http.Client) *Dispatcher {
 		cc.Transport = upstreamTransport(0)
 	}
 	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Dispatcher{client: &cc, now: time.Now, held: map[dispatch.Ref]*target{},
-		incomingByKey: map[string]dispatch.Ref{}}
+	d := &Dispatcher{client: &cc, now: time.Now, held: map[dispatch.Ref]*target{}}
+	// The holder reads d.now() on each call, so a test that reassigns d.now after construction is
+	// honored. The whole hold/send/sweep path runs under d.mu, so the holder needs no lock of its
+	// own.
+	d.incomingHolder = dispatchhost.NewIdleHolder[string, dispatch.Ref](IncomingRefTTL,
+		func() time.Time { return d.now() })
+	return d
 }
 
 func (d *Dispatcher) issueLocked(t *target) dispatch.Ref {
@@ -142,6 +146,13 @@ func (d *Dispatcher) hold(key keepalive.Key, up upstream, reqHeaders http.Header
 func (d *Dispatcher) Release(ref dispatch.Ref) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.dropHeldLocked(ref)
+}
+
+// dropHeldLocked zeroizes and forgets what ref held in the held map. For a swept or expired
+// incoming ref, incomingHolder has already dropped its own entry; this cleans the ref->target
+// side. Called under d.mu, and safe on an unknown Ref.
+func (d *Dispatcher) dropHeldLocked(ref dispatch.Ref) {
 	if t, ok := d.held[ref]; ok {
 		credmask.ZeroHeaders(t.auth)
 		delete(d.held, ref)
@@ -150,75 +161,31 @@ func (d *Dispatcher) Release(ref dispatch.Ref) {
 
 // incoming resolves the ref for a NeedsModel component calling the request's own endpoint and
 // credential (incomingModel). Two calls for the same (base, credential) share one ref and one
-// lastUse clock, via incomingByKey. An idle one expires after IncomingRefTTL: checked here and in
+// last-use clock, via incomingHolder. An idle one expires after IncomingRefTTL: checked here and in
 // Do (both touch the ref directly, so expiring it there is free), and otherwise by sweepIncoming,
 // which the keeper's OnTick drives — the backstop for a ref nothing ever asks about again.
 func (d *Dispatcher) incoming(up upstream, auth http.Header) dispatch.Ref {
-	key := incomingDedupKey(up.base, auth)
-	now := d.now()
+	key := dispatchhost.DedupKey(up.base, auth)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if ref, ok := d.incomingByKey[key]; ok {
-		t := d.held[ref]
-		if now.Sub(t.lastUse) <= IncomingRefTTL {
-			t.lastUse = now
-			return ref
-		}
-		d.dropIncomingLocked(ref, t)
+	if ref, ok := d.incomingHolder.Get(key, d.dropHeldLocked); ok {
+		return ref
 	}
 	ref := d.issueLocked(&target{kind: kindIncoming, up: up, auth: credmask.MaskHeaders(auth),
-		dedupKey: key, lastUse: now})
-	d.incomingByKey[key] = ref
+		dedupKey: key})
+	d.incomingHolder.Put(key, ref)
 	return ref
-}
-
-// dropIncomingLocked removes one kindIncoming entry from both held and incomingByKey. Called
-// under d.mu.
-func (d *Dispatcher) dropIncomingLocked(ref dispatch.Ref, t *target) {
-	credmask.ZeroHeaders(t.auth)
-	delete(d.held, ref)
-	if d.incomingByKey[t.dedupKey] == ref {
-		delete(d.incomingByKey, t.dedupKey)
-	}
 }
 
 // sweepIncoming drops every kindIncoming entry idle past IncomingRefTTL. Driven by the keeper's
 // OnTick (proxy/keepalive.go), so a ref nothing asks about again — the common case: a request
 // whose component never calls the model, or a caller whose key is never reused — is freed on its
-// own instead of surviving for the life of the process.
+// own instead of surviving for the life of the process. The keeper's own clock drives the sweep,
+// so it passes now rather than reading d.now().
 func (d *Dispatcher) sweepIncoming(now time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for key, ref := range d.incomingByKey {
-		if t := d.held[ref]; t != nil && now.Sub(t.lastUse) > IncomingRefTTL {
-			credmask.ZeroHeaders(t.auth)
-			delete(d.held, ref)
-			delete(d.incomingByKey, key)
-		}
-	}
-}
-
-// incomingDedupKey groups by base URL and the exact credential presented, order-independent over
-// header values: two calls differ only if the caller or the destination actually differs.
-func incomingDedupKey(base string, auth http.Header) string {
-	h := sha256.New()
-	h.Write([]byte(base))
-	names := make([]string, 0, len(auth))
-	for name := range auth {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		h.Write([]byte{0})
-		h.Write([]byte(name))
-		vs := append([]string(nil), auth[name]...)
-		sort.Strings(vs)
-		for _, v := range vs {
-			h.Write([]byte{0})
-			h.Write([]byte(v))
-		}
-	}
-	return string(h.Sum(nil))
+	d.incomingHolder.Sweep(now, d.dropHeldLocked)
 }
 
 // AuthHeader is the header a provider credential goes in, in the exact shape incomingModel and
@@ -254,14 +221,13 @@ func (d *Dispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Res
 	d.mu.Lock()
 	t, ok := d.held[req.Ref]
 	if ok && t.kind == kindIncoming {
-		if d.now().Sub(t.lastUse) > IncomingRefTTL {
-			d.dropIncomingLocked(req.Ref, t)
+		// A Do counts as use too, matching IncomingRefTTL's own "without use" wording — otherwise
+		// a detached call that keeps calling Do past 2h since the last incoming() could get
+		// ErrNotHeld partway through a long-running substitute. Get refreshes the last-use on a
+		// live ref and evicts an idle one (dropping its held target), so an expired ref falls
+		// through to ErrNotHeld below.
+		if _, live := d.incomingHolder.Get(t.dedupKey, d.dropHeldLocked); !live {
 			ok = false
-		} else {
-			// A Do counts as use too, matching IncomingRefTTL's own "without use" wording —
-			// otherwise a detached call that keeps calling Do past 2h since the last incoming()
-			// could get ErrNotHeld partway through a long-running substitute.
-			t.lastUse = d.now()
 		}
 	}
 	var up upstream
@@ -281,62 +247,16 @@ func (d *Dispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Res
 	if up.base == "" {
 		return dispatch.Response{}, errNoUpstream
 	}
-	method := req.Method
-	if method == "" {
-		method = http.MethodPost
-	}
-	// The core zeroes req.Body when Do returns, and the transport may still be writing it then, so
-	// the request reads a private copy that is wiped when the transport closes it.
-	body := newWipeReader(req.Body)
-	hreq, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(up.base, "/")+req.Path, body)
-	if err != nil {
-		body.Close()
-		return dispatch.Response{}, err
-	}
-	hreq.ContentLength = int64(len(req.Body))
-	// wipeReader is not *bytes.Reader either, so http.NewRequest cannot infer GetBody from it —
-	// and without GetBody, net/http never retries a write that failed on a reused idle
-	// connection. req.Body is still live here (the core zeroes it only after Do returns), so a
-	// fresh copy for a retry is safe to make on demand.
-	hreq.GetBody = func() (io.ReadCloser, error) { return newWipeReader(req.Body), nil }
-	for name, vs := range req.Header {
-		hreq.Header[name] = append([]string(nil), vs...)
-	}
-	// Unmask as late as possible and wipe the buffer at once. The value becomes a Go string in the
-	// header map, which cannot be overwritten — so this bounds the plaintext to this request
-	// rather than eliminating it.
-	for _, a := range auth {
-		credmask.Mask(a.Val)
-		hreq.Header.Add(a.Name, string(a.Val))
-		credmask.Zero(a.Val)
-	}
-	setUpstreamAuth(hreq.Header, up)
-	resp, err := d.client.Do(hreq)
-	if err != nil {
-		return dispatch.Response{}, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, dispatch.MaxResponseBytes))
-	if err != nil {
-		return dispatch.Response{Status: resp.StatusCode}, err
-	}
-	return dispatch.Response{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: raw}, nil
-}
-
-// wipeReader is a request body over a private copy of the caller's bytes, zeroed on Close. The
-// transport always closes a request body, and only once it has finished reading it.
-type wipeReader struct {
-	*bytes.Reader
-	buf  []byte
-	once sync.Once
-}
-
-func newWipeReader(b []byte) *wipeReader {
-	buf := append([]byte(nil), b...)
-	return &wipeReader{Reader: bytes.NewReader(buf), buf: buf}
-}
-
-func (w *wipeReader) Close() error {
-	w.once.Do(func() { credmask.Zero(w.buf) })
-	return nil
+	// The generic send (build the request, mask/wipe the credential, GetBody for a transport
+	// retry) lives in dispatchhost so the Cortex plugin can share it. Only the host-coupled parts
+	// stay here: the URL this proxy builds from up.base, and setUpstreamAuth, the header hook that
+	// scrubs our own token or injects a server-held key.
+	return dispatchhost.Send(ctx, d.client, dispatchhost.Outgoing{
+		URL:        strings.TrimRight(up.base, "/") + req.Path,
+		Method:     req.Method,
+		Body:       req.Body,
+		Header:     req.Header,
+		Auth:       auth,
+		SetHeaders: func(h http.Header) { setUpstreamAuth(h, up) },
+	})
 }
