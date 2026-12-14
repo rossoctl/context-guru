@@ -1,6 +1,8 @@
 package accrec
 
 import (
+	"time"
+
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/apply"
@@ -16,10 +18,6 @@ func ThreadID(id string) string {
 	}
 	return id
 }
-
-// PingKey is the key the ping store keeps one thread's ping facts under: the session and the
-// thread id as the accountant sees it ("main" for the primary thread).
-func PingKey(session, threadID string) string { return session + "\x00" + threadID }
 
 // PingLookup reads the ping facts a thread's next request takes. A nil store has none.
 type PingLookup interface {
@@ -82,9 +80,9 @@ func EntryFacts(provider bschemas.ModelProvider, model string, forwarded []byte,
 // that can be lowered: a minimum (OpenAI) has no tier. SharedWarm was judged with the asked TTL at the start
 // and is not redone; it matters only when another thread of the session touched the entry.
 //
-// key is the thread's PingKey. It returns lower=true when the caller must set the facts' TTL to 5 minutes
+// key is the thread's PingKey. at is the request's own time: the tier store trims by it. It returns lower=true when the caller must set the facts' TTL to 5 minutes
 // and lower the TTL of every 1h breakpoint of the record with it. The tier store learns from the usage.
-func BilledTTL(tiers *TierStore, key string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64) (lower bool) {
+func BilledTTL(tiers *TierStore, key string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64, at time.Time) (lower bool) {
 	if f.Lifetime != accountant.LifetimeExact || f.TTL <= BaseTTL {
 		return false
 	}
@@ -94,7 +92,7 @@ func BilledTTL(tiers *TierStore, key string, f accountant.EntryFacts, cacheWrite
 	}
 	oneHour := keepalive.HeadLifetimeOneHour(cacheWrite, cacheWrite1h, prev)
 	if cacheWrite > 0 || oneHour {
-		tiers.Set(key, oneHour) // a read-only turn leaves the remembered tier alone
+		tiers.Set(key, oneHour, at) // a read-only turn leaves the remembered tier alone
 	}
 	return !oneHour
 }
