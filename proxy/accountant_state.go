@@ -34,7 +34,7 @@ type lastSaved struct {
 // It syncs the temp file before the rename, so a power loss cannot leave an empty file under the final name.
 // It writes nothing when the bytes equal the last file written.
 func (s *savingsTracker) save(path string) error {
-	data, err := s.SnapshotState()
+	data, err := s.SnapshotState(time.Now())
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func (s *savingsTracker) restore(path string, now time.Time) bool {
 		slog.Warn("accountant: state not restored; starting empty", "path", path, "err", err)
 		return false
 	}
-	res := s.RestoreState(data, age)
+	res := s.RestoreState(data, age, now)
 	if res.ThinkingErr != nil {
 		slog.Warn("accountant: thinking counts not restored", "path", path, "err", res.ThinkingErr)
 	}
