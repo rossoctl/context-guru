@@ -19,7 +19,6 @@ accrec	GateOpsDropped	2	untyped string	"ops_dropped"
 accrec	GateUnpriced	2	untyped string	"unpriced"
 accrec	InteractionComponent	2	untyped string	"interaction"
 accrec	OneHourTTL	3	time.Duration	3600000000000
-accrec	PingStoreMax	3	untyped int	4096
 accrec	RejectedStatus	2	untyped string	"rejected_status"
 accrec	StateEvery	3	time.Duration	60000000000
 accrec	StateMaxAge	3	time.Duration	3600000000000

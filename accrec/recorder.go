@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
@@ -96,6 +97,7 @@ type endedRequest struct {
 	bps    []accountant.Breakpoint
 	facts  accountant.EntryFacts
 	ref    SiblingRef
+	at     time.Time // the request's own time (meta.At), for the tier store's trim
 }
 
 // EndRecord is what End gave EndRequest. The library keeps its record in unexported fields, so a test
@@ -151,9 +153,10 @@ func (s *Recorder) End(req *accountant.Request, th accountant.Thread, forwarded 
 		fwd, bps = accwire.For(forwarded).Parse(forwarded, s.Thinking.Lookup)
 	}
 	var ref SiblingRef
-	facts.SharedWarm, ref = s.Siblings.Enter(meta.Session, th.ID, meta.At, facts.TTL, fwd, bps)
+	// A ping gates the sibling scan: only a thread a ping kept warm can earn a rescue that reads SharedWarm.
+	facts.SharedWarm, ref = s.Siblings.Enter(meta, th.ID, facts.TTL, fwd, bps, facts.PingWindow != "")
 	req.EndRequest(th, fwd, bps, facts)
-	s.Ended.Store(req, endedRequest{thread: th, bps: bps, facts: facts, ref: ref})
+	s.Ended.Store(req, endedRequest{thread: th, bps: bps, facts: facts, ref: ref, at: meta.At})
 	s.Forwarded.Store(req, fwd)
 	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps}
 	if s.OnEnd != nil {
@@ -373,7 +376,11 @@ func (s *Recorder) LowerTTL(req *accountant.Request, session, thread string, f a
 	if req == nil {
 		return f
 	}
-	if BilledTTL(s.Tiers, PingKey(session, thread), f, cacheWrite, cacheWrite1h) {
+	var at time.Time // a request with no End has no time; the tier store then trims it first
+	if v, ok := s.Ended.Load(req); ok {
+		at = v.(endedRequest).at
+	}
+	if BilledTTL(s.Tiers, PingKey(session, thread), f, cacheWrite, cacheWrite1h, at) {
 		f.TTL = BaseTTL
 		req.LowerTTL(BaseTTL)
 		if v, ok := s.Ended.Load(req); ok { // the sibling store holds the 1-hour breakpoints of this request: they live 5 minutes

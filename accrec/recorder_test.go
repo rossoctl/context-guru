@@ -98,7 +98,7 @@ func TestPrice(t *testing.T) {
 	usage := Usage{FreshInput: 10, CacheRead: 100}
 	t.Run("prices and spends the ping facts", func(t *testing.T) {
 		r, pings := NewRecorder(), NewPingStore()
-		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"})
+		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
 		req := recOneRequest(r, 1, ThreadOf("main", "", false))
 		lowered := 0
 		out := r.Price(req, PriceIn{Status: 200, Rounds: 1, Usage: usage, BeforeCompute: func() { lowered++ },
@@ -112,7 +112,7 @@ func TestPrice(t *testing.T) {
 	})
 	t.Run("a rejected status books nothing and keeps the ping facts", func(t *testing.T) {
 		r, pings := NewRecorder(), NewPingStore()
-		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"})
+		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
 		req := recOneRequest(r, 1, ThreadOf("main", "", false))
 		out := r.Price(req, PriceIn{Status: 429, Rounds: 1, Usage: usage, BeforeCompute: func() { t.Fatal("must not run") },
 			Session: "s", Thread: "main", PingWindow: "w1", Pings: pings})
@@ -139,7 +139,7 @@ func TestPrice(t *testing.T) {
 	})
 	t.Run("the host books the result before the rescue counter and the ping-facts drop", func(t *testing.T) {
 		r, pings := NewRecorder(), NewPingStore()
-		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"})
+		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
 		req := recOneRequest(r, 1, ThreadOf("main", "", false))
 		calls := 0
 		r.Price(req, PriceIn{Status: 200, Rounds: 1, Usage: usage, KaPings: 1, Session: "s", Thread: "main", Pings: pings,
@@ -173,14 +173,14 @@ func TestStateRoundTripAndRefusals(t *testing.T) {
 	recOneRequest(r, 1, ThreadOf("main", "", false))
 	req := recOneRequest(r, 2, ThreadOf("main", "", false))
 	r.Compute(req, Usage{FreshInput: 10, CacheRead: 100})
-	data, err := r.SnapshotState()
+	data, err := r.SnapshotState(time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res := NewRecorder().RestoreState(data, time.Minute); !res.Restored || res.Err != nil || res.TooOld {
+	if res := NewRecorder().RestoreState(data, time.Minute, time.Time{}); !res.Restored || res.Err != nil || res.TooOld {
 		t.Fatalf("a fresh snapshot must restore: %+v", res)
 	}
-	if res := NewRecorder().RestoreState(data, StateMaxAge+time.Minute); res.Restored || !res.TooOld {
+	if res := NewRecorder().RestoreState(data, StateMaxAge+time.Minute, time.Time{}); res.Restored || !res.TooOld {
 		t.Fatalf("an old snapshot must be refused as too old: %+v", res)
 	}
 	var f StateFile
@@ -189,10 +189,10 @@ func TestStateRoundTripAndRefusals(t *testing.T) {
 	}
 	f.Version = StateVersion - 1
 	old, _ := json.Marshal(f)
-	if res := NewRecorder().RestoreState(old, time.Minute); res.Restored || res.Err == nil {
+	if res := NewRecorder().RestoreState(old, time.Minute, time.Time{}); res.Restored || res.Err == nil {
 		t.Fatalf("another version must be refused: %+v", res)
 	}
-	if res := NewRecorder().RestoreState([]byte("{not json"), time.Minute); res.Restored || res.Err == nil {
+	if res := NewRecorder().RestoreState([]byte("{not json"), time.Minute, time.Time{}); res.Restored || res.Err == nil {
 		t.Fatalf("a bad file must be refused: %+v", res)
 	}
 }

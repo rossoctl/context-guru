@@ -53,30 +53,30 @@ func TestNoResultWhy(t *testing.T) {
 func TestBilledTTL(t *testing.T) {
 	exact1h := accountant.EntryFacts{TTL: time.Hour, Lifetime: accountant.LifetimeExact}
 	tiers := NewTierStore()
-	if !BilledTTL(tiers, "k", exact1h, 100, 0) {
+	if !BilledTTL(tiers, "k", exact1h, 100, 0, time.Time{}) {
 		t.Error("a write billed at 5m did not lower the TTL")
 	}
 	// A read-only turn keeps the last billed tier: 5m.
-	if !BilledTTL(tiers, "k", exact1h, 0, 0) {
+	if !BilledTTL(tiers, "k", exact1h, 0, 0, time.Time{}) {
 		t.Error("a read-only turn forgot the 5m tier")
 	}
-	if BilledTTL(tiers, "k", exact1h, 100, 100) {
+	if BilledTTL(tiers, "k", exact1h, 100, 100, time.Time{}) {
 		t.Error("a write billed at 1h lowered the TTL")
 	}
 	// A mixed write (a 1-hour head, a 5-minute tail) keeps the 1-hour tier, and a read-only turn after it too.
-	if BilledTTL(tiers, "head", exact1h, 20_157+158, 20_157) {
+	if BilledTTL(tiers, "head", exact1h, 20_157+158, 20_157, time.Time{}) {
 		t.Error("a mixed write lowered the 1-hour head to 5m")
 	}
-	if BilledTTL(tiers, "head", exact1h, 0, 0) {
+	if BilledTTL(tiers, "head", exact1h, 0, 0, time.Time{}) {
 		t.Error("a read-only turn after a mixed write lowered the head")
 	}
-	if BilledTTL(NewTierStore(), "new", exact1h, 0, 0) {
+	if BilledTTL(NewTierStore(), "new", exact1h, 0, 0, time.Time{}) {
 		t.Error("a thread with no earlier write lowered the asked tier")
 	}
-	if BilledTTL(tiers, "k", accountant.EntryFacts{TTL: time.Hour, Lifetime: accountant.LifetimeMinimum}, 100, 0) {
+	if BilledTTL(tiers, "k", accountant.EntryFacts{TTL: time.Hour, Lifetime: accountant.LifetimeMinimum}, 100, 0, time.Time{}) {
 		t.Error("a minimum lifetime has no tier to lower")
 	}
-	if BilledTTL(tiers, "k", accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact}, 100, 0) {
+	if BilledTTL(tiers, "k", accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact}, 100, 0, time.Time{}) {
 		t.Error("a 5m entry has nothing to lower")
 	}
 }
@@ -86,7 +86,7 @@ type sink struct {
 	priced int
 }
 
-func (s *sink) Put(k string, f accountant.PingFacts) { s.put[k] = f }
+func (s *sink) Put(k string, f accountant.PingFacts, _ time.Time) { s.put[k] = f }
 func (s *sink) NotePriced()                          { s.priced++ }
 
 func TestPingSavingsRules(t *testing.T) {
