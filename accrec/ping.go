@@ -13,7 +13,7 @@ import (
 // PingSink keeps the facts of a priced ping for the thread's next real request, and counts the pings priced. The
 // host owns the store. A nil sink is allowed.
 type PingSink interface {
-	Put(key string, f accountant.PingFacts)
+	Put(key string, f accountant.PingFacts, at time.Time)
 	NotePriced()
 }
 
@@ -132,7 +132,7 @@ func PingSavings(r components.KeepAliveReport, st PingSink, calls PingCalls) (re
 		st.NotePriced()
 	}
 	if st != nil {
-		st.Put(PingKey(r.Session, ThreadID(r.Thread)), facts)
+		st.Put(PingKey(r.Session, ThreadID(r.Thread)), facts, time.UnixMilli(r.TS))
 	}
 	return res, true
 }
