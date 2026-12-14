@@ -4,8 +4,18 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/agent/claudecode"
 	"github.com/rossoctl/context-guru/schema"
 )
+
+// eventsBuiltinTools is the host's own allowlist of client-shipped tool names, for
+// tools.decl[].kind="builtin" (events.md §6.5.2, accrec.BuildToolDecls). Only Claude Code's own
+// list exists in this codebase today (agent/claudecode.BuiltinTools); another client's own tools
+// fall through to "custom" rather than guess "builtin" (E1's own safe default). The SAME list is
+// wired into the events.Emitter's own Names.BuiltinTools at construction (eventsexport.go), which
+// decides whether a name may leave in clear at all — this var only feeds Kind, a separate host
+// fact, never that decision.
+var eventsBuiltinTools = claudecode.BuiltinTools
 
 // emitEvent sends the structural event stream's accountant.request record (accountant/events,
 // accountant#85), once per request the accountant opened (accBegin), whatever way it ended: priced,
@@ -38,8 +48,15 @@ import (
 // RequestMeta.Compaction, accClientBody's own cumulative hash), and c.triggers.Classify applies
 // events.md §6.5.1's ordered rule table, consulting and updating the thread's own small stored
 // history (the previous client-body hash, whether the thread ever had tools, the previous
-// response's stop_reason) along the way. trigger.tool_results_by/.tool_errors/.tool_result_bytes/
-// .parallel need a tool key (§6.5.2, tools.decl — a later sub-plan) and stay absent here.
+// response's stop_reason) along the way. (Sub-plan C6d) fills tools.decl/tools.decl_known
+// (Host.ToolDecls/ToolDeclsKnown): accrec.BuildToolDecls reads the client body's own "tools"
+// array, in order, then the forwarded body's for any entry the client did not name (state
+// "added"); its Kind="builtin" check uses eventsBuiltinTools, the same list wired into the
+// Emitter's own Names.BuiltinTools (eventsexport.go) for whether a name leaves in clear at all.
+// BuildTriggerInput now also fills trigger.tool_results_by/.tool_errors/.tool_result_bytes/
+// .parallel, keyed by the raw tool NAME its call_id resolves to — the events module's own
+// encodeTrigger resolves that name to the real tool key against Host.ToolDecls, so this host
+// never computes a tool key itself.
 // Per-section tokens/tokens_basis and Ops stay at their zero value — absent, unknown — until a later
 // sub-plan fills them.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
@@ -102,6 +119,7 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	triggerIn := accrec.BuildTriggerInput(wire, c.accClient, c.hasInherit, c.accMeta.Compaction != "", 0, bodyHash, hasBodyHash, c.agent)
 	host.Trigger = c.triggers.Classify(triggerKey, triggerIn)
 	c.triggers.RecordStopReason(triggerKey, stopReason)
+	host.ToolDecls, host.ToolDeclsKnown = accrec.BuildToolDecls(wire, c.accClient, c.accForwardedRaw, eventsBuiltinTools)
 	req := events.Request{
 		Meta:      c.accMeta,
 		Thread:    accountant.Thread{ID: threadID, Parent: parent},

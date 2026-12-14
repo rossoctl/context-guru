@@ -250,3 +250,95 @@ func TestBuildTriggerInputTeammateMarker(t *testing.T) {
 		t.Errorf("in.Teammate = false, want true")
 	}
 }
+
+func TestBuildTriggerInputToolResultsByName(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"assistant","content":[
+			{"type":"tool_use","id":"tu_1","name":"Read","input":{}},
+			{"type":"tool_use","id":"tu_2","name":"Bash","input":{}}
+		]},
+		{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"tu_1","content":"short"},
+			{"type":"tool_result","tool_use_id":"tu_2","content":"a longer result","is_error":true}
+		]}
+	]}`)
+	in := BuildTriggerInput(schema.WireAnthropic, body, false, false, 0, 0, false, agent.Client{})
+	if in.ToolResultsBy["Read"] != 1 || in.ToolResultsBy["Bash"] != 1 {
+		t.Errorf("in.ToolResultsBy = %+v, want Read=1 Bash=1", in.ToolResultsBy)
+	}
+	if in.ToolErrors == nil || *in.ToolErrors != 1 {
+		t.Errorf("in.ToolErrors = %v, want 1", in.ToolErrors)
+	}
+	want := len("short") + len("a longer result")
+	if in.ToolResultBytes == nil || *in.ToolResultBytes != want {
+		t.Errorf("in.ToolResultBytes = %v, want %d", in.ToolResultBytes, want)
+	}
+	if in.Parallel == nil || !*in.Parallel {
+		t.Errorf("in.Parallel = %v, want true (two calls returned together)", in.Parallel)
+	}
+}
+
+func TestBuildTriggerInputSingleToolResultIsNotParallel(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"Read","input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"ok"}]}
+	]}`)
+	in := BuildTriggerInput(schema.WireAnthropic, body, false, false, 0, 0, false, agent.Client{})
+	if in.Parallel == nil || *in.Parallel {
+		t.Errorf("in.Parallel = %v, want false", in.Parallel)
+	}
+}
+
+func TestBuildTriggerInputToolErrorsAbsentOnChatCompletions(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"Bash","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"c1","content":"ok"}
+	]}`)
+	in := BuildTriggerInput(schema.WireOpenAI, body, false, false, 0, 0, false, agent.Client{})
+	if in.ToolErrors != nil {
+		t.Errorf("in.ToolErrors = %v, want nil (Chat Completions has no is_error signal)", in.ToolErrors)
+	}
+	if in.ToolResultsBy["Bash"] != 1 {
+		t.Errorf("in.ToolResultsBy = %+v, want Bash=1", in.ToolResultsBy)
+	}
+}
+
+func TestBuildTriggerInputOrphanedResultIsLeftOut(t *testing.T) {
+	// A tool_result whose call this body no longer carries (compacted away): left out of the
+	// map rather than keyed by a guess.
+	body := []byte(`{"messages":[
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_missing","content":"ok"}]}
+	]}`)
+	in := BuildTriggerInput(schema.WireAnthropic, body, false, false, 0, 0, false, agent.Client{})
+	if len(in.ToolResultsBy) != 0 {
+		t.Errorf("in.ToolResultsBy = %+v, want empty", in.ToolResultsBy)
+	}
+	if in.ToolResultBytes != nil || in.ToolErrors != nil {
+		t.Errorf("ToolResultBytes/ToolErrors = %v/%v, want nil/nil: no resolvable result", in.ToolResultBytes, in.ToolErrors)
+	}
+}
+
+func TestBuildTriggerInputNoToolResultLeavesTriggerFieldsNil(t *testing.T) {
+	in := BuildTriggerInput(schema.WireAnthropic, []byte(`{"messages":[{"role":"user","content":"hi"}]}`), false, false, 0, 0, false, agent.Client{})
+	if in.ToolResultsBy != nil || in.ToolErrors != nil || in.ToolResultBytes != nil || in.Parallel != nil {
+		t.Errorf("in = %+v, want all four tool-keyed fields nil/empty", in)
+	}
+}
+
+func TestClassifyCarriesToolKeyedFieldsThrough(t *testing.T) {
+	ts := NewTriggerState()
+	by := map[string]int{"Bash": 1}
+	errs, bytes := 1, 42
+	parallel := true
+	got := ts.Classify("k", TriggerInput{
+		AnyToolResult: true, AllToolResult: true,
+		ToolResultsBy: by, ToolErrors: &errs, ToolResultBytes: &bytes, Parallel: &parallel,
+	})
+	if got.Kind != "tool_result" {
+		t.Fatalf("Kind = %q, want tool_result", got.Kind)
+	}
+	if got.ToolResultsBy["Bash"] != 1 || got.ToolErrors == nil || *got.ToolErrors != 1 ||
+		got.ToolResultBytes == nil || *got.ToolResultBytes != 42 || got.Parallel == nil || !*got.Parallel {
+		t.Errorf("Classify did not carry the tool-keyed fields through: %+v", got)
+	}
+}

@@ -127,6 +127,17 @@ type TriggerInput struct {
 	AnyToolResult, AllToolResult, AnyTextOrMedia bool
 	// Teammate / BackgroundFinished are the last entry's own two textual markers.
 	Teammate, BackgroundFinished bool
+	// ToolResultsBy/ToolErrors/ToolResultBytes/Parallel are §6.5.2's tool-keyed trigger fields
+	// (Sub-plan C6d), read off the WHOLE transcript (not just the last entry): ToolResultsBy
+	// counts the last message's own tool_result blocks by the raw tool NAME their call_id
+	// resolves to (the events module's own toolKeyMap, given tools.decl, turns that into the real
+	// tool key -- this package never does). ToolErrors/ToolResultBytes stay nil unless there is at
+	// least one tool_result to measure. Parallel is nil unless the last message holds at least one
+	// tool_result, and then true only when the preceding assistant turn asked for more than one.
+	ToolResultsBy   map[string]int
+	ToolErrors      *int
+	ToolResultBytes *int
+	Parallel        *bool
 }
 
 // Classify applies trigger.kind's ordered rule table (events.md §6.5.1, first match wins) to one
@@ -160,36 +171,41 @@ func (t *TriggerState) Classify(key string, in TriggerInput) events.TriggerFacts
 	}
 	retry = retry || in.RetryCount > 0
 
+	var kind, basis string
 	switch {
 	case retry:
-		basis := "structure"
+		kind, basis = "retry", "structure"
 		if in.RetryCount > 0 {
 			basis = "header"
 		}
-		return events.TriggerFacts{Kind: "retry", Basis: basis}
 	case in.Compaction:
 		// "as the host knows it" (events.md's own Basis column for this row): not a body read of
 		// any kind, so none of structure/header/heuristic fit; the module's own allowlist leaves
 		// "other" as the closest encode of that.
-		return events.TriggerFacts{Kind: "compaction", Basis: "other"}
+		kind, basis = "compaction", "other"
 	case in.HasParent:
-		return events.TriggerFacts{Kind: "subagent_start", Basis: "structure"}
+		kind, basis = "subagent_start", "structure"
 	case !in.HasTools && in.MsgCount <= 2 && hadTools:
-		return events.TriggerFacts{Kind: "side_call", Basis: "heuristic"}
+		kind, basis = "side_call", "heuristic"
 	case in.BackgroundFinished:
-		return events.TriggerFacts{Kind: "background", Basis: "structure"}
+		kind, basis = "background", "structure"
 	case in.Teammate:
-		return events.TriggerFacts{Kind: "teammate", Basis: "structure"}
+		kind, basis = "teammate", "structure"
 	case in.AllToolResult:
-		return events.TriggerFacts{Kind: "tool_result", Basis: "structure"}
+		kind, basis = "tool_result", "structure"
 	case in.AnyTextOrMedia && !in.AnyToolResult:
-		return events.TriggerFacts{Kind: "user_prompt", Basis: "structure"}
+		kind, basis = "user_prompt", "structure"
 	case in.AnyToolResult && in.AnyTextOrMedia:
-		return events.TriggerFacts{Kind: "mixed", Basis: "structure"}
+		kind, basis = "mixed", "structure"
 	case in.LastEntryIsAssistant, prevStopReason == "pause_turn", prevStopReason == "max_tokens":
-		return events.TriggerFacts{Kind: "continuation", Basis: "structure"}
+		kind, basis = "continuation", "structure"
 	default:
-		return events.TriggerFacts{Kind: "other", Basis: "other"}
+		kind, basis = "other", "other"
+	}
+	return events.TriggerFacts{
+		Kind: kind, Basis: basis,
+		ToolResultsBy: in.ToolResultsBy, ToolErrors: in.ToolErrors,
+		ToolResultBytes: in.ToolResultBytes, Parallel: in.Parallel,
 	}
 }
 
@@ -228,7 +244,82 @@ func BuildTriggerInput(wire string, raw []byte, hasParent, compaction bool, retr
 			in.BackgroundFinished = true
 		}
 	}
+	if in.AnyToolResult {
+		buildToolResultTrigger(&in, wire, raw, in.MsgCount-1)
+	}
 	return in
+}
+
+// buildToolResultTrigger fills §6.5.2's tool-keyed trigger fields from the last transcript
+// entry's own tool_result blocks, keyed by the raw tool NAME their call_id resolves to (any
+// result whose call this body does not also carry is left out of the map and the byte/error
+// counts -- a result from a call several turns back a compacted body no longer holds, or a
+// genuinely orphaned one -- rather than keyed by a guessed name). names comes from
+// schema.RequestCalls over the WHOLE body, not just the preceding turn: a dialect that resends
+// the whole transcript keeps every earlier call available, and a call several turns back is still
+// the real source of a result that answers it.
+func buildToolResultTrigger(in *TriggerInput, wire string, raw []byte, lastIdx int) {
+	names := make(map[string]string, 4) // call id -> name
+	var prevCalls int
+	schema.EachRequestCall(wire, raw, func(c schema.RequestCall) {
+		names[c.ID] = c.Name
+		if c.At == lastIdx-1 {
+			prevCalls++
+		}
+	})
+	if lastIdx > 0 {
+		p := prevCalls > 1
+		in.Parallel = &p
+	}
+
+	by := map[string]int{}
+	var errs, bytes int
+	var anyResult bool
+	schema.EachRequestResult(wire, raw, func(r schema.RequestResult) {
+		if r.At != lastIdx {
+			return
+		}
+		name, ok := names[r.CallID]
+		if !ok || name == "" {
+			return
+		}
+		anyResult = true
+		by[name]++
+		bytes += resultBytes(wire, r.Raw)
+		if r.Raw.Get("is_error").Bool() {
+			errs++
+		}
+	})
+	if !anyResult {
+		return
+	}
+	in.ToolResultsBy = by
+	bytesCopy := bytes
+	in.ToolResultBytes = &bytesCopy
+	if wire != schema.WireOpenAI && !schema.IsResponses(wire) {
+		// Anthropic's tool_result blocks are the only shape with an is_error field at all (§6.5.1's
+		// own example). Chat Completions' tool messages and Responses' function_call_output items
+		// have no error signal in the body, so ToolErrors would read as a false "zero errors"
+		// rather than "unknown" -- left nil (E4) on those two wires.
+		errsCopy := errs
+		in.ToolErrors = &errsCopy
+	}
+}
+
+// resultBytes is one tool result's own byte size, the same rule eventshape.go's
+// countToolResultBytes uses (a string payload's own length, or the raw JSON of a structured one),
+// read from whichever field holds a result's payload on each dialect: Anthropic/Chat's "content",
+// Responses' "output".
+func resultBytes(wire string, raw gjson.Result) int {
+	field := "content"
+	if schema.IsResponses(wire) {
+		field = "output"
+	}
+	content := raw.Get(field)
+	if content.Type == gjson.String {
+		return len(content.Str)
+	}
+	return len(content.Raw)
 }
 
 // lastEntryShape classifies ONE transcript entry -- the literal last one, not "last substantive":

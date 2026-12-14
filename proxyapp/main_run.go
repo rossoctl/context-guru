@@ -28,6 +28,7 @@ import (
 	"time"
 
 	acmetrics "github.com/rossoctl/accountant/metrics"
+	"github.com/rossoctl/context-guru/agent/claudecode"
 	"github.com/rossoctl/context-guru/components"
 	_ "github.com/rossoctl/context-guru/components/all"
 	"github.com/rossoctl/context-guru/config"
@@ -775,6 +776,9 @@ func Main(hooks Hooks) {
 		InstanceID:  eventsInstanceIDValue,
 		Kind:        "context-guru",
 		Version:     buildinfo.Version,
+		// Same list proxy/eventsemit.go's eventsBuiltinTools passes to accrec.BuildToolDecls for
+		// Kind="builtin" (Sub-plan C6d): the only one this codebase has today (Claude Code's own).
+		BuiltinTools: claudecode.BuiltinTools,
 	})
 	if err != nil {
 		// Fail open: the event stream is an observability extra, never on the request path, so a
