@@ -186,6 +186,18 @@ below but not started):
       `.tool_result_bytes`/`.parallel` need a tool KEY (§6.5.2: the allowlisted name, else
       `id_hash` of the full declaration) to key the map by — that needs `tools.decl`, C6d below —
       so this PR leaves all four absent rather than build a map keyed by raw, unresolved names.
+      Two round-1 review notes worth stating in plain words, not fixed in code (both named by
+      the PR as accepted, since fixing either needs a bigger change than this sub-plan's scope):
+      `subagent_start`/`side_call` mean "the first request of a thread `c.hasInherit` marked
+      inherited" on this host, which is broader than a literal subagent — a Claude Code title or
+      summary call (a side thread whose content mass inherits the main thread) reads
+      `subagent_start`, not `side_call`, since `side_call` only ever fires on the SAME thread that
+      earlier had tools, and a fresh side thread never has. And `TriggerState`'s history updates
+      (the body hash, `hadTools`, `stop_reason`) run in `emitEvent`, at request END, not start;
+      two requests of one thread can arrive out of order (`accEnd`'s own comment: "usual, not
+      guaranteed"), so under that overlap a retry label or a continuation stop-reason can rarely
+      attach to the wrong request. The field is a heuristic enum on a stream that is off by
+      default; accepted.
 
 ## Sub-plan C, remaining — a closer look at what is left
 
