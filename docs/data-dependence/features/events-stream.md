@@ -23,6 +23,6 @@ shutdown snapshot.
 Sub-plan C4's record for every opened request, unpriced ones too (rossoctl/context-guru#1710):
 David Amid, rossoctl/context-guru#1710 (2026-12-14). An unpriced, rejected or upstream-failed
 request now also leaves the machine, carrying its status and (when known) `resp.error_kind`.
-Sub-plan C5 (rossoctl/context-guru#1711) adds two more fields to that same record,
+Sub-plan C5 (rossoctl/context-guru#1718) adds two more fields to that same record,
 `resp.stop_reason` and `resp.sse_buffered` — also new data leaving the machine, also needing its
 own sign-off.

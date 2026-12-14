@@ -96,7 +96,7 @@ Split into 4 stacked PRs rather than one, to keep each review small:
   - [ ] `Emitter.ForgetThread` is never called; the emitter's own per-thread LRU cap bounds memory,
         so this is a minor, not urgent, follow-up.
 
-- [x] **C5 — `resp.stop_reason`/`resp.sse_buffered`** (rossoctl/context-guru#1711). Two more §6.6
+- [x] **C5 — `resp.stop_reason`/`resp.sse_buffered`** (rossoctl/context-guru#1718). Two more §6.6
       fields, both already sitting on data the request path tracks for other reasons:
       `usage.StopReason` (the provider's own raw terminal-reason text, already read for the
       dashboard row and `waitcause`) and `capture.sseBuffered` (already read for the dashboard
