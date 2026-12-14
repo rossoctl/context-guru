@@ -367,6 +367,9 @@ func Main(hooks Hooks) {
 	// needs yet. A pointer, so the SAME object threaded into `emitter` right now keeps
 	// working once both fields are set.
 	kaKeepAlive := &dashEmitter{pings: proxy.NewPingStore()}
+	// evKeepAlive is the events stream's ping sink (Sub-plan C3): its emitter is set below, once
+	// eventsexport.Start has run, for the same reason kaKeepAlive's own late-bound fields are.
+	evKeepAlive := &eventsKeepAliveSink{}
 	// metrics.Slog is deliberately NOT wired in here any more. It emitted one line per
 	// component plus one per run, at INFO, with no tenant and no session on any of them —
 	// so a busy proxy buried its own request lifecycle, and none of it could be correlated
@@ -378,7 +381,7 @@ func Main(hooks Hooks) {
 	// pipeline's own type assertion (so collapsing it to the bare aggregator would quietly
 	// drop cmdfilter's per-family ledger), and now components.KeepAliveEmitter for the same
 	// reason — see Tee.KeepAlivePing.
-	emitter := metrics.Tee{agg, kaKeepAlive}
+	emitter := metrics.Tee{agg, kaKeepAlive, evKeepAlive}
 	pipe, err := cfg.Build(emitter)
 	if err != nil {
 		log.Fatalf("build pipeline: %v", err)
@@ -778,7 +781,8 @@ func Main(hooks Hooks) {
 		// setup problem must not stop the proxy from serving traffic.
 		slog.Warn("context-guru: events stream is off; the proxy runs without it", "err", err)
 	}
-	defer stopEventsStream(stopEvents) // flush the last records; alongside stopMetrics in the chain
+	defer stopEventsStream(stopEvents)  // flush the last records; alongside stopMetrics in the chain
+	evKeepAlive.em.Store(eventsEmitter) // nil when the stream is off; KeepAlivePing stays a no-op
 	popts := proxy.Options{
 		BaseConfig:    baseConfig,
 		BuildConfig:   buildTenantConfig,

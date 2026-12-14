@@ -71,13 +71,13 @@ func TestCompactRetiresWithoutEndingAndPresenceIsRecordedOnly(t *testing.T) {
 	up := upstream{base: "http://up", path: "/v1/messages"}
 	recordOne(t, k, pol, kaBody, clock.now(), up)
 	for _, kind := range []string{"resume", "clear", "startup", "fork"} {
-		if k.signal("t1", "sess-1", "SessionStart", kind, clock.now()) || k.Stats().Live != 1 {
+		if applied, _ := k.signal("t1", "sess-1", "SessionStart", kind, clock.now()); applied || k.Stats().Live != 1 {
 			t.Fatalf("SessionStart %s acted (live %d)", kind, k.Stats().Live)
 		}
 	}
 	clock.advance(10 * time.Second) // the compaction response takes a while; the hook fires at its end
 	at := clock.now()
-	if !k.signal("t1", "sess-1", "SessionStart", "compact", at) || k.Stats().Live != 0 {
+	if applied, _ := k.signal("t1", "sess-1", "SessionStart", "compact", at); !applied || k.Stats().Live != 0 {
 		t.Fatalf("SessionStart compact left %d entries held", k.Stats().Live)
 	}
 	recordTurn(t, k, pol, kaBody, at.Add(-time.Second), up)
@@ -380,5 +380,60 @@ func TestRawPayloadAndCodexAliasKeepSubagentsOnCompact(t *testing.T) {
 	}
 	if held("a:sub1") {
 		t.Errorf("raw SessionEnd via the alias left the subagent held")
+	}
+}
+
+// Sub-plan C3 of the events integration: /signal emits one accountant.signal record with
+// signal.effect "retired" when the keeper actually dropped entries, "recorded" otherwise.
+func TestSignalEmitsAnEventWithEffect(t *testing.T) {
+	t.Setenv("CONTEXT_GURU_CLIENT_SIGNALS", "on")
+	k, _, clock := testKeeper(t, Limits{})
+	pol := CachePolicy{KeepAlive: true, Idle: 280 * time.Second, MaxPings: 2, MinPrefixTokens: 20000}
+	// scopedClientID prefixes a plain session with "tenant:" (clientsignal.go), so the held entry
+	// must be recorded under "t1:sess-1" to match what /signal actually targets for session "sess-1".
+	tn := &Tenancy{ID: "t1", Cache: pol}
+	rec := httptest.NewRequest(http.MethodPost, "/anthropic/v1/messages", strings.NewReader(""))
+	rec.Header.Set("Authorization", "Bearer sk-caller-secret")
+	up := upstream{base: "http://up", path: "/v1/messages"}
+	k.record(tn, "t1:sess-1", "", clock.now().Add(-time.Second), []byte(kaBody), up, rec, bschemas.Anthropic, "/v1/messages", http.StatusOK, Usage{CacheRead: 48576, CacheWrite: 1200}, true)
+	k.record(tn, "t1:sess-1", "", clock.now(), []byte(kaBody), up, rec, bschemas.Anthropic, "/v1/messages", http.StatusOK, Usage{CacheRead: 48576, CacheWrite: 1200}, true)
+	if k.Stats().Live != 1 {
+		t.Fatalf("setup: %d live, want 1", k.Stats().Live)
+	}
+
+	em, logger := newTestEmitter(t)
+	h := &Handler{keeper: k, limiter: NewLimiter(Limits{}), opts: Options{Events: em}}
+	h.static.Store(&Tenancy{ID: "t1"})
+
+	// A presence event (SessionStart resume) is not applied: nothing to retire.
+	if c := sigPost(h, `{"session":"sess-1","event":"SessionStart","kind":"resume"}`); c != http.StatusNoContent {
+		t.Fatalf("SessionStart resume: %d, want 204", c)
+	}
+	// SessionEnd retires the held entry: signal.effect must be "retired".
+	if c := sigPost(h, `{"session":"sess-1","event":"SessionEnd","kind":"other"}`); c != http.StatusNoContent {
+		t.Fatalf("SessionEnd: %d, want 204", c)
+	}
+
+	recs := logger.all()
+	if len(recs) != 2 {
+		t.Fatalf("got %d emitted signal records, want 2", len(recs))
+	}
+	if got, ok := attr(recs[0], "signal.effect"); !ok || got.AsString() != "recorded" {
+		t.Errorf("resume: signal.effect = %v (ok=%v), want \"recorded\" (nothing to retire)", got, ok)
+	}
+	if got, ok := attr(recs[0], "signal.event"); !ok || got.AsString() != "session_start" {
+		t.Errorf("resume: signal.event = %v (ok=%v), want \"session_start\" (round-1 review finding: the wire name \"SessionStart\" must not reach the record verbatim)", got, ok)
+	}
+	if got, ok := attr(recs[0], "signal.kind"); !ok || got.AsString() != "resume" {
+		t.Errorf("resume: signal.kind = %v (ok=%v), want \"resume\"", got, ok)
+	}
+	if got, ok := attr(recs[1], "signal.effect"); !ok || got.AsString() != "retired" {
+		t.Errorf("SessionEnd: signal.effect = %v (ok=%v), want \"retired\"", got, ok)
+	}
+	if got, ok := attr(recs[1], "signal.event"); !ok || got.AsString() != "session_end" {
+		t.Errorf("SessionEnd: signal.event = %v (ok=%v), want \"session_end\"", got, ok)
+	}
+	if got, ok := attr(recs[1], "signal.kind"); !ok || got.AsString() != "other" {
+		t.Errorf("SessionEnd: signal.kind = %v (ok=%v), want \"other\"", got, ok)
 	}
 }

@@ -93,8 +93,8 @@ type Options struct {
 	// Events, when set, is the structural event stream's emitter (accountant/events, accountant#85,
 	// docs/accountant/events-integration-plan.md). Nil means no events; the zero value of
 	// *events.Emitter is also nil, so an unconfigured host sends nothing. Build it with
-	// eventsexport.Start. This Sub-plan (C) only threads the handle through; nothing calls
-	// Request/Ping/Signal on it yet.
+	// eventsexport.Start. capture.emitEvent calls Request; clientSignal calls Signal;
+	// eventsKeepAliveSink (tee'd into the pipeline's Emitter) calls Ping.
 	Events *events.Emitter
 	// InferenceMetrics, when set, books each finished request into the common inference set. Nil
 	// means off. Build it with NewInferenceMetrics.
