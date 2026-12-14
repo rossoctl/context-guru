@@ -22,7 +22,8 @@ package apply
 // the user chose to remove a skill that was in their context. The automatic removal books none: it takes out
 // what Context Guru itself would have added. If both name the same line, the user's entry runs first and
 // books it, and the automatic step finds nothing left to count. It is counted
-// in Trace.CGSkills.Removed, and the accountant sees no operation for it.
+// in Trace.CGSkills.Removed, and the accountant sees no operation for it. Instead the client body the
+// accountant reads loses the same lines (ClientForAccountant), so the two bodies tie and nothing is booked.
 //
 // # Determinism
 //
@@ -56,6 +57,11 @@ func removeCGSkills(body []byte, pipe *components.Pipeline, wire envelopeAdapter
 	if pipe.Empty() || !wire.cgSkills() || pipe.KeepCGSkills() {
 		return body, 0
 	}
+	return dropCGSkillLines(body, wire)
+}
+
+// dropCGSkillLines is the removal itself, with no config check: every listed cg-skill line goes.
+func dropCGSkillLines(body []byte, wire envelopeAdapter) (out []byte, removed int) {
 	// Every request has no cg-skill, so the cheap byte search comes first: the prefix survives JSON
 	// escaping, and a body without it needs no parse.
 	if !bytes.Contains(body, []byte(cgskills.Prefix)) {
@@ -72,6 +78,34 @@ func removeCGSkills(body []byte, pipe *components.Pipeline, wire envelopeAdapter
 	}
 	out, _, removed, _ = filterSkillListingWithAdapter(body, drop, wire)
 	return out, removed
+}
+
+// ClientForAccountant is the client body as the accountant must read it: the body the agent sent, less the
+// cg-skills lines that removeCGSkills took out of this request (tr.CGSkills.Removed).
+//
+// The accountant ties the client body to the forwarded body by section sizes (the sum check), and it
+// prices each reported change as a saving. The removal of a cg-skill is no saving and no operation reports
+// it, so the two bodies would differ by its bytes and the check would fail. Taking the same lines out of the
+// client body makes the removal part of what the client "sent", as if the agent had not listed them.
+// The accountant books nothing for it, and the pipeline's operations (which ran on the body without the
+// lines) have their sizes against it.
+//
+// Fails open: when the request removed none, or the same removal does not give the same count here, it
+// returns orig. The accountant then sees the old bodies, and the sum check says so as before.
+func ClientForAccountant(orig []byte, tr Trace) (client []byte) {
+	client = orig
+	if tr.CGSkills.Removed <= 0 {
+		return
+	}
+	defer func() {
+		if recover() != nil {
+			client = orig
+		}
+	}()
+	if out, n := dropCGSkillLines(orig, chatEnvelopeAdapter{}); n == tr.CGSkills.Removed {
+		client = out
+	}
+	return
 }
 
 // listing is a parsed skills listing.

@@ -361,3 +361,28 @@ func TestCGSkillsOffMakesNoEdit(t *testing.T) {
 		}
 	}
 }
+
+// ClientForAccountant takes the removed lines out of the client body and nothing else, and returns the
+// body itself when the request removed none or the count differs.
+func TestClientForAccountant(t *testing.T) {
+	body := cgBody(sysPlain, "", cgLineA, otherLine, cgLineB)
+	res := runCG(t, "preset: medium\n", body, false)
+	if res.Trace.CGSkills.Removed != 2 {
+		t.Fatalf("removed = %d, want 2", res.Trace.CGSkills.Removed)
+	}
+	got := apply.ClientForAccountant(body, res.Trace)
+	if cgListed(t, got) != "dataviz" {
+		t.Errorf("client listing = %q, want dataviz", cgListed(t, got))
+	}
+	if !bytes.Equal(got, res.Body) {
+		t.Errorf("client body without the lines differs from the forwarded body of a request with no other edit")
+	}
+	if out := apply.ClientForAccountant(body, apply.Trace{}); !bytes.Equal(out, body) {
+		t.Error("a request that removed none must return the body untouched")
+	}
+	tr := res.Trace
+	tr.CGSkills.Removed = 5
+	if out := apply.ClientForAccountant(body, tr); !bytes.Equal(out, body) {
+		t.Error("a count that differs must return the body untouched")
+	}
+}
