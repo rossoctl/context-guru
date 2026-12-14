@@ -35,8 +35,8 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	// itself, since accrec.ThreadID never returns "". A record dropped before that falls back to the
 	// tracker's own thread id, noted by noteThread earlier in the same Observed callback that opens
 	// the record (proxy.go), so it is already set by the time accBegin — and so accMeta.RequestID —
-	// is. c.thread is "" for the primary thread itself, same as thread.Primary, so the fallback must
-	// still normalize it through accrec.ThreadID rather than skip it as if unset.
+	// is. c.thread is "" for the primary thread itself (thread.Primary's own value), so the fallback
+	// must still normalize it through accrec.ThreadID rather than skip it as if unset.
 	threadID := c.accThread
 	if threadID == "" {
 		threadID = accrec.ThreadID(c.thread)
