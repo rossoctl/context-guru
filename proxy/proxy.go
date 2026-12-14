@@ -1479,7 +1479,8 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 						// The window and C, as the library resolved them for this request (apply.Trace.Limits,
 						// R58). The host copies them. Numbers only.
 						Window: accWindow, CompactionPoint: accPoint,
-					}, apply.ClientForAccountant(orig, tr))
+					}, orig)
+					ac.accCGRemoved = tr.CGSkills.Removed
 				}
 				// Issue #424's RECORD half: stash the PRISTINE body for finish() to scan AFTER this
 				// request has gone upstream — see noteWaitBody's own comment, and dashcapture.go's

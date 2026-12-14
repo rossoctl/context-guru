@@ -370,19 +370,17 @@ func TestClientForAccountant(t *testing.T) {
 	if res.Trace.CGSkills.Removed != 2 {
 		t.Fatalf("removed = %d, want 2", res.Trace.CGSkills.Removed)
 	}
-	got := apply.ClientForAccountant(body, res.Trace)
+	got := apply.ClientForAccountant(body, res.Trace.CGSkills.Removed)
 	if cgListed(t, got) != "dataviz" {
 		t.Errorf("client listing = %q, want dataviz", cgListed(t, got))
 	}
 	if !bytes.Equal(got, res.Body) {
 		t.Errorf("client body without the lines differs from the forwarded body of a request with no other edit")
 	}
-	if out := apply.ClientForAccountant(body, apply.Trace{}); !bytes.Equal(out, body) {
+	if out := apply.ClientForAccountant(body, 0); !bytes.Equal(out, body) {
 		t.Error("a request that removed none must return the body untouched")
 	}
-	tr := res.Trace
-	tr.CGSkills.Removed = 5
-	if out := apply.ClientForAccountant(body, tr); !bytes.Equal(out, body) {
-		t.Error("a count that differs must return the body untouched")
+	if out := apply.ClientForAccountant(body, 5); !bytes.Equal(out, body) {
+		t.Error("fewer lines than the request removed must return the body untouched")
 	}
 }

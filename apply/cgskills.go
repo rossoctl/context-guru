@@ -81,7 +81,10 @@ func dropCGSkillLines(body []byte, wire envelopeAdapter) (out []byte, removed in
 }
 
 // ClientForAccountant is the client body as the accountant must read it: the body the agent sent, less the
-// cg-skills lines that removeCGSkills took out of this request (tr.CGSkills.Removed).
+// cg-skills lines that removeCGSkills took out of this request (Trace.CGSkills.Removed, passed as removed).
+//
+// Only the chat wire: removed is above 0 only there (envelopeAdapter.cgSkills is false on the Responses
+// wire), so the chat adapter is the right reader whenever this does any work.
 //
 // The accountant ties the client body to the forwarded body by section sizes (the sum check), and it
 // prices each reported change as a saving. The removal of a cg-skill is no saving and no operation reports
@@ -90,11 +93,15 @@ func dropCGSkillLines(body []byte, wire envelopeAdapter) (out []byte, removed in
 // The accountant books nothing for it, and the pipeline's operations (which ran on the body without the
 // lines) have their sizes against it.
 //
-// Fails open: when the request removed none, or the same removal does not give the same count here, it
-// returns orig. The accountant then sees the old bodies, and the sum check says so as before.
-func ClientForAccountant(orig []byte, tr Trace) (client []byte) {
+// A user's own `skill__cg-skills:<name>` in toolfilter's `remove` takes a line out before the automatic step, so
+// this finds more lines than removed. All of them go from the client body: the user's own removal is no more
+// reported to the accountant than the automatic one (see the skill listing note in the PR), and the request
+// ties. Fewer lines than removed is a mismatch.
+//
+// Fails open: when the request removed none, or this finds fewer lines than it removed, it returns orig. The accountant then sees the old bodies, and the sum check says so as before.
+func ClientForAccountant(orig []byte, removed int) (client []byte) {
 	client = orig
-	if tr.CGSkills.Removed <= 0 {
+	if removed <= 0 {
 		return
 	}
 	defer func() {
@@ -102,7 +109,7 @@ func ClientForAccountant(orig []byte, tr Trace) (client []byte) {
 			client = orig
 		}
 	}()
-	if out, n := dropCGSkillLines(orig, chatEnvelopeAdapter{}); n == tr.CGSkills.Removed {
+	if out, n := dropCGSkillLines(orig, chatEnvelopeAdapter{}); n >= removed {
 		client = out
 	}
 	return
