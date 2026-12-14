@@ -58,7 +58,8 @@ decision (keep for a future view-side consumer, or remove) once C is done.
 
 ## Sub-plan C — HostFacts fill, Ping, Signal
 
-Split into 4 stacked PRs rather than one, to keep each review small:
+Split into stacked PRs rather than one, to keep each review small (C1-C5 built, C6-C8 scoped
+below but not started):
 
 - [x] **C1 — wiring** (rossoctl/context-guru#1707, approved round 1, zero findings, no behavior
       change). Threads `events.Emitter` through `proxy.Options`/`capture`/the lean
@@ -91,8 +92,9 @@ Split into 4 stacked PRs rather than one, to keep each review small:
         no value that fits it (not in scope; left out deliberately, not an oversight).
   - [ ] No ping is ever sent with `outcome: refused`: no call site reports a refusal decision yet.
   - [ ] `Client`/`Forwarded` body fingerprints, `ClientBP`/`ForwardBP`, `Ops`, request structure,
-        trigger, tool declarations, `resp.stop_reason`/blocks, cost, cache-host, ops-host, the CG
+        trigger, tool declarations, response blocks, cost, cache-host, ops-host, the CG
         engine group and plugins are still unfilled on `HostFacts` — left for a later sub-plan.
+        (`resp.stop_reason` was filled by C5, below.)
   - [ ] `Emitter.ForgetThread` is never called; the emitter's own per-thread LRU cap bounds memory,
         so this is a minor, not urgent, follow-up.
 

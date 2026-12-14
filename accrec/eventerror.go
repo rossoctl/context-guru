@@ -12,8 +12,9 @@ import (
 // ResponseIn carries the §6.6 Response facts a host knows when the request ends: the status sent
 // to the client, resp.error_kind when the request failed, resp.stop_reason (Sub-plan C5), and
 // resp.sse_buffered. ErrorKind/StopReason are "" when not known; SSEBuffered is nil when the
-// request was never streamed. The events module then writes no attribute for any of them (E4:
-// absent is unknown).
+// request was never streamed, or when the dashboard is off (observeSSE runs on the dashboard
+// capture alone, so the dashboard-off path never learns it, even for a streamed request). The
+// events module then writes no attribute for any of them (E4: absent is unknown).
 type ResponseIn struct {
 	Status      int
 	ErrorKind   string
