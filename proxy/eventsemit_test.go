@@ -493,23 +493,28 @@ func TestEmitEventMessageShapeEndToEnd(t *testing.T) {
 	}
 }
 
-// TestEmitEventMessageShapeDroppedRecordIsAbsent (Sub-plan C6b): unlike the A-sourced body counts
-// (body.in.*.count, a known pre-existing gap: see docs/data-dependence/features/events-stream.md),
-// a dropped record's message shape (an H-sourced, Parsed-gated field) is genuinely absent, not a
-// false zero: accForwardedRaw/accClient's own parse only runs on bytes accEndNow actually had, and
-// BuildMessageShape on a nil/empty body returns Parsed=false, which the events module encodes as
-// nothing at all.
-func TestEmitEventMessageShapeDroppedRecordIsAbsent(t *testing.T) {
+// TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded (Sub-plan C6b, round-1
+// review fix): the two sides are not symmetric on a record dropped between accBegin and accEndNow.
+// accBegin sets accClient in the same statement as accMeta (the field emitEvent's own guard
+// requires), so every record this method ever sends — dropped or not — has a real accClient, and
+// StructureIn.Shape is present and real on it. accForwardedRaw is set only by accEndNow, which never
+// ran on a drop, so StructureOut.Shape alone is genuinely absent (Parsed=false, which the events
+// module encodes as nothing at all) — unlike C6a's body.out.*.count fields, which read as a false
+// zero in the same case (a known, documented, pre-existing gap).
+func TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded(t *testing.T) {
 	em, logger := newTestEmitter(t)
-	c := openedCapture(em) // accEndNow never ran: accClient/accForwardedRaw stay nil, as on a drop
+	c := openedCapture(em)
+	c.accClient = anthropicRequest("claude-3") // accBegin's own precondition: set whenever accMeta is
+	// accForwardedRaw left nil: accEndNow never ran, as on a drop
+
 	c.emitEvent(Usage{}, false)
 
 	r := onlyRecord(t, logger)
-	if _, ok := attr(r, "body.in.msg.user"); ok {
-		t.Error(`"body.in.msg.user" is present on a record with no captured body, want absent`)
+	if v, ok := attr(r, "body.in.msg.user"); !ok || v.AsInt64() != 2 {
+		t.Errorf("body.in.msg.user = %v (present %v), want 2 (accClient is always set once accMeta is)", v, ok)
 	}
-	if _, ok := attr(r, "body.in.blk.text"); ok {
-		t.Error(`"body.in.blk.text" is present on a record with no captured body, want absent`)
+	if _, ok := attr(r, "body.out.msg.user"); ok {
+		t.Error(`"body.out.msg.user" is present with no forwarded body captured, want absent`)
 	}
 }
 
