@@ -194,7 +194,6 @@ func (c *capture) accCompute(usage Usage, usageOK bool) (accountant.Result, bool
 			// The metrics are booked before the rescue counter and the ping-facts drop, as they always were.
 			AfterCompute: func(res accountant.Result) {
 				c.observeMetrics(res, usage.accrec().Accountant(), int(usage.Output))
-				c.emitEvent(res, usage)
 			},
 			Session: c.accMeta.Session, Thread: c.accThread, KaPings: c.kaPings, PingWindow: c.accPingWindow, Pings: c.pings,
 		})
@@ -251,6 +250,8 @@ func (c *capture) finishAccountant(usage Usage, usageOK bool) {
 	failOpenAccountant("finish", func() {
 		defer func() { c.savings.drop(c.accReq) }() // a closure: accReq is set by the join in accCompute
 		c.accCompute(usage, usageOK)
+		// After accCompute, so the record carries the figure when there is one (emitEvent).
+		failOpenAccountant("events", func() { c.emitEvent(usage, usageOK) })
 		c.runDeferBook()
 		if usageOK && !c.rejected() {
 			c.savings.recordThinking(usage.Thinking)

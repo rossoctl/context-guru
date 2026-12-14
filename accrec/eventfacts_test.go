@@ -10,7 +10,7 @@ func TestBuildHostFactsFillsIdentityRouteAndResponse(t *testing.T) {
 		Tenant: "acme", Project: "proj1",
 		Provider: "anthropic", ModelRequested: "claude-3",
 		ClientName: "claude-code", ClientVersion: "2.1.0",
-	}, 200, TimingIn{})
+	}, ResponseIn{Status: 200}, TimingIn{})
 
 	if got.Identity.TenantHash != "acme" || got.Identity.ProjectHash != "proj1" {
 		t.Errorf("Identity = %+v, want Tenant/Project passed through raw", got.Identity)
@@ -21,6 +21,16 @@ func TestBuildHostFactsFillsIdentityRouteAndResponse(t *testing.T) {
 	}
 	if got.Response.Status != 200 {
 		t.Errorf("Response.Status = %d, want 200", got.Response.Status)
+	}
+	if got.Response.ErrorKind != nil {
+		t.Errorf("Response.ErrorKind = %q, want nil (absent, E4) when no failure is known", *got.Response.ErrorKind)
+	}
+}
+
+func TestBuildHostFactsSetsErrorKindWhenKnown(t *testing.T) {
+	got := BuildHostFacts(RouteIn{}, ResponseIn{Status: 502, ErrorKind: "upstream_refused"}, TimingIn{})
+	if got.Response.ErrorKind == nil || *got.Response.ErrorKind != "upstream_refused" {
+		t.Errorf("Response.ErrorKind = %v, want upstream_refused", got.Response.ErrorKind)
 	}
 }
 

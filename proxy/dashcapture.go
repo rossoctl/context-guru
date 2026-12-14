@@ -237,8 +237,13 @@ type capture struct {
 	timing *reqTiming
 	// events is the structural event stream's emitter (Options.Events; nil = off). Set on the
 	// request-path capture by newCapture and on the lean accountant-only capture by accCapture.
-	// Nothing calls Request/Ping/Signal on it yet; a later sub-plan emits from accCompute.
+	// emitEvent sends one accountant.request record on it when the request ends.
 	events *events.Emitter
+	// evSent is true once emitEvent sent this request's record, so a second end path sends none.
+	evSent bool
+	// upErrKind is resp.error_kind for an upstream call that got no response (noteUpstreamErr); "" when
+	// the upstream answered or the request never went upstream.
+	upErrKind string
 }
 
 // newCapture starts a capture for one request, or returns nil when the dashboard
@@ -870,6 +875,8 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 		}
 	})
 	endAcc()
+	// After accCompute, so the record carries the figure when there is one; once, whatever way the request ended.
+	failOpenAccountant("events", func() { c.emitEvent(usage, usageOK) })
 	failOpenAccountant("finished", func() { c.savings.finished(c, usage, usageOK) })
 	c.runDeferBook() // recovers its own panic and books the request as unpriced
 	// Fail open (#1510): a panic in the price steps costs the row's figures only; the row is still recorded.

@@ -28,10 +28,11 @@ type RouteIn struct {
 // not listed here is left at its zero value, which the events module's own E4 rule ("absent is
 // unknown", not "false" or "zero") treats as legitimately not-yet-known, not wrong data — this is
 // a deliberately partial first fill. See Sub-plan C2's PR body for what is not wired yet: route
-// dialect/host-hash/params, response error/stop-reason/blocks, body structure, trigger, tool
-// decls, cost, cache-host, ops-host, the CG engine group and plugins.
-func BuildHostFacts(route RouteIn, status int, timing TimingIn) events.HostFacts {
-	return events.HostFacts{
+// dialect/host-hash/params, response stop-reason/blocks, body structure, trigger, tool decls,
+// cost, cache-host, ops-host, the CG engine group and plugins. resp.error_kind is filled from
+// resp.ErrorKind when it is not "" (Sub-plan C4).
+func BuildHostFacts(route RouteIn, resp ResponseIn, timing TimingIn) events.HostFacts {
+	hf := events.HostFacts{
 		Identity: events.IdentityFacts{
 			TenantHash:  route.Tenant,
 			ProjectHash: route.Project,
@@ -44,9 +45,14 @@ func BuildHostFacts(route RouteIn, status int, timing TimingIn) events.HostFacts
 		},
 		Timing: buildTimingFacts(timing),
 		Response: events.ResponseFacts{
-			Status: status,
+			Status: resp.Status,
 		},
 	}
+	if resp.ErrorKind != "" {
+		kind := resp.ErrorKind
+		hf.Response.ErrorKind = &kind
+	}
+	return hf
 }
 
 // buildTimingFacts maps reqTiming's raw instants onto events.md §6.4's exact anchor pairs:
