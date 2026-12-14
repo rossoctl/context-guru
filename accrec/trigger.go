@@ -129,11 +129,14 @@ type TriggerInput struct {
 	Teammate, BackgroundFinished bool
 	// ToolResultsBy/ToolErrors/ToolResultBytes/Parallel are §6.5.2's tool-keyed trigger fields
 	// (Sub-plan C6d), read off the WHOLE transcript (not just the last entry): ToolResultsBy
-	// counts the last message's own tool_result blocks by the raw tool NAME their call_id
-	// resolves to (the events module's own toolKeyMap, given tools.decl, turns that into the real
-	// tool key -- this package never does). ToolErrors/ToolResultBytes stay nil unless there is at
-	// least one tool_result to measure. Parallel is nil unless the last message holds at least one
-	// tool_result, and then true only when the preceding assistant turn asked for more than one.
+	// counts the trailing RUN of result entries ending at the last one (one entry on Anthropic,
+	// which puts every result of a turn in one message; several consecutive entries on Chat/
+	// Responses, one per call_id) by the raw tool NAME each result's call_id resolves to (the
+	// events module's own toolKeyMap, given tools.decl, turns that into the real tool key -- this
+	// package never does). ToolErrors/ToolResultBytes stay nil unless at least one result in the
+	// run resolves to a name. Parallel is never nil once this method runs, but true only when BOTH
+	// halves of events.md §6.5.1's rule hold: the assistant turn before the run asked for more
+	// than one tool call, AND this request resolves more than one result together in the run.
 	ToolResultsBy   map[string]int
 	ToolErrors      *int
 	ToolResultBytes *int
@@ -250,47 +253,77 @@ func BuildTriggerInput(wire string, raw []byte, hasParent, compaction bool, retr
 	return in
 }
 
-// buildToolResultTrigger fills §6.5.2's tool-keyed trigger fields from the last transcript
-// entry's own tool_result blocks, keyed by the raw tool NAME their call_id resolves to (any
-// result whose call this body does not also carry is left out of the map and the byte/error
-// counts -- a result from a call several turns back a compacted body no longer holds, or a
-// genuinely orphaned one -- rather than keyed by a guessed name). names comes from
-// schema.RequestCalls over the WHOLE body, not just the preceding turn: a dialect that resends
-// the whole transcript keeps every earlier call available, and a call several turns back is still
-// the real source of a result that answers it.
+// buildToolResultTrigger fills §6.5.2's tool-keyed trigger fields from the trailing RUN of
+// result entries ending at lastIdx -- not lastIdx alone. On Anthropic every result of one turn
+// shares a single message (one index: lastIdx), so the run is trivially that one entry, same as
+// before. On Chat Completions and the Responses API each result is its OWN transcript entry (one
+// `role:"tool"` message per call_id, one `function_call_output` item per call), so a parallel
+// turn's results span several consecutive indices; stopping at lastIdx alone undercounted
+// tool_results_by/.tool_result_bytes and always read prevCalls off a result entry, never the
+// assistant turn that issued the calls (round-1 review, both reviewers).
+//
+// The run is the maximal suffix of indices, walking back from lastIdx, at which
+// schema.EachRequestResult reports at least one result. The calls that asked for these results are
+// found the same way, walking back from just before the run starts: on Anthropic and Chat
+// Completions one assistant turn's whole call set shares one transcript index, so this is just
+// that one entry (not lastIdx-1, which a run's own trailing entries all equal); on the Responses
+// API each function_call is its own item, so a turn's calls can span several consecutive indices.
+// Parallel is true only when both halves of events.md §6.5.1's rule hold: that run of calls holds
+// more than one, AND this request resolves more than one result together in the result run.
+//
+// Every result whose call this body does not also carry is left out of the map and the byte/error
+// counts (a call several turns back a compacted body no longer holds, or a genuinely orphaned
+// result) rather than keyed by a guessed name. names comes from schema.EachRequestCall over the
+// WHOLE body, not just the preceding turn: a dialect that resends the whole transcript keeps every
+// earlier call available, and a call several turns back is still the real source of a result that
+// answers it.
 func buildToolResultTrigger(in *TriggerInput, wire string, raw []byte, lastIdx int) {
 	names := make(map[string]string, 4) // call id -> name
-	var prevCalls int
+	callsAt := map[int]int{}            // transcript index -> number of calls at it
 	schema.EachRequestCall(wire, raw, func(c schema.RequestCall) {
 		names[c.ID] = c.Name
-		if c.At == lastIdx-1 {
-			prevCalls++
-		}
+		callsAt[c.At]++
 	})
-	if lastIdx > 0 {
-		p := prevCalls > 1
-		in.Parallel = &p
+
+	resultsAt := map[int][]schema.RequestResult{}
+	schema.EachRequestResult(wire, raw, func(r schema.RequestResult) {
+		resultsAt[r.At] = append(resultsAt[r.At], r)
+	})
+
+	runStart := lastIdx
+	for runStart > 0 && len(resultsAt[runStart-1]) > 0 {
+		runStart--
 	}
 
 	by := map[string]int{}
-	var errs, bytes int
-	var anyResult bool
-	schema.EachRequestResult(wire, raw, func(r schema.RequestResult) {
-		if r.At != lastIdx {
-			return
+	var errs, bytes, resolved int
+	for idx := runStart; idx <= lastIdx; idx++ {
+		for _, r := range resultsAt[idx] {
+			name, ok := names[r.CallID]
+			if !ok || name == "" {
+				continue
+			}
+			resolved++
+			by[name]++
+			bytes += resultBytes(wire, r.Raw)
+			if r.Raw.Get("is_error").Bool() {
+				errs++
+			}
 		}
-		name, ok := names[r.CallID]
-		if !ok || name == "" {
-			return
-		}
-		anyResult = true
-		by[name]++
-		bytes += resultBytes(wire, r.Raw)
-		if r.Raw.Get("is_error").Bool() {
-			errs++
-		}
-	})
-	if !anyResult {
+	}
+
+	// The calls that asked for this run's results: on Anthropic and Chat Completions one assistant
+	// turn's whole tool_calls/tool_use set shares one transcript index, so this loop runs once; on
+	// the Responses API each function_call is its own item/index, so the calls of one turn can span
+	// several consecutive indices just before the run starts.
+	var prevCalls int
+	for idx := runStart - 1; idx >= 0 && callsAt[idx] > 0; idx-- {
+		prevCalls += callsAt[idx]
+	}
+	p := prevCalls > 1 && resolved > 1
+	in.Parallel = &p
+
+	if resolved == 0 {
 		return
 	}
 	in.ToolResultsBy = by

@@ -325,6 +325,82 @@ func TestBuildTriggerInputNoToolResultLeavesTriggerFieldsNil(t *testing.T) {
 	}
 }
 
+// TestBuildTriggerInputChatCompletionsParallelBothReturned pins round-1 review's fix (both
+// reviewers): Chat Completions puts one result per role:"tool" message, so a parallel pair's
+// results span two trailing indices, not one. Both results must be counted and Parallel must be
+// true.
+func TestBuildTriggerInputChatCompletionsParallelBothReturned(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"assistant","tool_calls":[
+			{"id":"c1","type":"function","function":{"name":"Read","arguments":"{}"}},
+			{"id":"c2","type":"function","function":{"name":"Bash","arguments":"{}"}}
+		]},
+		{"role":"tool","tool_call_id":"c1","content":"short"},
+		{"role":"tool","tool_call_id":"c2","content":"a longer result"}
+	]}`)
+	in := BuildTriggerInput(schema.WireOpenAI, body, false, false, 0, 0, false, agent.Client{})
+	if in.ToolResultsBy["Read"] != 1 || in.ToolResultsBy["Bash"] != 1 {
+		t.Errorf("in.ToolResultsBy = %+v, want Read=1 Bash=1", in.ToolResultsBy)
+	}
+	want := len("short") + len("a longer result")
+	if in.ToolResultBytes == nil || *in.ToolResultBytes != want {
+		t.Errorf("in.ToolResultBytes = %v, want %d", in.ToolResultBytes, want)
+	}
+	if in.Parallel == nil || !*in.Parallel {
+		t.Errorf("in.Parallel = %v, want true (two calls returned together)", in.Parallel)
+	}
+}
+
+// TestBuildTriggerInputChatCompletionsParallelOneOfTwoReturned pins the second half of the rule:
+// a parallel call pair with only one result back so far is NOT "returned together".
+func TestBuildTriggerInputChatCompletionsParallelOneOfTwoReturned(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"assistant","tool_calls":[
+			{"id":"c1","type":"function","function":{"name":"Read","arguments":"{}"}},
+			{"id":"c2","type":"function","function":{"name":"Bash","arguments":"{}"}}
+		]},
+		{"role":"tool","tool_call_id":"c1","content":"short"}
+	]}`)
+	in := BuildTriggerInput(schema.WireOpenAI, body, false, false, 0, 0, false, agent.Client{})
+	if in.Parallel == nil || *in.Parallel {
+		t.Errorf("in.Parallel = %v, want false: only one of the two results is back", in.Parallel)
+	}
+}
+
+// TestBuildTriggerInputResponsesParallelBothReturned mirrors the Chat case on the Responses wire,
+// where each function_call_output is also its own input item.
+func TestBuildTriggerInputResponsesParallelBothReturned(t *testing.T) {
+	body := []byte(`{"input":[
+		{"type":"function_call","call_id":"c1","name":"Read","arguments":"{}"},
+		{"type":"function_call","call_id":"c2","name":"Bash","arguments":"{}"},
+		{"type":"function_call_output","call_id":"c1","output":"short"},
+		{"type":"function_call_output","call_id":"c2","output":"a longer result"}
+	]}`)
+	in := BuildTriggerInput(schema.WireResponses, body, false, false, 0, 0, false, agent.Client{})
+	if in.ToolResultsBy["Read"] != 1 || in.ToolResultsBy["Bash"] != 1 {
+		t.Errorf("in.ToolResultsBy = %+v, want Read=1 Bash=1", in.ToolResultsBy)
+	}
+	if in.Parallel == nil || !*in.Parallel {
+		t.Errorf("in.Parallel = %v, want true (two calls returned together)", in.Parallel)
+	}
+}
+
+// TestBuildTriggerInputAnthropicOneOfTwoReturnedIsNotParallel pins the second half of the rule on
+// Anthropic too: a parallel call pair with only one tool_result block back is not "together".
+func TestBuildTriggerInputAnthropicOneOfTwoReturnedIsNotParallel(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"assistant","content":[
+			{"type":"tool_use","id":"tu_1","name":"Read","input":{}},
+			{"type":"tool_use","id":"tu_2","name":"Bash","input":{}}
+		]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"ok"}]}
+	]}`)
+	in := BuildTriggerInput(schema.WireAnthropic, body, false, false, 0, 0, false, agent.Client{})
+	if in.Parallel == nil || *in.Parallel {
+		t.Errorf("in.Parallel = %v, want false: only one of the two results is back", in.Parallel)
+	}
+}
+
 func TestClassifyCarriesToolKeyedFieldsThrough(t *testing.T) {
 	ts := NewTriggerState()
 	by := map[string]int{"Bash": 1}

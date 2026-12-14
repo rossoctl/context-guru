@@ -4,8 +4,9 @@ import (
 	"strings"
 
 	"github.com/rossoctl/accountant/events"
-	"github.com/rossoctl/context-guru/agent/claudecode"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/schema"
+	"github.com/rossoctl/context-guru/tooldefer"
 	"github.com/tidwall/gjson"
 )
 
@@ -31,16 +32,18 @@ const mcpToolPrefix = "mcp__"
 // body has no "tools" field at all: that is simply a request that declared none, the normal case,
 // not an unparsed one.
 //
-// builtinTools is the host's own allowlist of client-shipped tool names, used ONLY for Kind
-// (events.md says kind is H, and "ships with a client" is a host fact distinct from whether the
-// events module leaves the name in clear, which is Names.BuiltinTools at Emitter construction --
-// the two lists should be the same data, passed to two different places, never guessed twice).
-func BuildToolDecls(wire string, clientRaw, forwardedRaw []byte, builtinTools []string) (decls []events.ToolDecl, known bool) {
+// A nil forwardedRaw (a pipeline panic before accEndNow ran, accDrop -- proxy/proxy.go's own
+// "the original goes upstream" fail-open) is not "every client tool was removed": the client's
+// own body, tools included, is what went upstream. BuildToolDecls reads that case as State "sent"
+// for every client-declared tool, not "removed" (the lib has no presence flag; "sent" is the
+// honest fact the fail-open path guarantees, not a guess).
+func BuildToolDecls(wire string, clientRaw, forwardedRaw []byte) (decls []events.ToolDecl, known bool) {
 	if !gjson.ValidBytes(clientRaw) {
 		return nil, false
 	}
 	known = true
 	clientArr := gjson.GetBytes(clientRaw, "tools").Array()
+	forwardDropped := forwardedRaw == nil
 	forwardedArr := gjson.GetBytes(forwardedRaw, "tools").Array()
 
 	forwardedByName := make(map[string]gjson.Result, len(forwardedArr))
@@ -52,7 +55,7 @@ func BuildToolDecls(wire string, clientRaw, forwardedRaw []byte, builtinTools []
 
 	seen := make(map[string]bool, len(clientArr))
 	for _, t := range clientArr {
-		name, schemaJSON, kind, search := toolDeclShape(wire, t, builtinTools)
+		name, schemaJSON, kind, search := toolDeclShape(wire, t)
 		if name == "" {
 			continue // an entry this host cannot name at all: never key it by a guess
 		}
@@ -61,14 +64,19 @@ func BuildToolDecls(wire string, clientRaw, forwardedRaw []byte, builtinTools []
 			Name: name, SchemaJSON: schemaJSON, Kind: kind, Search: search,
 			Bytes: len(t.Raw),
 		}
-		if f, ok := forwardedByName[name]; ok {
-			if f.Get("defer_loading").Bool() {
-				d.State = "deferred"
+		switch {
+		case forwardDropped:
+			d.State = "sent"
+		default:
+			if f, ok := forwardedByName[name]; ok {
+				if f.Get("defer_loading").Bool() {
+					d.State = "deferred"
+				} else {
+					d.State = "sent"
+				}
 			} else {
-				d.State = "sent"
+				d.State = "removed"
 			}
-		} else {
-			d.State = "removed"
 		}
 		decls = append(decls, d)
 	}
@@ -77,7 +85,7 @@ func BuildToolDecls(wire string, clientRaw, forwardedRaw []byte, builtinTools []
 		if name == "" || seen[name] {
 			continue
 		}
-		_, schemaJSON, kind, search := toolDeclShape(wire, f, builtinTools)
+		_, schemaJSON, kind, search := toolDeclShape(wire, f)
 		decls = append(decls, events.ToolDecl{
 			Name: name, SchemaJSON: schemaJSON, Kind: kind, Search: search,
 			Bytes: len(f.Raw), State: "added",
@@ -117,23 +125,25 @@ func toolDeclName(wire string, t gjson.Result) string {
 // type is not "function") chooses its own behavior by type, not a schema the client wrote, so it
 // has no SchemaJSON and always gets kind "other" -- never "custom", since the client did not
 // define it, and never "builtin"/"mcp", which are about names a CLIENT ships or installs.
-func toolDeclShape(wire string, t gjson.Result, builtinTools []string) (name, schemaJSON, kind string, search bool) {
+func toolDeclShape(wire string, t gjson.Result) (name, schemaJSON, kind string, search bool) {
+	var typ string
 	switch {
 	case wire == schema.WireOpenAI:
 		fn := t.Get("function")
 		name, schemaJSON = fn.Get("name").Str, fn.Get("parameters").Raw
 	case schema.IsResponses(wire):
-		if typ := t.Get("type").Str; typ != "" && typ != "function" {
-			return typ, "", "other", strings.Contains(typ, "search")
+		if typ = t.Get("type").Str; typ != "" && typ != "function" {
+			name = typ
+			return name, "", "other", isToolSearch(wire, name, typ)
 		}
 		name, schemaJSON = t.Get("name").Str, t.Get("parameters").Raw
 	default: // Anthropic, and Bedrock/Vertex/gateway/other
-		if typ := t.Get("type").Str; typ != "" && typ != "custom" {
+		if typ = t.Get("type").Str; typ != "" && typ != "custom" {
 			name = t.Get("name").Str
 			if name == "" {
 				name = typ
 			}
-			return name, "", "other", strings.Contains(typ, "search")
+			return name, "", "other", isToolSearch(wire, name, typ)
 		}
 		name, schemaJSON = t.Get("name").Str, t.Get("input_schema").Raw
 	}
@@ -143,20 +153,29 @@ func toolDeclShape(wire string, t gjson.Result, builtinTools []string) (name, sc
 	switch {
 	case strings.HasPrefix(name, mcpToolPrefix):
 		kind = "mcp"
-	case isAllowlistedTool(name, builtinTools):
+	case (agent.Client{}).IsBuiltinTool(name):
 		kind = "builtin"
 	default:
 		kind = "custom"
 	}
-	search = name == claudecode.ToolSearch
-	return name, schemaJSON, kind, search
+	return name, schemaJSON, kind, isToolSearch(wire, name, typ)
 }
 
-func isAllowlistedTool(name string, builtinTools []string) bool {
-	for _, n := range builtinTools {
-		if n == name {
-			return true
-		}
+// isToolSearch reports whether a declaration is a tool-search tool (events.md §6.5.2's own
+// definition): a provider's server tool of a tool-search type, the client's own tool search, or
+// the host's own (tooldefer adds one of two, depending on wire: ClientSearchName on Chat/
+// Responses function-shaped tools, or SearchName/SearchType, the Anthropic provider-hosted
+// bm25 search, on Anthropic). It does not match a provider's unrelated search tool (a web
+// search is not a tool search): only an exact type or name, never a substring.
+func isToolSearch(wire, name, typ string) bool {
+	switch {
+	case schema.IsResponses(wire) && typ == "tool_search":
+		return true
+	case name == tooldefer.ClientSearchName:
+		return true
+	case name == tooldefer.SearchName && typ == tooldefer.SearchType:
+		return true
+	default:
+		return (agent.Client{}).IsToolSearch(name)
 	}
-	return false
 }
