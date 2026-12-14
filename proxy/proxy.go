@@ -30,6 +30,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/events"
 	acmetrics "github.com/rossoctl/accountant/metrics"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/adjudicate"
@@ -89,6 +90,12 @@ type Options struct {
 	// MetricsSink, when set, receives each priced request for the push metrics (R46: it must only
 	// add to in-memory counters). Nil means no metrics. Build it with NewMetricsSink.
 	MetricsSink acmetrics.Observer
+	// Events, when set, is the structural event stream's emitter (accountant/events, accountant#85,
+	// docs/accountant/events-integration-plan.md). Nil means no events; the zero value of
+	// *events.Emitter is also nil, so an unconfigured host sends nothing. Build it with
+	// eventsexport.Start. This Sub-plan (C) only threads the handle through; nothing calls
+	// Request/Ping/Signal on it yet.
+	Events *events.Emitter
 	// InferenceMetrics, when set, books each finished request into the common inference set. Nil
 	// means off. Build it with NewInferenceMetrics.
 	InferenceMetrics  *InferenceMetrics

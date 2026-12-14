@@ -11,6 +11,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/events"
 	acmetrics "github.com/rossoctl/accountant/metrics"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
@@ -234,6 +235,10 @@ type capture struct {
 	// accCapture. The accountant job's own private capture (accountant_wire.go, not accCapture's)
 	// does not allocate it and is not covered by this field.
 	timing *reqTiming
+	// events is the structural event stream's emitter (Options.Events; nil = off). Set on the
+	// request-path capture by newCapture and on the lean accountant-only capture by accCapture.
+	// Nothing calls Request/Ping/Signal on it yet; a later sub-plan emits from accCompute.
+	events *events.Emitter
 }
 
 // newCapture starts a capture for one request, or returns nil when the dashboard
@@ -263,6 +268,7 @@ func (h *Handler) newCapture(r *http.Request, cl agent.Client, provider, route s
 		authSub: provider == string(bschemas.Anthropic) && callerIsSubscription(r),
 		hosted:  h.opts.Tenants != nil,
 		timing:  &reqTiming{},
+		events:  h.opts.Events,
 	}
 }
 
