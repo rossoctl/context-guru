@@ -48,8 +48,8 @@ type siblingSession struct {
 }
 
 // siblingEntry is a thread's last request. ttl is the lifetime that request's entry has. A breakpoint that
-// asks for 1 hour lives 1 hour, whatever ttl says (bpLife). prev is the entry this one replaced, one level
-// deep: a request that fails gives the thread its earlier entry back.
+// asks for 1 hour or 5 minutes lives that long, whatever ttl says (bpLife). prev is the entry this one
+// replaced, one level deep: a request that fails gives the thread its earlier entry back.
 type siblingEntry struct {
 	at   time.Time
 	fwd  accountant.Body
@@ -60,9 +60,14 @@ type siblingEntry struct {
 }
 
 // bpLife is how long the cache entry that ends at breakpoint bp lives, counted from its request's start.
+// Mirrors the engine's own segTTL rule (internal/engine/compute.go): "1h" and "5m" are explicit
+// cases, and anything else (including "") falls back to the entry's own ttl.
 func (e siblingEntry) bpLife(bp accountant.Breakpoint) time.Duration {
-	if bp.TTL == "1h" {
+	switch bp.TTL {
+	case "1h":
 		return OneHourTTL
+	case "5m":
+		return 5 * time.Minute
 	}
 	return e.ttl
 }

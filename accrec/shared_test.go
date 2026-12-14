@@ -133,6 +133,20 @@ func TestSharedWarmSiblingBilledAtFiveMinutes(t *testing.T) {
 	}
 }
 
+// A breakpoint that asks for 5 minutes lives exactly 5 minutes, even when its entry's own ttl is
+// longer (1 hour): a reader 8 minutes later gets no credit for it. bpLife used to special-case only
+// "1h" and fall back to the entry's own ttl for everything else, so a "5m" breakpoint on a 1-hour
+// entry rode the full hour instead of expiring at 5 minutes (context-guru#1715).
+func TestSharedWarmFiveMinuteBreakpointExpiresAtFiveMinutes(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	fiveMin := []accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionSystem, Index: 0}, TTL: "5m"}}
+	s := NewSiblingStore()
+	s.Enter("s1", "sub", t0, time.Hour, sharedBody("x"), fiveMin)
+	if got := s.SharedWarm("s1", "main", t0.Add(8*time.Minute), time.Hour, sharedBody("x"), nil); got != nil {
+		t.Fatalf("SharedWarm %v at 8m past a 5m breakpoint, want nil", *got)
+	}
+}
+
 // The state file keeps the store: an exported store, imported into a new one, gives the same answer. The import keeps
 // the bounds of the live store.
 func TestSiblingStoreExportImport(t *testing.T) {
