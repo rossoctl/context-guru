@@ -36,8 +36,8 @@ sign-off. Sub-plan C6c
 (rossoctl/context-guru#1727) adds `trigger.kind`/`trigger.basis` described above — one enum
 classifying why the client sent this request, derived from message shape and a small amount of
 new per-thread history, never message text — a further behavior change, needing its own sign-off.
-Sub-plan C6d (rossoctl/context-guru#1731) adds `tools.decl` and fills `trigger`'s own tool-keyed
-fields described below — a tool's id (a hash of its name and schema, never the schema itself) and
+Sub-plan C6d (rossoctl/context-guru#1730) adds `tools.decl` and fills `trigger`'s own tool-keyed
+fields described above — a tool's id (a hash of its name and schema, never the schema itself) and
 its kind/state/bytes/search always leave the machine, but its name only when it is in the client's
 own built-in allowlist (an MCP or custom tool's name is chosen by a user or server and never leaves
 in clear) — a further behavior change, needing its own sign-off.
