@@ -9,6 +9,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/thread"
@@ -67,6 +68,7 @@ func (c *capture) accWait() {
 	<-job.done
 	c.accJob = nil
 	c.accReq, c.accThread, c.accPingWindow, c.accFacts = job.w.accReq, job.w.accThread, job.w.accPingWindow, job.w.accFacts
+	c.inherits, c.hasInherit = job.w.inherits, job.w.hasInherit
 	if job.w.accNoResult != "" {
 		c.accNoResult = job.w.accNoResult
 	}
@@ -96,6 +98,7 @@ func (c *capture) accEndNow(th thread.Result, forwarded []byte, ops []accountant
 	// Set before the record runs, so a panic inside it still leaves the thread named, as it always did.
 	c.accThread = accrec.ThreadID(th.ID)
 	parent, hasParent := th.InheritsFrom()
+	c.inherits, c.hasInherit = parent, hasParent // copied back by accWait for events.Request.Thread (Sub-plan C2)
 	out := c.savings.Record(c.accReq, accrec.RecordIn{
 		Meta: c.accMeta, Client: c.accClient, PreDefer: c.accPreDefer, Forwarded: forwarded, Ops: ops,
 		ThreadID: th.ID, Parent: parent, HasParent: hasParent,
@@ -156,7 +159,10 @@ func (c *capture) accBilledTTL(u Usage) {
 // a lean capture that holds only what the accountant reads, so the accountant runs on every request (#1451). It is
 // nil when the handler has no savings tracker. The lean capture has no recorder: finish sends it to
 // finishAccountant, and no dashboard code runs on it.
-func (h *Handler) accCapture(cp *capture, start time.Time, provider, route string, tn *Tenancy) *capture {
+// cl and project are the same facts newCapture would have set on cp (agent.Client, the directory
+// the agent was started in): the accountant's lean capture needs them too, since Sub-plan C2 (the
+// events stream) reads tenant/agent/project off whichever capture it runs on, dashboard on or off.
+func (h *Handler) accCapture(cp *capture, start time.Time, provider, route string, tn *Tenancy, cl agent.Client, project string) *capture {
 	if cp != nil {
 		return cp
 	}
@@ -164,7 +170,8 @@ func (h *Handler) accCapture(cp *capture, start time.Time, provider, route strin
 		return nil
 	}
 	return &capture{pricer: h.opts.Prices, route: route, provider: provider, start: start, savings: h.savings, accMu: new(sync.Mutex),
-		pings: h.opts.Pings, metrics: h.opts.MetricsSink, observe: tn.Mode == components.ModeObserve, timing: &reqTiming{}, events: h.opts.Events}
+		pings: h.opts.Pings, metrics: h.opts.MetricsSink, observe: tn.Mode == components.ModeObserve, timing: &reqTiming{}, events: h.opts.Events,
+		tenant: tn.ID, agent: cl, project: project}
 }
 
 // accCompute joins the accountant's job and prices the request once, then books the metrics. It is idempotent: the
@@ -187,6 +194,7 @@ func (c *capture) accCompute(usage Usage, usageOK bool) (accountant.Result, bool
 			// The metrics are booked before the rescue counter and the ping-facts drop, as they always were.
 			AfterCompute: func(res accountant.Result) {
 				c.observeMetrics(res, usage.accrec().Accountant(), int(usage.Output))
+				c.emitEvent(res, usage)
 			},
 			Session: c.accMeta.Session, Thread: c.accThread, KaPings: c.kaPings, PingWindow: c.accPingWindow, Pings: c.pings,
 		})

@@ -1343,8 +1343,15 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		if cp != nil {
 			cp.start = capStart // one moment for the dashboard row and the accountant's At
 		}
+		// Which PROJECT this request belongs to — the directory the agent was started in, stated
+		// in the prompt. Off the pristine body too: a pipeline that compacts the environment
+		// block would otherwise make the project vanish on the requests it acted on. Computed once,
+		// read by cp.noteProject below and by the lean accountant capture (events.Request.Host).
+		project := apply.ProjectFor(provider, body)
 		// ac is what the accountant runs on: cp, or a lean capture when the dashboard is off (#1451).
-		ac := h.accCapture(cp, capStart, string(provider), up.path, tn)
+		// cl and project are the same facts newCapture set on cp, so a request-path event (Sub-plan
+		// C2) carries them whether or not the dashboard is on.
+		ac := h.accCapture(cp, capStart, string(provider), up.path, tn, cl, project)
 		// §6.4 timing (reqtiming.go): hand the raw request-start and body-read instants to the
 		// capture. ac is the capture the accountant keeps; cp is the same object when the dashboard
 		// is on, a lean one otherwise. Nil-safe when no accountant is configured.
@@ -1355,10 +1362,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		// The request's own metadata (effort, thinking, sampling, tool_choice, shape),
 		// read from the PRISTINE body in one pass before the pipeline touches it.
 		cp.noteMeta(reqfacts.MetaFromBody(body))
-		// Which PROJECT this request belongs to — the directory the agent was started in, stated
-		// in the prompt. Off the pristine body too: a pipeline that compacts the environment
-		// block would otherwise make the project vanish on the requests it acted on.
-		cp.noteProject(apply.ProjectFor(provider, body))
+		cp.noteProject(project)
 		// Which tools, MCP servers and skills the request DECLARED, and which its last turn
 		// called — off the same pristine body, memoized by declaration-set digest.
 		wire := schema.WireFor(string(provider), api)
