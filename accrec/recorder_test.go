@@ -344,3 +344,31 @@ func TestARewriteFromANewSweepCutIsNotChargedToARepeatedFold(t *testing.T) {
 		})
 	}
 }
+
+// End scans for siblings only when a ping kept the thread warm (#188): it passes PingWindow != "" to
+// SiblingStore.Enter. A request with no ping gets no SharedWarm, a pinged one gets the sibling's prefix.
+func TestEndGatesTheSiblingScanOnAPing(t *testing.T) {
+	shared := func(window string) *accountant.Position {
+		r := NewRecorder()
+		m0, _ := recMsg("user", "first")
+		m1, _ := recMsg("assistant", strings.Repeat("shared answer ", 100))
+		body := recBody(m0, m1)
+		a := r.Begin(recMeta(1, "s"), body)
+		r.End(a, ThreadOf("a", "", false), body, nil, recFacts)
+		b := r.Begin(recMeta(2, "s"), body)
+		facts := recFacts
+		facts.PingWindow = window
+		r.End(b, ThreadOf("b", "", false), body, nil, facts)
+		v, ok := r.Ended.Load(b)
+		if !ok {
+			t.Fatal("request b is not in Ended")
+		}
+		return v.(endedRequest).facts.SharedWarm
+	}
+	if got := shared(""); got != nil {
+		t.Errorf("no ping: SharedWarm %+v, want nil", got)
+	}
+	if got := shared("w1"); got == nil {
+		t.Error("a ping kept the thread warm and a sibling holds the prefix: SharedWarm is nil")
+	}
+}

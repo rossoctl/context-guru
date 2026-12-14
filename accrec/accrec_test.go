@@ -87,7 +87,7 @@ type sink struct {
 }
 
 func (s *sink) Put(k string, f accountant.PingFacts, _ time.Time) { s.put[k] = f }
-func (s *sink) NotePriced()                          { s.priced++ }
+func (s *sink) NotePriced()                                       { s.priced++ }
 
 func TestPingSavingsRules(t *testing.T) {
 	r := components.KeepAliveReport{Session: "s", Thread: "", Model: "m", Status: 200, CacheRead: 100,
