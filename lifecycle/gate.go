@@ -8,6 +8,13 @@ const (
 	GateOversizeBypass = "oversize_bypass"
 )
 
+// OversizeCompactionLimit is the body size, in bytes, above which an agent compaction request
+// bypasses the pipeline (32 MiB). The pipeline costs about 0.35 s and 140 MiB of allocation per MiB
+// on the request path, and a transcript that large would not keep a warm cache anyway.
+// A host passes it as the limit of CompactionGate. A host may use the same value as its inbound
+// body cap, but the bypass rule is this one.
+const OversizeCompactionLimit int64 = 32 << 20
+
 // CompactionGate decides what the agent's own compaction request does to the bypass flag.
 //
 // Only the bypass header (headerBypass) bypasses. The agent's compaction request goes through the

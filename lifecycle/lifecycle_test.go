@@ -39,6 +39,18 @@ func TestCompactionGate(t *testing.T) {
 	}
 }
 
+func TestOversizeCompactionLimit(t *testing.T) {
+	if OversizeCompactionLimit != 32<<20 {
+		t.Fatalf("OversizeCompactionLimit = %d, want 32 MiB", OversizeCompactionLimit)
+	}
+	if by, gate := CompactionGate(false, true, int(OversizeCompactionLimit), OversizeCompactionLimit); by || gate != GateDetected {
+		t.Errorf("at the limit: got (%v, %q), want (false, %q)", by, gate, GateDetected)
+	}
+	if by, gate := CompactionGate(false, true, int(OversizeCompactionLimit)+1, OversizeCompactionLimit); !by || gate != GateOversizeBypass {
+		t.Errorf("over the limit: got (%v, %q), want (true, %q)", by, gate, GateOversizeBypass)
+	}
+}
+
 func TestObservingAndEnforcing(t *testing.T) {
 	if !Observing(components.ModeObserve, false) || Observing(components.ModeObserve, true) || Observing(components.ModeSync, false) {
 		t.Error("Observing: only an unbypassed observe request is observed")

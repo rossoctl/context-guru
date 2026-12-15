@@ -445,6 +445,7 @@ kvcache	TTLSourceObserved	2	untyped string	"observed"
 kvcache	TTLSourceUnknown	2	untyped string	"unknown"
 lifecycle	GateDetected	2	untyped string	"detected"
 lifecycle	GateOversizeBypass	2	untyped string	"oversize_bypass"
+lifecycle	OversizeCompactionLimit	3	int64	33554432
 modes	DefaultMaxKeys	3	untyped int	4096
 modes	DefaultMaxQueue	3	untyped int	256
 modes	DefaultWorkers	3	untyped int	1
