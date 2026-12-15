@@ -256,7 +256,11 @@ func Inject(wire string, provider bschemas.ModelProvider, pipe *components.Pipel
 
 // InjectTools is Inject with a mode for the adjudication tool. adjudicate.InjectNever injects no
 // adjudication tool. Nothing else reads the tool: the accountant op, the stray-call repair and
-// the stream filter all key on a tool that is present in the body.
+// the stream filter all key on a tool that is present in the body. The sweep's prefixed ask
+// (cheapmodel.CompletePrefixed) also keeps the tools array, so it sees the tool only when it is there.
+//
+// The mode is a host constant, fixed per config like pipeline membership. Flipping it in the middle
+// of a session changes the tools array, so it invalidates the cached prefix from position zero.
 func InjectTools(wire string, provider bschemas.ModelProvider, pipe *components.Pipeline, injectExpand, injectAdjudicate string, storePersists bool, body []byte) []byte {
 	im := injectExpand
 	if im == "" {

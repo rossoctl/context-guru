@@ -82,6 +82,12 @@ const ToolName = "context_guru_adjudicate"
 
 // Injection modes for the tool, as expand.InjectAuto and expand.InjectNever are for the expand
 // tool. "" means InjectAuto. A host with no handler for the tool uses InjectNever.
+//
+// Only InjectNever is checked. Any other value, including a misspelling, means InjectAuto.
+//
+// A host that sets InjectNever while it runs extract_llm_sweep turns off the ViaTool path of the
+// sweep's own ask. The ask then falls back to prose-only parsing. The table at the top of this file
+// measured 58.3% unusable replies without the tool and 9.1% with it.
 const (
 	InjectAuto  = "auto"
 	InjectNever = "never"
