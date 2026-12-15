@@ -80,6 +80,13 @@ func NoteAnsweredInBand(n int) {
 // tell at a glance which tools the proxy injected and which the client owns.
 const ToolName = "context_guru_adjudicate"
 
+// Injection modes for the tool, as expand.InjectAuto and expand.InjectNever are for the expand
+// tool. "" means InjectAuto. A host with no handler for the tool uses InjectNever.
+const (
+	InjectAuto  = "auto"
+	InjectNever = "never"
+)
+
 // StrayAnswer is what a stray call from the AGENT gets. The model does call an advertised tool it was
 // told to leave alone -- directly observed with context_guru_expand, which a run called at step 2 --
 // and the client cannot execute a tool the proxy injected, so it answers something like

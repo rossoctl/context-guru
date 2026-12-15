@@ -35,6 +35,9 @@ type Pre struct {
 	EffortStore effortoffer.KV
 	// InjectExpand is the expand injection mode ("" means expand.InjectAuto).
 	InjectExpand string
+	// InjectAdjudicate is the adjudication tool injection mode ("" means adjudicate.InjectAuto).
+	// adjudicate.InjectNever turns the injection off, for a host that has no handler for the tool.
+	InjectAdjudicate string
 	// Orig is the request as the agent sent it. Prepare forwards it when a step panics.
 	Orig []byte
 	// MakeThreadOf builds the thread resolver of the request (thread.Tracker.ResolveSession bound to
@@ -191,7 +194,7 @@ func Prepare(p Pre) *Prepared {
 			p.Settled(tr, added)
 		}
 		if enforce {
-			body = Inject(p.Wire, p.Provider, p.Pipe, p.InjectExpand, p.Store.Persists(), body)
+			body = InjectTools(p.Wire, p.Provider, p.Pipe, p.InjectExpand, p.InjectAdjudicate, p.Store.Persists(), body)
 			if p.ToolDefer != nil {
 				body = p.ToolDefer(&tr, th, body)
 				// ToolDefer may append to tr.Ops. Nothing else changes tr after Apply, so this is the only refresh.
@@ -248,6 +251,13 @@ func Prepare(p Pre) *Prepared {
 // must not carry an extra tool. The adjudication tool is gated on pipeline membership and the
 // provider, both byte-stable under one config, so the tools array never flaps from turn to turn.
 func Inject(wire string, provider bschemas.ModelProvider, pipe *components.Pipeline, injectExpand string, storePersists bool, body []byte) []byte {
+	return InjectTools(wire, provider, pipe, injectExpand, adjudicate.InjectAuto, storePersists, body)
+}
+
+// InjectTools is Inject with a mode for the adjudication tool. adjudicate.InjectNever injects no
+// adjudication tool. Nothing else reads the tool: the accountant op, the stray-call repair and
+// the stream filter all key on a tool that is present in the body.
+func InjectTools(wire string, provider bschemas.ModelProvider, pipe *components.Pipeline, injectExpand, injectAdjudicate string, storePersists bool, body []byte) []byte {
 	im := injectExpand
 	if im == "" {
 		im = expand.InjectAuto
@@ -255,7 +265,7 @@ func Inject(wire string, provider bschemas.ModelProvider, pipe *components.Pipel
 	if im != expand.InjectAuto || pipe.HasOffload() {
 		body, _ = expand.Inject(wire, im, body, storePersists)
 	}
-	if (provider == bschemas.Anthropic || schema.IsResponses(wire) || wire == schema.WireOpenAI) && pipe.Has("extract_llm_sweep") {
+	if injectAdjudicate != adjudicate.InjectNever && (provider == bschemas.Anthropic || schema.IsResponses(wire) || wire == schema.WireOpenAI) && pipe.Has("extract_llm_sweep") {
 		body, _ = adjudicate.Inject(wire, body)
 	}
 	return body
