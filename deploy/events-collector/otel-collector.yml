@@ -1,0 +1,113 @@
+# OpenTelemetry Collector for the events pipeline (contrib build; `clickhouseexporter` and
+# `bearertokenauth` are not in the core build).
+#
+# One shared collector for both hosts (Cortex and context-guru): each exports accountant#85
+# events (`accountant.request`/`.ping`/`.signal`/`.stats`) over OTLP/HTTP to the SAME endpoint.
+# This is unlike deploy/central/ (one receiver PER proxy, a `proxy` label set here) — the events
+# schema already carries `producer.id`/`producer.kind` on every record, so there is no need to
+# split receivers or relabel by sender.
+#
+# Two things are decided HERE and never taken from the sender (events.md §7, rule E3):
+#   1. A record with no `producer.run_id` on its resource is dropped outright. A record cannot
+#      claim to be anything without saying which process emitted it.
+#   2. Only an ALLOWLISTED set of attributes survives. A sender cannot smuggle a new field in by
+#      just adding it — deploying a new module version with a new field means updating the regex
+#      below FIRST, then shipping the module version that sends it (E3's documented ordering).
+#      The allowlist is maintained as prefix patterns (one per §6 section), not as every single
+#      dotted name, because OTTL's `keep_matching_keys` takes one regex: see `docs/events/events.md`
+#      §6 for the authoritative per-field list this regex is derived from.
+#
+# E3 ALSO requires checking the VALUE SHAPE of every `x.*` extra (keep int/double/bool, or a
+# string matching a hash or enum pattern; drop anything else). OTTL's `transform` processor can
+# match an attribute's value with `IsMatch`, but doing that per-key over an arbitrary extras map
+# needs a `replace_all_matches`/custom-key loop that is fragile to maintain here. events.md §7
+# explicitly allows checking a NESTED value "one level later" by a typed extractor — the
+# materialized views (clickhouse/002_request_events.sql etc.) do this instead: `x_num`/`x_str`
+# are built with `JSONExtract`, which drops a wrong-typed value at that layer. This collector
+# config only guarantees the extras attribute NAMES look like `x.*`/`extras.*`; the VALUE check is
+# the materialized views' job. Documented again in README.md ("Not built yet").
+#
+# TLS is terminated in front of this (the receiver listens on plain HTTP inside the private
+# network). See README.md.
+
+extensions:
+  bearertokenauth/events:
+    scheme: Bearer
+    filename: /etc/otelcol/tokens/events.txt
+  health_check:
+    endpoint: 0.0.0.0:13134   # deploy/central/ uses 13133; keep the two stacks' health ports apart
+
+receivers:
+  otlp/events:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4320   # deploy/central/ uses 4318 (Cortex) and 4319 (context-guru)
+        auth:
+          authenticator: bearertokenauth/events
+
+processors:
+  # First in the chain: a burst from many producers must not stop the collector.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # E3, part 1: a record with no run id said nothing, so it is not kept.
+  filter/e3_run_id:
+    logs:
+      log_record:
+        - resource.attributes["producer.run_id"] == nil
+
+  # E3, part 2: keep only the allowlisted attribute names. Everything else (an unreleased
+  # field, a typo, a host-specific name that should never have left the host) is dropped, not
+  # kept "just in case".
+  #
+  # The pattern below is the union of every §6 group's dotted prefix, plus the fixed envelope
+  # names (§6.1) and the two extras maps (§6.12, carried here as `x.*`/`extras.*` before the
+  # materialized views reshape them into `x_num`/`x_str`).
+  transform/e3_allowlist:
+    log_statements:
+      - context: log
+        statements:
+          - keep_matching_keys(log.attributes, "^(schema_version|event_id|hash_key_id)$|^producer\\.(seq|id|run_id|kind|version|accountant_version)$|^cg\\.engine\\.config_hash$|^(user_hash|session_hash|request_hash|provider_request_hash|tenant_hash|project_hash|workload_hash)$|^thread\\.(id|parent|turn)$|^client\\.(name|version)$|^route\\.(provider|dialect|host_hash|billing_mode|redirected)$|^model\\.(requested|sent|key|context_window|context_window_exact)$|^params\\.(stream|max_tokens|effort|thinking_mode|thinking_budget|tool_choice|temperature|top_p|retry)$|^time\\.(tz_offset_min|body_read_ms|pipeline_ms|cg_engine_ms|connect_ms|ttfb_ms|first_token_ms|response_end_ms|total_ms)$|^(tools|system|messages)\\.(in|out)\\.(count|bytes|media_bytes|tokens|max_bytes|tokens_basis|msg\\.user|msg\\.assistant|blk\\.text|blk\\.tool_use|blk\\.tool_result|blk\\.thinking|blk\\.image\\.(base64|url|file)|blk\\.document\\.(base64|url|file|text)|tool_result\\.(bytes|max_bytes)|opaque_bytes|breakpoints|prefix_at_breakpoints|common_prefix\\..*)$|^trigger\\.(kind|basis|tool_results_by|tool_errors|tool_result_bytes|parallel)$|^tools\\.decl(_known)?$|^resp\\.(status|error_kind|stop_reason|bytes|blk\\.text|blk\\.thinking|tool_use_by|sse_buffered)$|^limit\\.(api|sub\\.(5h|7d)|budget)\\..*$|^tokens\\.(input|cache_read|cache_write_5m|cache_write_1h|output|reasoning)$|^cost\\.(amount|estimated|source|provenance|currency|refused)$|^acct\\.(computed|recomputed|failed_checks|unpriced|compaction|interaction|interaction_caused|storage_tokens|active_ops|oldest_op_turns|estimate_held|ops)$|^cache\\.(phase|host_phase|host_miss_reason|entry_ttl_s|lifetime|min_cacheable|boundary|shared_warm|effects)\\..*$|^cache\\.(phase|host_phase|host_miss_reason|entry_ttl_s|lifetime|min_cacheable|boundary|shared_warm|effects)$|^cg\\.(mode|applied|fallback_reason|cache_aware|preset|tokens_before|tokens_after|frozen_tokens|prefix_rewritten|saved_gross|saved_unique|attempted_tokens|restored_tokens|compaction_point|compaction_point_source|components|sweep|expand|defer|split|summary|ka)(\\..*)?$|^plugins(\\..*)?$|^cg\\.ping\\.(window|kind|index|outcome|refuse_reason|scheduled_offset_ms|prefix_tokens|projected_cost|status|error_kind|latency_ms|tokens|cost|currency)$|^stats\\.(emitted|refused|export_errors|uptime_s|extra_dropped)$|^extras(\\..*)?$|^signal\\.(event|kind|effect)$|^x\\..*$")
+      # The scope name/version carry no information here either (same rationale as central's).
+      - context: scope
+        statements:
+          - set(scope.name, "")
+          - set(scope.version, "")
+
+  batch:
+    timeout: 5s
+
+exporters:
+  clickhouse:
+    endpoint: tcp://clickhouse:9000?dial_timeout=10s&compress=lz4
+    database: default
+    logs_table_name: otel_logs
+    ttl: 168h   # 7 days (events.md §9.1): the Collector exporter's own TTL option on the landing
+                # table. clickhouse/001_otel_logs.sql also sets a table-level TTL; keep both in
+                # sync if either changes.
+    timeout: 10s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+
+service:
+  extensions: [health_check, bearertokenauth/events]
+  pipelines:
+    logs/events:
+      receivers: [otlp/events]
+      processors: [memory_limiter, filter/e3_run_id, transform/e3_allowlist, batch]
+      exporters: [clickhouse]
+  telemetry:
+    # The collector's own metrics. Nothing here scrapes them today (this stack ships no
+    # Prometheus) — exposed for an operator's own monitoring, same port convention as central's.
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8889
