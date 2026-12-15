@@ -321,8 +321,33 @@ func TestBeginSeesANestedMarkAndAnAutoCacheMark(t *testing.T) {
 	r.OnEnd = func(_ *accountant.Request, rec EndRecord) { got = rec }
 	req := r.Begin(recMeta(1, "s"), body)
 	r.End(req, ThreadOf("main", "", false), body, nil, recFacts)
-	if len(got.Breakpoints) != 2 {
-		t.Fatalf("breakpoints %+v, want the nested 1h mark at message 1 and the auto mark at the last message", got.Breakpoints)
+	want := []accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 1}, TTL: "1h"},
+		{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 2}, TTL: "5m"}}
+	if !reflect.DeepEqual(got.Breakpoints, want) {
+		t.Fatalf("breakpoints %+v, want the nested 1h mark at message 1 and the auto 5m mark at the last message: %+v", got.Breakpoints, want)
 	}
 	r.Drop(req)
+}
+
+// A cache_control key written with a \u escape is the same key to the JSON reader: the library strips it from the hash
+// and counts it as a mark (the copy did neither). The hash equals the hash of the body with no mark.
+func TestAnEscapedCacheControlKeyIsAMarkAndLeavesTheHash(t *testing.T) {
+	end := func(body string) EndRecord {
+		r := NewRecorder()
+		var got EndRecord
+		r.OnEnd = func(_ *accountant.Request, rec EndRecord) { got = rec }
+		req := r.Begin(recMeta(1, "s"), []byte(body))
+		r.End(req, ThreadOf("main", "", false), []byte(body), nil, recFacts)
+		r.Drop(req)
+		return got
+	}
+	marked := end(`{"messages":[{"role":"user","content":[{"type":"text","text":"a","cache\u005fcontrol":{"type":"ephemeral"}}]}]}`)
+	plain := end(`{"messages":[{"role":"user","content":[{"type":"text","text":"a"}]}]}`)
+	want := []accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 0}, TTL: "5m"}}
+	if !reflect.DeepEqual(marked.Breakpoints, want) || len(plain.Breakpoints) != 0 {
+		t.Fatalf("breakpoints marked=%+v plain=%+v, want %+v and none", marked.Breakpoints, plain.Breakpoints, want)
+	}
+	if marked.Forwarded.Pos[0].Hash != plain.Forwarded.Pos[0].Hash {
+		t.Fatal("an escaped cache_control key must leave the hash")
+	}
 }

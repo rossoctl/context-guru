@@ -143,7 +143,7 @@ func entryFacts(provider bschemas.ModelProvider, model string, forwarded []byte,
 	return accrec.EntryFacts(provider, model, forwarded, pings, session, t) // a nil store has no facts (Peek is nil-safe)
 }
 
-// accBilledTTL applies accrec.BilledTTL, which holds the rule: it sets the entry TTL to the tier the response billed, when a gateway downgraded the tier
+// accBilledTTL applies accrec.Recorder.LowerTTL, which holds the accountant's rule (record.BilledTTL): it sets the entry TTL to the tier the response billed, when a gateway downgraded the tier
 // the request asked for (1h). It runs after the usage arrives and before Compute, which reads the facts'
 // TTL for the verdict and stores it as the entry's TTL. Without it the library treats a gap of 5 to 60
 // minutes as hot and can overstate a rescue by up to 55 minutes of idle time.
