@@ -833,3 +833,71 @@ func TestEmitEventTokensCostReasoningAbsentWithoutThinking(t *testing.T) {
 		t.Errorf("tokens.reasoning = %v, want absent when the provider reports no thinking tokens", v)
 	}
 }
+
+// TestEmitEventCostEndToEnd (Sub-plan C10): a real priced request's record carries cost.amount,
+// cost.estimated, cost.source and cost.currency. accHandlerOpts' fixedPricer has no SourcedPricer
+// capability, so cost.provenance is honestly absent here (see
+// TestEmitEventCostProvenanceFromPriceSource for a Pricer that does have one).
+func TestEmitEventCostEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-cost")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "cost.amount"); !ok || v.AsFloat64() <= 0 {
+		t.Errorf("cost.amount = %v (present %v), want a positive figure", v, ok)
+	}
+	if _, ok := attr(r, "cost.estimated"); !ok {
+		t.Error(`"cost.estimated" is missing, want a real bool once a price was found`)
+	}
+	if v, ok := attr(r, "cost.source"); !ok || v.AsString() != "modelled" {
+		t.Errorf("cost.source = %v (present %v), want \"modelled\"", v, ok)
+	}
+	if v, ok := attr(r, "cost.currency"); !ok || v.AsString() != "usd" {
+		t.Errorf("cost.currency = %v (present %v), want \"usd\"", v, ok)
+	}
+	if v, ok := attr(r, "cost.provenance"); ok {
+		t.Errorf("cost.provenance = %v, want absent: fixedPricer has no SourcedPricer capability", v)
+	}
+	if v, ok := attr(r, "cost.refused"); ok {
+		t.Errorf("cost.refused = %v, want absent: nothing here refuses a cost figure", v)
+	}
+}
+
+// sourcedFixedPricer is fixedPricer plus a fixed SourcedPricer answer, so a test can assert
+// cost.provenance actually reaches the wire from a Pricer that has an opinion.
+type sourcedFixedPricer struct{ fixedPricer }
+
+func (sourcedFixedPricer) PriceProvenance() string { return "configured" }
+
+// TestEmitEventCostProvenanceFromPriceSource (Sub-plan C10): cost.provenance reaches the wire
+// when the configured Pricer implements modelinfo.SourcedPricer.
+func TestEmitEventCostProvenanceFromPriceSource(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) {
+		o.Events = em
+		o.Prices = sourcedFixedPricer{}
+	})
+
+	accPost(t, h, "sess-events-cost-provenance")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "cost.provenance"); !ok || v.AsString() != "configured" {
+		t.Errorf("cost.provenance = %v (present %v), want \"configured\"", v, ok)
+	}
+}

@@ -349,6 +349,10 @@ func (t *Table) Price(_ context.Context, model string) (Price, bool) {
 	return p, true
 }
 
+// PriceProvenance is SourcedPricer's capability: a Table is always an operator's own file
+// (MODEL_PRICES), so its rates are always "configured".
+func (t *Table) PriceProvenance() string { return "configured" }
+
 // Window returns an operator-supplied context window, for models the public map
 // does not list. Entries without one return ok=false so the public map still wins.
 // WindowExact: an operator's own table is authoritative by construction — they wrote a window

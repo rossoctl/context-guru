@@ -67,10 +67,15 @@ import (
 // thinking-token count at all (usage.Thinking.HasTokens) — the same table thinkcount already
 // keeps to price a returned thinking block at its own count. Both are filled only when usageOK,
 // matching req.Usage/req.UsagePresent's own gate: the module emits the whole tokens.* group only
-// when usagePresent (unlike cost.*'s money fields, which it emits regardless). cost.* itself
-// (§6.7) stays unfilled: cost.source/.provenance/.refused need a design decision mapping this
-// host's own cost-computation paths to the module's enums, not just wiring — left for a later
-// sub-plan.
+// when usagePresent (unlike cost.*'s money fields, which it emits regardless).
+// (Sub-plan C10) fills cost.amount/.estimated/.source/.provenance/.currency (Host.Cost, the rest
+// of §6.7): accrec.BuildCostFacts calls modelinfo.PriceSourced(c.pricer, ...) for provenance and
+// accountant.RequestCost (the same formula c.accFigure's own pricing reads) for the dollar amount
+// and whether it is an estimate. cost.source is always "modelled": nothing in this host ever
+// reads a literal dollar figure off a gateway's own response, so there is no "gateway" source to
+// tell apart from it. cost.refused stays unfilled (E4): nothing here refuses a cost figure the
+// way that field's enum describes — an unpriced model already leaves every field absent, which
+// is "unknown", not "refused".
 // Ops stays at its zero value — absent, unknown — until a later sub-plan fills it.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {
@@ -149,6 +154,9 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if usageOK {
 		req.Usage, req.UsagePresent = usage.accrec().Accountant(), true
 		req.Host.Cost.Output, req.Host.Cost.Reasoning = accrec.BuildTokensCost(usage.Output, usage.Thinking)
+		cost := accrec.BuildCostFacts(c.pricer, c.model, c.start, req.Usage, usage.Output)
+		req.Host.Cost.Amount, req.Host.Cost.Estimated = cost.Amount, cost.Estimated
+		req.Host.Cost.Source, req.Host.Cost.Provenance, req.Host.Cost.Currency = cost.Source, cost.Provenance, cost.Currency
 	}
 	if c.accRes != nil {
 		res := *c.accRes
