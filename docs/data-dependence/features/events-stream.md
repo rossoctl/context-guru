@@ -47,6 +47,6 @@ needing its own sign-off. Sub-plan C8 (rossoctl/context-guru#1745) adds `resp.to
 described above — a further behavior change (which tool the response called, and how many times,
 now leaves the machine for every record; the tool's name only when it is already allowlisted
 elsewhere on the same record), needing its own sign-off. Sub-plan C9
-(rossoctl/context-guru#PENDING) adds `tokens.output`/`tokens.reasoning`, described above — a
+(rossoctl/context-guru#1746) adds `tokens.output`/`tokens.reasoning`, described above — a
 further behavior change (the response's own output and reasoning token counts now leave the
 machine, numbers only, never any text), needing its own sign-off.

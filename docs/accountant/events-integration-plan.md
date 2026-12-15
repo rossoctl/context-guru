@@ -223,7 +223,7 @@ below but not started):
       `.thinking` stay absent: they need a read of the full response body, which this host does not
       keep (a streamed response is never fully buffered) — left for a later sub-plan.
 - [x] **C9 — `tokens.output`/`tokens.reasoning` (§6.7 H fields, the token half only)**
-      (rossoctl/context-guru#PENDING, stacked on C8). `accrec.BuildTokensCost` fills
+      (rossoctl/context-guru#1746, stacked on C8). `accrec.BuildTokensCost` fills
       `tokens.output` always from `Usage.Output`, and `tokens.reasoning` only when the provider
       itself reported a thinking-token count (`Usage.Thinking.HasTokens`, the same table
       `thinkcount` already keeps to price a returned thinking block at its own count). Both are
