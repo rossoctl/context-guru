@@ -40,7 +40,7 @@ Sub-plan C6d (rossoctl/context-guru#1730) adds `tools.decl` and fills `trigger`'
 fields described above — a tool's id (a hash of its name and schema, never the schema itself) and
 its kind/state/bytes/search always leave the machine, but its name only when it is in the client's
 own built-in allowlist (an MCP or custom tool's name is chosen by a user or server and never leaves
-in clear) — a further behavior change, needing its own sign-off. Sub-plan C7 (rossoctl/context-guru#PENDING)
+in clear) — a further behavior change, needing its own sign-off. Sub-plan C7 (rossoctl/context-guru#1744)
 adds each body's own per-section token estimate and `tokens_basis`, described above — a further
 behavior change (one more derived figure leaves the machine, never the text it was counted from),
 needing its own sign-off.
