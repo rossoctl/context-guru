@@ -74,7 +74,7 @@ type Pre struct {
 	// (issue #1059). A host never needs its own call to apply.ClientForAccountant.
 	//
 	// A host that gets its client body elsewhere (Cortex's accountant client body, not Pre.Orig) calls
-	// adjust(own) instead of client(). It returns own less the same lines, by the same rule. Like client,
+	// adjust(own) instead of client(), never both, because each runs the listing drop. It returns own less the same lines, by the same rule. Like client,
 	// it does no work until the host calls it, so the host calls it off the request path.
 	Account func(th thread.Result, body []byte, tr apply.Trace, client func() []byte, adjust func(own []byte) []byte)
 	// OnRepair and OnStray report counts of repaired and answered calls, for the host's log.
