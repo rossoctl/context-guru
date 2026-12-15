@@ -42,6 +42,7 @@ func TestAccountGivesTheAccountantAClientBodyThatTies(t *testing.T) {
 	}
 	orig := accountBody()
 	var client func() []byte
+	var adjust func([]byte) []byte
 	var forwarded []byte
 	var ops []accountant.Operation
 	called := false
@@ -54,8 +55,8 @@ func TestAccountGivesTheAccountantAClientBodyThatTies(t *testing.T) {
 			})
 			return res.Body, 0, res.Trace
 		},
-		Account: func(_ thread.Result, body []byte, tr apply.Trace, c func() []byte) {
-			called, client, forwarded, ops = true, c, body, tr.Ops
+		Account: func(_ thread.Result, body []byte, tr apply.Trace, c func() []byte, adj func([]byte) []byte) {
+			called, client, adjust, forwarded, ops = true, c, adj, body, tr.Ops
 		},
 	})
 	if out.Panic != nil || !called {
@@ -74,6 +75,27 @@ func TestAccountGivesTheAccountantAClientBodyThatTies(t *testing.T) {
 	}
 	if got := checks(client()); got != 0 {
 		t.Errorf("library client body: checks failed: %d", got)
+	}
+	// A host with its own client body gets that body back less the cg-skills lines, and it ties.
+	// "begin" has the length of "start", so only an adjust that reads its argument keeps the difference.
+	own := []byte(strings.Replace(string(orig), "start", "begin", 1))
+	adjusted := adjust(own)
+	if !strings.Contains(string(adjusted), "begin") || strings.Contains(string(adjusted), "start") {
+		t.Error("adjust(own) lost the difference from Pre.Orig: it ignores its argument")
+	}
+	if strings.Contains(string(adjusted), "cg-skills:") {
+		t.Error("adjust(own) kept the cg-skills lines")
+	}
+	if got := checks(adjusted); got != 0 {
+		t.Errorf("adjust(own client body): checks failed: %d", got)
+	}
+	// Fail open: an own body with fewer cg-skills lines than the request removed comes back unchanged.
+	few := []byte(strings.Replace(string(orig), `- cg-skills:effort-offer: Offer a higher effort level.\n`, "", 1))
+	if string(few) == string(orig) {
+		t.Fatal("the test body kept both cg-skills lines")
+	}
+	if got := adjust(few); string(got) != string(few) {
+		t.Error("adjust with fewer lines than removed changed the body")
 	}
 	if got := checks(orig); got == 0 {
 		t.Error("the original client body ties too: the cg-skills removal is not what the test needs")
