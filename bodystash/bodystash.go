@@ -9,6 +9,14 @@
 // the bytes actually sent is the only construction that reliably reads the cache -- measured at
 // 19,595 read / 0 written in context-guru's docs/experiments/loca/iter019/results.md section 2.
 //
+// WHY IT IS WORTH THE MACHINERY. A component that must judge whether a tool output is still needed
+// cannot answer that from the output alone: need is relevance MINUS whatever has already been
+// captured elsewhere in the transcript, and that second term lives in the later turns. Sending those
+// turns fresh costs ~10x a cache read; on the cheap model the required verbatim quoting also
+// degraded to 20.8% at the batch sizes a bulk mechanism needs, against 0 of 59 on the request
+// model. So the judgement wants the agent's own model AND the whole transcript, and only a cache
+// read makes that affordable.
+//
 // TWO BODIES, NOT ONE. `forwarded` is what actually went upstream -- the bytes an asker appends its
 // question to, because that is what the provider's prompt cache was populated from. `preBody` is
 // what the pipeline itself received before any component rewrote a message. The two differ whenever
@@ -26,6 +34,11 @@
 //     text tokens was ever stashed, so every summary on a 1M-window Anthropic model ended as
 //     ErrNoPrefix (context-guru#703: 30 of 30). The 8 MB default leaves twice that room.
 //   - maxSessions counts THREADS. maxBytes is the outer bound on the whole stash.
+//
+// WORST CASE, at New's defaults: one entry holds 2 bodies (forwarded and preBody) of up to 8 MB
+// each, so 16 MB, and maxBytes caps the whole stash at 320 MB. Most context-guru installs are a
+// local proxy serving one person, where that bound is rarely approached. A shared proxy serving many
+// people is the case to monitor (context-guru#704).
 //
 // WHAT HAPPENS WHEN A BOUND IS HIT:
 //

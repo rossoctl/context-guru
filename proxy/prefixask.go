@@ -28,10 +28,6 @@ import (
 // verify it: PrefixUsage is returned rather than merely recorded, precisely so the caller can gate
 // on it, and extract_llm_sweep declines when the read did not happen instead of falling back.
 
-// PrefixStashOversized returns the count of bodies the stash refused as over its per-body cap, for
-// /stats. It forwards bodystash's own counter so existing call sites keep one name.
-func PrefixStashOversized() int64 { return bodystash.PrefixStashOversized() }
-
 // AskCovered implements components.PrefixCoveredAsker: coverage check and ask on one snapshot.
 func (p prefixAsker) AskCovered(ctx context.Context, session string, count int, hash, ask string) (string, components.PrefixUsage, error) {
 	body, err := p.stash.SnapshotCovering(session, count, hash)
