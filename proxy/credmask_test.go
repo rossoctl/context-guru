@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/rossoctl/context-guru/credmask"
-	"github.com/rossoctl/context-guru/dispatch"
 )
 
 const fakeSecret = "sk-test-SECRET-123"
@@ -72,14 +71,11 @@ func TestCredKeyIdsTheCallersCredential(t *testing.T) {
 
 // target and Dispatcher hold a credential in memory only. Serialized, they must show none of it.
 func TestTargetAndDispatcherSerializeToNoSecret(t *testing.T) {
-	tg := &target{
-		kind: kindSession,
-		up:   upstream{base: "https://example.invalid", path: "/v1/messages"},
-		auth: credmask.MaskHeaders(http.Header{"Authorization": {"Bearer " + fakeSecret}, "X-Api-Key": {fakeSecret}}),
-	}
+	up := upstream{base: "https://example.invalid", path: "/v1/messages"}
+	tg := &target{kind: kindSession, up: up}
 	d := NewDispatcher(nil)
-	d.held = map[dispatch.Ref]*target{"r1": tg}
-	for name, v := range map[string]any{"target": tg, "dispatcher": d} {
+	d.held.Hold(*tg, credmask.MaskHeaders(http.Header{"Authorization": {"Bearer " + fakeSecret}, "X-Api-Key": {fakeSecret}}))
+	for name, v := range map[string]any{"target": tg, "dispatcher": d, "held table": d.held} {
 		j, _ := json.Marshal(v) // an error or "{}" is fine: nothing secret is shown
 		for form, s := range map[string]string{
 			"json": string(j), "%+v": fmt.Sprintf("%+v", v), "%v": fmt.Sprintf("%v", v), "%#v": fmt.Sprintf("%#v", v),

@@ -3,9 +3,7 @@ package proxy
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
@@ -28,8 +26,8 @@ const IncomingRefTTL = 2 * time.Hour
 // keep-alive pings, cheap-model completions — leaves the proxy here. It holds, per Ref, the
 // upstream and the credential, MASKED; the core holds only the Ref.
 //
-// Lock order: hold and Release may run under the keeper's lock and take d.mu; Do takes only d.mu.
-// Nothing here calls back into the core.
+// Lock order: hold and Release may run under the keeper's lock and take the held table's lock; Do
+// takes only that lock. Nothing here calls back into the core.
 type Dispatcher struct {
 	// client never follows a redirect: Go strips Authorization on a cross-host redirect but not
 	// x-api-key or x-goog-api-key, so a 307 could carry a key to a host nobody chose.
@@ -38,15 +36,10 @@ type Dispatcher struct {
 	price func(ctx context.Context, endpoint, model string, promptTokens int64) (dispatch.Price, bool)
 	now   func() time.Time
 
-	mu   sync.Mutex
-	next uint64
-	held map[dispatch.Ref]*target
-	// incomingHolder indexes the kindIncoming entries by their dedup key and owns their idle-TTL
-	// expiry, so incoming() resolves in O(1) instead of scanning every held ref (session and pinned
-	// refs included) on every proxied request. The generic hold-with-TTL mechanism lives in
-	// dispatchhost so the Cortex plugin can share it (accountant#150 Track B); this holder's values
-	// are the Refs whose targets stay in held.
-	incomingHolder *dispatchhost.IdleHolder[string, dispatch.Ref]
+	// held is the Ref table: per Ref, the target and its masked credential, the incoming refs'
+	// dedup and IncomingRefTTL expiry, and the zeroing on release. It is the generic custody the
+	// Cortex plugin shares (dispatchhost.HeldTable, accountant#150 Track B).
+	held *dispatchhost.HeldTable[target]
 }
 
 type targetKind uint8
@@ -57,16 +50,12 @@ const (
 	kindIncoming                   // a per-request cheap-model ref, deduped and TTL-expired
 )
 
+// target is what a Ref points at besides its credential, which the held table keeps.
 type target struct {
 	kind targetKind
 	up   upstream
-	auth []credmask.HeldHeader
 	// key is the keep-alive entry a session target belongs to; for tests and debugging only.
 	key keepalive.Key
-	// dedupKey is kindIncoming-only: it groups refs by (base, credential) so repeated calls for
-	// the same caller share one, and it is the key into incomingHolder, which owns the ref's
-	// last-use clock and its IncomingRefTTL expiry.
-	dedupKey string
 }
 
 // NewDispatcher returns an empty Dispatcher sending on a copy of c (nil: a default upstream
@@ -79,28 +68,17 @@ func NewDispatcher(c *http.Client) *Dispatcher {
 		cc.Transport = upstreamTransport(0)
 	}
 	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	d := &Dispatcher{client: &cc, now: time.Now, held: map[dispatch.Ref]*target{}}
-	// The holder reads d.now() on each call, so a test that reassigns d.now after construction is
-	// honored. The whole hold/send/sweep path runs under d.mu, so the holder needs no lock of its
-	// own.
-	d.incomingHolder = dispatchhost.NewIdleHolder[string, dispatch.Ref](IncomingRefTTL,
-		func() time.Time { return d.now() })
+	d := &Dispatcher{client: &cc, now: time.Now}
+	// The table reads d.now() on each call, so a test that reassigns d.now after construction is
+	// honored.
+	d.held = dispatchhost.NewHeldTable[target]("r", IncomingRefTTL, func() time.Time { return d.now() })
 	return d
-}
-
-func (d *Dispatcher) issueLocked(t *target) dispatch.Ref {
-	d.next++
-	ref := dispatch.Ref("r" + strconv.FormatUint(d.next, 10))
-	d.held[ref] = t
-	return ref
 }
 
 // Pin holds base and auth for the life of the proxy and returns their Ref — the operator's
 // configured cheap model, or a cmd/ tool's single target.
 func (d *Dispatcher) Pin(base string, auth http.Header) dispatch.Ref {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.issueLocked(&target{kind: kindPinned, up: upstream{base: base}, auth: credmask.MaskHeaders(auth)})
+	return d.held.Hold(target{kind: kindPinned, up: upstream{base: base}}, credmask.MaskHeaders(auth))
 }
 
 // CheapModelConfig is the operator's own "config"-source cheap model: a dedicated endpoint and
@@ -136,45 +114,21 @@ func (d *Dispatcher) pinCheapModel(cfg CheapModelConfig) components.Model {
 // own token has been scrubbed out of them, and masked. A server-held key (up.setKey) retains
 // nothing — Do injects it at send time, exactly as the request path does.
 func (d *Dispatcher) hold(key keepalive.Key, up upstream, reqHeaders http.Header) dispatch.Ref {
-	auth := heldAuth(up, reqHeaders)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.issueLocked(&target{kind: kindSession, up: up, auth: auth, key: key})
+	return d.held.Hold(target{kind: kindSession, up: up, key: key}, heldAuth(up, reqHeaders))
 }
 
 // Release zeroizes and forgets what a Ref held. Safe on an unknown Ref.
-func (d *Dispatcher) Release(ref dispatch.Ref) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.dropHeldLocked(ref)
-}
-
-// dropHeldLocked zeroizes and forgets what ref held in the held map. For a swept or expired
-// incoming ref, incomingHolder has already dropped its own entry; this cleans the ref->target
-// side. Called under d.mu, and safe on an unknown Ref.
-func (d *Dispatcher) dropHeldLocked(ref dispatch.Ref) {
-	if t, ok := d.held[ref]; ok {
-		credmask.ZeroHeaders(t.auth)
-		delete(d.held, ref)
-	}
-}
+func (d *Dispatcher) Release(ref dispatch.Ref) { d.held.Release(ref) }
 
 // incoming resolves the ref for a NeedsModel component calling the request's own endpoint and
 // credential (incomingModel). Two calls for the same (base, credential) share one ref and one
-// last-use clock, via incomingHolder. An idle one expires after IncomingRefTTL: checked here and in
-// Do (both touch the ref directly, so expiring it there is free), and otherwise by sweepIncoming,
-// which the keeper's OnTick drives — the backstop for a ref nothing ever asks about again.
+// last-use clock. An idle one expires after IncomingRefTTL: checked here and in Do (both touch the
+// ref directly, so expiring it there is free), and otherwise by sweepIncoming, which the keeper's
+// OnTick drives — the backstop for a ref nothing ever asks about again.
 func (d *Dispatcher) incoming(up upstream, auth http.Header) dispatch.Ref {
-	key := dispatchhost.DedupKey(up.base, auth)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if ref, ok := d.incomingHolder.Get(key, d.dropHeldLocked); ok {
-		return ref
-	}
-	ref := d.issueLocked(&target{kind: kindIncoming, up: up, auth: credmask.MaskHeaders(auth),
-		dedupKey: key})
-	d.incomingHolder.Put(key, ref)
-	return ref
+	return d.held.Incoming(dispatchhost.DedupKey(up.base, auth), func() (target, []credmask.HeldHeader) {
+		return target{kind: kindIncoming, up: up}, credmask.MaskHeaders(auth)
+	})
 }
 
 // sweepIncoming drops every kindIncoming entry idle past IncomingRefTTL. Driven by the keeper's
@@ -182,11 +136,7 @@ func (d *Dispatcher) incoming(up upstream, auth http.Header) dispatch.Ref {
 // whose component never calls the model, or a caller whose key is never reused — is freed on its
 // own instead of surviving for the life of the process. The keeper's own clock drives the sweep,
 // so it passes now rather than reading d.now().
-func (d *Dispatcher) sweepIncoming(now time.Time) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.incomingHolder.Sweep(now, d.dropHeldLocked)
-}
+func (d *Dispatcher) sweepIncoming(now time.Time) { d.held.Sweep(now) }
 
 // AuthHeader is the header a provider credential goes in, in the exact shape incomingModel and
 // cmd/ tools present it: x-api-key (or bearer, for an Anthropic gateway that wants one) for
@@ -206,11 +156,7 @@ func (d *Dispatcher) Price(ctx context.Context, endpoint, model string, promptTo
 }
 
 // heldCount is how many Refs hold something, for tests.
-func (d *Dispatcher) heldCount() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return len(d.held)
-}
+func (d *Dispatcher) heldCount() int { return d.held.Len() }
 
 // Do sends one request. It copies the held material under its own lock, so a Release racing an
 // in-flight call zeroizes the held copy and never the one this request is using.
@@ -218,28 +164,11 @@ func (d *Dispatcher) heldCount() int {
 // Bounded by the caller's ctx: a core call has no client waiting and must never hold a connection
 // for the ten minutes the request path's header timeout allows.
 func (d *Dispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Response, error) {
-	d.mu.Lock()
-	t, ok := d.held[req.Ref]
-	if ok && t.kind == kindIncoming {
-		// A Do counts as use too, matching IncomingRefTTL's own "without use" wording — otherwise
-		// a detached call that keeps calling Do past 2h since the last incoming() could get
-		// ErrNotHeld partway through a long-running substitute. Get refreshes the last-use on a
-		// live ref and evicts an idle one (dropping its held target), so an expired ref falls
-		// through to ErrNotHeld below.
-		if _, live := d.incomingHolder.Get(t.dedupKey, d.dropHeldLocked); !live {
-			ok = false
-		}
-	}
-	var up upstream
-	var auth []credmask.HeldHeader
-	if ok {
-		up = t.up
-		auth = make([]credmask.HeldHeader, len(t.auth))
-		for i, a := range t.auth {
-			auth[i] = a.Clone()
-		}
-	}
-	d.mu.Unlock()
+	// Lookup counts as use for an incoming ref, matching IncomingRefTTL's own "without use" wording:
+	// a detached call that keeps calling Do past 2h since the last incoming() keeps its credential.
+	// An expired ref is released and falls through to ErrNotHeld.
+	t, auth, ok := d.held.Lookup(req.Ref)
+	up := t.up
 	defer credmask.ZeroHeaders(auth)
 	if !ok {
 		return dispatch.Response{}, dispatch.ErrNotHeld
