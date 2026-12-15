@@ -11,4 +11,4 @@ dash/insightsshape.go 1
 dash/strategymeta.go 2
 dash/toolinventory.go 2
 proxy/predictive.go 1
-proxy/proxy.go 2
+proxy/proxy.go 1
