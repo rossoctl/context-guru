@@ -80,6 +80,19 @@ func NoteAnsweredInBand(n int) {
 // tell at a glance which tools the proxy injected and which the client owns.
 const ToolName = "context_guru_adjudicate"
 
+// Injection modes for the tool, as expand.InjectAuto and expand.InjectNever are for the expand
+// tool. "" means InjectAuto. A host with no handler for the tool uses InjectNever.
+//
+// Only InjectNever is checked. Any other value, including a misspelling, means InjectAuto.
+//
+// A host that sets InjectNever while it runs extract_llm_sweep turns off the ViaTool path of the
+// sweep's own ask. The ask then falls back to prose-only parsing. The table at the top of this file
+// measured 58.3% unusable replies without the tool and 9.1% with it.
+const (
+	InjectAuto  = "auto"
+	InjectNever = "never"
+)
+
 // StrayAnswer is what a stray call from the AGENT gets. The model does call an advertised tool it was
 // told to leave alone -- directly observed with context_guru_expand, which a run called at step 2 --
 // and the client cannot execute a tool the proxy injected, so it answers something like

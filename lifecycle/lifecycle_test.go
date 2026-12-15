@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"bytes"
 	"context"
+	"github.com/rossoctl/context-guru/adjudicate"
 	"testing"
 	"time"
 
@@ -270,6 +271,37 @@ func TestInjectGates(t *testing.T) {
 	}
 	if out := Inject(wire, bschemas.Anthropic, pipe, expand.InjectNever, true, b); !bytes.Equal(out, b) {
 		t.Error("never must not inject")
+	}
+}
+
+// sweepComp stands in for extract_llm_sweep: the adjudication tool goes in for a pipeline that has it.
+type sweepComp struct{}
+
+func (sweepComp) Name() string                 { return "extract_llm_sweep" }
+func (sweepComp) Enabled(*components.Ctx) bool { return true }
+
+// The adjudication tool goes into the forwarded body by default, and not when the host turns it off.
+func TestPrepareAdjudicationSwitch(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mode string
+		want bool
+	}{
+		{"default", "", true},
+		{"auto", adjudicate.InjectAuto, true},
+		{"never", adjudicate.InjectNever, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var log []string
+			p := preFor(components.ModeSync, false, &log)
+			p.Pipe = components.NewPipeline([]components.Component{sweepComp{}}, nil)
+			p.InjectExpand = expand.InjectNever
+			p.InjectAdjudicate = c.mode
+			out := Prepare(p)
+			if got := adjudicate.HasTool(p.Wire, out.Body); got != c.want {
+				t.Fatalf("tool in body = %v, want %v: %s", got, c.want, out.Body)
+			}
+		})
 	}
 }
 
