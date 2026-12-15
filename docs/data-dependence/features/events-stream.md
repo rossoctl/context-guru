@@ -50,7 +50,7 @@ elsewhere on the same record), needing its own sign-off. Sub-plan C9
 (rossoctl/context-guru#1746) adds `tokens.output`/`tokens.reasoning`, described above — a
 further behavior change (the response's own output and reasoning token counts now leave the
 machine, numbers only, never any text), needing its own sign-off. Sub-plan C10
-(rossoctl/context-guru#PENDING) adds `cost.amount`/`.estimated`/`.source`/`.provenance`/
+(rossoctl/context-guru#1747) adds `cost.amount`/`.estimated`/`.source`/`.provenance`/
 `.currency`, described above — a further behavior change (an estimated USD figure for every
 priced request now leaves the machine, computed from this host's own rate table, never a figure
 read off the provider's own response), needing its own sign-off.

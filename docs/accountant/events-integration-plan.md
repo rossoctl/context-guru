@@ -230,7 +230,7 @@ below but not started):
       filled only when `usageOK`, matching `req.Usage`/`req.UsagePresent`'s own gate. `cost.*` (the
       money figures) is explicitly out of scope here — see C10 below.
 - [x] **C10 — `cost.amount`/`.estimated`/`.source`/`.provenance`/`.currency` (§6.7's money fields)**
-      (rossoctl/context-guru#PENDING, stacked on C9). The mapping decision (discussed before any
+      (rossoctl/context-guru#1747, stacked on C9). The mapping decision (discussed before any
       code): `cost.source` is always `"modelled"` — nothing anywhere in context-guru ever reads a
       literal dollar figure off a gateway's own response, every cost everywhere is computed from
       token counts against a rate table, so there is no `"gateway"` source to tell apart from it.
