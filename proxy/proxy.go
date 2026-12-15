@@ -1316,7 +1316,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		// outputs, <<cg:HASH>> markers), not the full original. The Store still holds each
 		// original, and the expand tool stays on the request, so the model can recover one.
 		//
-		// The one exception is size. A compaction body over maxRequestBytes (32 MiB) is bypassed:
+		// The one exception is size. A compaction body over lifecycle.OversizeCompactionLimit (32 MiB) is bypassed:
 		// the pipeline costs about 0.35 s and 140 MiB of allocation per MiB on the request path
 		// (40 MiB took 13.7 s), and a transcript that large would not keep a warm cache anyway.
 		//
@@ -1629,7 +1629,7 @@ func (h *Handler) API() *dash.API { return h.api }
 // enough for very long agent transcripts; requests above it get 413 — unless
 // readGatedBody finds a reason to read further. See maxCompactionRequestBytes.
 // A var only so the size tests can lower it; nothing else assigns it.
-var maxRequestBytes int64 = 32 << 20 // 32 MiB
+var maxRequestBytes int64 = lifecycle.OversizeCompactionLimit // 32 MiB
 
 // maxCompactionRequestBytes is the ceiling readGatedBody extends to for the two cases whose
 // entire point is a body already larger than maxRequestBytes: the agent's own compaction
