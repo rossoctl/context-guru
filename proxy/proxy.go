@@ -2044,33 +2044,46 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 		upStart := time.Now()
 		lastUpStart = upStart
 		resp, err := h.doUpstream(r, up, body)
-		// The upstream refused the effort marker (or its beta): the client must never see that 400.
-		// Send the request without the marker, once, with the client's own headers, and remember it
-		// for the thread. Round 0 only. This runs before deferral's retry: its original has no marker.
-		if round == 0 && eff != nil {
-			var retried bool
-			if resp, err, body, retried = eff.retryRefused(h, r, up, tn.Store, resp, err, body); retried {
-				r.Header, eff = eff.hdr, nil // a keep-alive ping of this thread then sends no beta either
-			}
-		}
-		// Tool deferral changed this request and the provider refused it: the client must never see
-		// that 400 (Claude Code would turn its own search off for the session). Send the request
-		// without deferral, once, before answering. Round 0 only: a later round is the proxy's own.
-		if round == 0 && di != nil {
-			var retried bool
-			resp, err, body, retried = inband.RetryRefused(resp, err, body, inband.Refused{
-				Orig: di.Orig, Search: di.Search,
-				Do:   func(b []byte) (*http.Response, error) { return h.doUpstream(r, up, b) },
-				Book: func(status int, errBody []byte, ok bool) { h.deferRetry(di, status, errBody, ok) },
-			})
-			if retried {
-				// The original declares no search tool of ours: nothing to hold or answer from here on.
-				di, searchOn, respSplice = nil, false, false
-				if eff != nil {
-					// The original is the body from before the marker too, so the marker is gone.
-					eff.retract()
-					r.Header, eff = eff.hdr, nil
+		// The upstream refused the request: the client must never see that 400. lifecycle.Retries
+		// decides which resend comes next (effort marker first, then tool deferral) and this loop
+		// only sends it. Round 0 only: a later round is the proxy's own.
+		//   - Effort: send the body from before the marker, with the client's own headers (no beta),
+		//     and remember the refusal for the thread. A keep-alive ping of this thread then sends
+		//     no beta either.
+		//   - Deferral: Claude Code would turn its own search off for the session on that 400. Send
+		//     the request without deferral, once. Its original has no marker either.
+		if round == 0 && (eff != nil || di != nil) {
+			rs := lifecycle.Retries{Marker: eff != nil, Deferral: di != nil}
+			for {
+				st := 0
+				if err == nil && resp != nil {
+					st = resp.StatusCode
 				}
+				step := rs.Next(st)
+				if step == lifecycle.RetryNone {
+					break
+				}
+				var retried bool
+				switch step {
+				case lifecycle.RetryEffort:
+					if resp, err, body, retried = eff.retryRefused(h, r, up, tn.Store, resp, err, body); retried {
+						r.Header, eff = eff.hdr, nil
+					}
+				case lifecycle.RetryDeferral:
+					resp, err, body, retried = inband.RetryRefused(resp, err, body, inband.Refused{
+						Orig: di.Orig, Search: di.Search,
+						Do:   func(b []byte) (*http.Response, error) { return h.doUpstream(r, up, b) },
+						Book: func(status int, errBody []byte, ok bool) { h.deferRetry(di, status, errBody, ok) },
+					})
+					if retried {
+						// The original declares no search tool of ours: nothing to hold or answer from here on.
+						di, searchOn, respSplice = nil, false, false
+					}
+				}
+				if !retried {
+					break
+				}
+				rs = rs.After(step)
 			}
 		}
 		if err == nil && resp != nil && resp.StatusCode == http.StatusOK {

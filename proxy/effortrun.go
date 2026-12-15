@@ -26,9 +26,6 @@ func (e *effortRun) retryRefused(h *Handler, r *http.Request, up upstream, st st
 	})
 }
 
-// retract takes this request's markers out of the totals: the body that went upstream has none.
-func (e *effortRun) retract() { effortoffer.Retract(e.res) }
-
 // request returns r with the client's own headers: the retry must not send the beta.
 func (e *effortRun) request(r *http.Request) *http.Request {
 	r2 := r.Clone(r.Context())

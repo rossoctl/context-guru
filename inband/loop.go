@@ -293,7 +293,7 @@ type Refused struct {
 // refusal. When retried, body is what went upstream last, and the host must drop deferral for
 // the rest of the request.
 func RetryRefused(resp *http.Response, err error, body []byte, r Refused) (_ *http.Response, _ error, _ []byte, retried bool) {
-	if err != nil || resp == nil || (resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity) {
+	if err != nil || resp == nil || !schema.IsRefusal(resp.StatusCode) {
 		return resp, err, body, false
 	}
 	errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
