@@ -560,7 +560,15 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	// here, from the one configured list, and both report into the same two counters — the
 	// component's ledger says "declarations no longer sent", and a reader does not care which of
 	// the two shapes each one had.
-	body, toolSchema, filteredTokens, filteredDecls, filteredBytes, cgRemoved := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
+	body, toolSchema, filteredTokens, filteredDecls, filteredBytes, cgRemoved, skillOps := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
+	if len(skillOps) > 0 {
+		// The user's skill removal ran before the pipeline, so its operation comes first (#1732). Deferred
+		// after the tail mark's, so it runs before it. The 1-hour relabel defer (above) is registered before both,
+		// so it runs after both and its operations come last. Order: skill, pipeline, tail, relabel.
+		defer func() {
+			res.Trace.Ops = append(append([]accountant.Operation(nil), skillOps...), res.Trace.Ops...)
+		}()
+	}
 	// What Context Guru's own skills add to this request, for the host that prices it. Read-only: counts and
 	// sizes. See cgskills.Row.
 	tr.CGSkills = measureCGSkills(body, pipe, o.Client, chatEnvelopeAdapter{}, cgRemoved)
@@ -1843,10 +1851,10 @@ func SessionIDFor(tenant, explicitSess string, provider bschemas.ModelProvider, 
 // call it only when there is state to write.
 func EnforcedSessionIDFor(pipe *components.Pipeline, tenant, explicitSess, api string, provider bschemas.ModelProvider, bypass bool, body []byte) string {
 	if schema.IsResponses(schema.WireFor(string(provider), api)) {
-		out, _, _, _, _, _ := transformEnvelope(body, pipe, bypass, responsesEnvelopeAdapter{})
+		out, _, _, _, _, _, _ := transformEnvelope(body, pipe, bypass, responsesEnvelopeAdapter{})
 		return SessionIDFor(tenant, explicitSess, provider, out)
 	}
-	out, _, _, _, _, _ := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
+	out, _, _, _, _, _, _ := transformEnvelope(body, pipe, bypass, chatEnvelopeAdapter{})
 	return SessionIDFor(tenant, explicitSess, provider, out)
 }
 

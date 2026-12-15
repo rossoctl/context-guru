@@ -285,7 +285,9 @@ func envelopeOpID(component string, at accountant.Position, before, after int, c
 // after the one it produced. A new message is a splice that inserts one; an appended list is a rewrite
 // in place of that message. When the two arrays are the same length, it returns one rewrite op per changed
 // message. Any other change (a different length by more than one, or a non-insertion) returns nil, and the sum check says so. The operator is
-// the edit's own, so its row and its ChangeID do not collide with a pipeline component's.
+// the edit's own. The operator can also be a registered component (toolfilter, for the skill removal that runs
+// before the pipeline). It does not collide with the component's pipeline operations, because the ChangeID
+// keys differ: "msg-rewritten:<index>" here, and a content hash of the change there.
 //
 // The ChangeID of an in-place rewrite is the message index only. The bytes of b[i] are not part of it:
 // they carry a cache mark in the pre-edit bytes (the tail breakpoint apply adds, or the client's own), and the mark moves from one request to the next while the

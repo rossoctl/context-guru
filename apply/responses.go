@@ -515,7 +515,7 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 	// preserve the original body on a parse or safety-check failure.
 	var toolSchema bool
 	var filteredTokens, filteredDecls, filteredBytes int
-	o.Body, toolSchema, filteredTokens, filteredDecls, filteredBytes, _ = transformEnvelope(o.Body, pipe, o.Bypass, responsesEnvelopeAdapter{})
+	o.Body, toolSchema, filteredTokens, filteredDecls, filteredBytes, _, _ = transformEnvelope(o.Body, pipe, o.Bypass, responsesEnvelopeAdapter{})
 	res.Body, res.Changed = o.Body, toolSchema || filteredDecls > 0
 	res.FilteredDeclTokens, res.FilteredDecls, res.FilteredDeclBytes = filteredTokens, filteredDecls, filteredBytes
 	norm, slots := normalizeResponses(o.Body)

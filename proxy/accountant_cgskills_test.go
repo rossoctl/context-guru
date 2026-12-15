@@ -41,22 +41,32 @@ func TestCGSkillsRemovalKeepsTheAccountantSumCheck(t *testing.T) {
 	}
 }
 
-// A user's own `remove` list runs beside the automatic removal.
-//
-// A user's removal of a skill is itself not reported to the accountant (a separate defect, present on main with
-// no cg-skills in the request: the sum check fails by that line's bytes). So a request with such a list is not
-// expected to tie. The cg-skills part must add nothing to that gap: the gap equals the one of the same user list
-// with cg_skills: keep, where no cg line is removed. A user list that names a cg-skills line ties, because that line is
-// then a cg line.
+// A user's own `remove` list runs beside the automatic removal. A removed skill line is the toolfilter's own
+// operation (#1732), so every combination ties and books the user's saving.
 func TestCGSkillsRemovalWithAUserRemoveList(t *testing.T) {
 	const other = "components:\n  toolfilter:\n    remove: [skill__dataviz]\n"
-	gapMedium := runCGSkillsAcc(t, "preset: medium\n"+other, "user-other", false, true)
-	gapUltra := runCGSkillsAcc(t, "preset: medium\ncg_skills: keep\n"+other, "user-other-uh", true, true)
-	if gapMedium != gapUltra || gapMedium == 0 {
-		t.Errorf("gap of the user's own removal: medium %d bytes, ultrahigh %d bytes; the cg-skills removal must add none", gapMedium, gapUltra)
-	}
+	runCGSkillsAcc(t, "preset: medium\n"+other, "user-other", false, false)
+	runCGSkillsAcc(t, "preset: medium\ncg_skills: keep\n"+other, "user-other-uh", true, false)
 	runCGSkillsAcc(t, "preset: medium\ncomponents:\n  toolfilter:\n    remove: [\"skill__cg-skills:effort-offer\"]\n", "user-cg", false, false)
+	runCGSkillsAcc(t, "preset: medium\ncomponents:\n  toolfilter:\n    remove: [\"skill__cg-skills:effort-offer\", \"skill__cg-skills:subagent-effort\", skill__dataviz]\n", "user-all", false, false)
 }
+
+// A `skill__<name>` entry alone removes that skill's line from the listing. The accountant must hear of it as
+// the toolfilter's operation: the sum check ties and the request books the saving (#1732).
+func TestSkillRemovalIsReportedToTheAccountant(t *testing.T) {
+	const doc = "preset: medium\ncg_skills: keep\ncomponents:\n  toolfilter:\n    remove: [skill__dataviz]\n"
+	runCGSkillsAcc(t, doc, "user-skill-alone", true, false)
+	found := false
+	for _, op := range lastCGSkillsOps {
+		found = found || op == "context-guru.toolfilter"
+	}
+	if !found {
+		t.Errorf("no toolfilter operation booked; operators: %v", lastCGSkillsOps)
+	}
+}
+
+// lastCGSkillsOps are the operators the accountant booked for the last runCGSkillsAcc request.
+var lastCGSkillsOps []string
 
 // runCGSkillsAcc sends one request and checks the accountant. With expectGap it does not fail on a sum check,
 // and returns the gap in bytes (bodies minus ops).
@@ -90,6 +100,10 @@ func runCGSkillsAcc(t *testing.T, doc, session string, wantKept, expectGap bool)
 	}
 	e := tap.waitAll(t, 1)[0]
 	r, _ := e.AccountantResult()
+	lastCGSkillsOps = nil
+	for _, o := range r.Ops {
+		lastCGSkillsOps = append(lastCGSkillsOps, o.Operator)
+	}
 	if expectGap {
 		if len(r.Checks) == 1 {
 			var ops, bodies int
