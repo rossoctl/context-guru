@@ -53,6 +53,14 @@ import (
 // token counts of a whole section), using accwire.For(raw).Sections so the SAME tools/system/
 // messages split as the A-sourced byte counts, not a second guess at the boundary. tokens_basis
 // is always "estimate": this host makes no provider token-count call on the request path.
+// (Sub-plan C8) fills resp.tool_use_by (Host.Response.ToolUseBy): accrec.BuildToolUseBy counts
+// usage.ToolUseNames, the response's own tool-call names this method already reads for
+// StopReason — a best-effort read off the (possibly sniffed, not exhaustive) response bytes,
+// not re-derived here, only counted.
+// resp.bytes/resp.blk.text/.blk.thinking stay absent: counting them needs a read of the full
+// response body this method does not have today (a streamed response's bytes are never fully
+// buffered; Usage carries token tiers and tool-call names, not a block-type breakdown) — left for
+// a later sub-plan.
 // Ops stays at its zero value — absent, unknown — until a later sub-plan fills it.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {
@@ -107,6 +115,7 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
 	host.StructureIn.ToolsTokens, host.StructureIn.SystemTokens, host.StructureIn.MessagesTokens, host.StructureIn.TokensBasis = accrec.BuildTokenCounts(c.accClient)
 	host.StructureOut.ToolsTokens, host.StructureOut.SystemTokens, host.StructureOut.MessagesTokens, host.StructureOut.TokensBasis = accrec.BuildTokenCounts(c.accForwardedRaw)
+	host.Response.ToolUseBy = accrec.BuildToolUseBy(usage.ToolUseNames)
 	triggerKey := accrec.ThreadTriggerKey(c.tenant, c.accMeta.Session, threadID)
 	var bodyHash uint64
 	hasBodyHash := len(c.accClientBody.Pos) > 0
