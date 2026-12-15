@@ -1554,6 +1554,11 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			// The original goes upstream, so no operation of the savings record is on the wire: drop
 			// the record, and the event books no saving.
 			ac.accDrop()
+			// The original IS the forwarded body here (the line above's own comment): accEnd never
+			// ran, so accForwardedRaw would otherwise stay empty and emitEvent's body.out fallback
+			// parse (Sub-plan C6a's known-gap fix) would have nothing to parse. accClient already
+			// holds exactly these bytes (accBegin), so this is not a guess.
+			ac.accForwardedRaw = ac.accClient
 		}
 		body = prep.Body
 		preBody, anchor, tr, added, threadID, threadOf := prep.PreBody, prep.Anchor, prep.Trace, prep.Added, prep.ThreadID, prep.ThreadOf

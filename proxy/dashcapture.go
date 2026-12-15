@@ -235,14 +235,21 @@ type capture struct {
 	// accClientBody/accForwardedBody are the accountant.Body values accEndNow's Record call built for
 	// the client body and the body sent upstream (body.in/body.out, events.md §6.5). accClientBP/
 	// accForwardedBP are their own breakpoints, which can differ when a component added or removed a
-	// cache mark on the way upstream. Kept for emitEvent (Sub-plan C6a); zero-value when accEndNow never ran.
+	// cache mark on the way upstream. Kept for emitEvent (Sub-plan C6a); zero-value when accEndNow
+	// never completed (a drop) -- emitEvent falls back to re-parsing accClient/accForwardedRaw
+	// itself then (accrec.FallbackBody), rather than send the zero value as a false "body was
+	// empty".
 	accClientBody, accForwardedBody accountant.Body
 	accClientBP, accForwardedBP     []accountant.Breakpoint
-	// accForwardedRaw is the raw bytes accEndNow was given as the body sent upstream (the same value
-	// Record's own events copy parses, since the round-1 fix on Sub-plan C6a). Kept so emitEvent can
-	// run its own, separate message-shape parse (accrec.BuildMessageShape, Sub-plan C6b) on the real
-	// sent bytes; accClient already holds the client's own raw bytes for the same purpose. Nil when
-	// accEndNow never ran.
+	// accForwardedRaw is the raw bytes sent upstream (the same value Record's own events copy
+	// parses, since the round-1 fix on Sub-plan C6a). Kept so emitEvent can run its own, separate
+	// message-shape parse (accrec.BuildMessageShape, Sub-plan C6b) on the real sent bytes, and (the
+	// known-gap fix above) as the fallback source for accForwardedBody on a drop; accClient already
+	// holds the client's own raw bytes for the same purposes. Set before accEndNow's Record call
+	// runs, not after, so a panic inside Record still leaves it; the fail-open panic-before-forward
+	// path, where accEndNow never ran at all, sets it explicitly to accClient's own bytes (the
+	// fail-open guarantee is that the original goes upstream unchanged). Nil only when accBegin
+	// itself never ran.
 	accForwardedRaw []byte
 	// rounds is the number of upstream rounds of the expand loop (noteRounds). The usage is the
 	// LAST round's, billed on a body the expand loop grew, while the savings record holds the

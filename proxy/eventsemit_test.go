@@ -520,13 +520,13 @@ func TestEmitEventMessageShapeEndToEnd(t *testing.T) {
 }
 
 // TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded (Sub-plan C6b, round-1
-// review fix): the two sides are not symmetric on a record dropped between accBegin and accEndNow.
-// accBegin sets accClient in the same statement as accMeta (the field emitEvent's own guard
-// requires), so every record this method ever sends — dropped or not — has a real accClient, and
-// StructureIn.Shape is present and real on it. accForwardedRaw is set only by accEndNow, which never
-// ran on a drop, so StructureOut.Shape alone is genuinely absent (Parsed=false, which the events
-// module encodes as nothing at all) — unlike C6a's body.out.*.count fields, which read as a false
-// zero in the same case (a known, documented, pre-existing gap).
+// review fix) isolates the Shape group's own absence rule from the A-sourced count fix below: with
+// accForwardedRaw left nil (its state right after accBegin, before anything sets it) and accReq
+// still non-nil (so the known-gap fallback below does not fire), StructureOut.Shape is genuinely
+// absent (Parsed=false, which the events module encodes as nothing at all). A real drop no longer
+// reaches emitEvent in quite this shape — proxy.go/accountant_wire.go now always set
+// accForwardedRaw and nil accReq together — see
+// TestEmitEventBodyCountsOnADroppedRecordAreNotAFalseZero for that case.
 func TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded(t *testing.T) {
 	em, logger := newTestEmitter(t)
 	c := openedCapture(em)
@@ -541,6 +541,55 @@ func TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded(t *te
 	}
 	if _, ok := attr(r, "body.out.msg.user"); ok {
 		t.Error(`"body.out.msg.user" is present with no forwarded body captured, want absent`)
+	}
+}
+
+// TestEmitEventBodyCountsOnADroppedRecordAreNotAFalseZero is the fix for the known gap C6a/C6d
+// left documented in docs/data-dependence/features/events-stream.md: a record dropped before
+// accEndNow completed (accReq back to nil via accDrop) used to send body.in/body.out.*.count as a
+// false 0 (accClientBody/accForwardedBody never left the zero value), reading as "the body was
+// empty" rather than "never captured". emitEvent now falls back to re-parsing accClient/
+// accForwardedRaw itself (accrec.FallbackBody) whenever accReq is nil, giving the real counts
+// instead.
+func TestEmitEventBodyCountsOnADroppedRecordAreNotAFalseZero(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.savings = newSavingsTracker()
+	c.accClient = anthropicRequest("claude-3") // 3 messages, no tools (TestEmitEventBodyStructureEndToEnd)
+	c.accForwardedRaw = c.accClient            // the fail-open guarantee: the original went upstream unchanged
+	c.accDrop()                                // the real drop path: nils accReq, leaves accClientBody/accForwardedBody zero
+
+	c.emitEvent(Usage{}, false)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "body.in.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.in.messages.count = %v (present %v), want 3, not a false 0", v, ok)
+	}
+	if v, ok := attr(r, "body.out.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.out.messages.count = %v (present %v), want 3, not a false 0", v, ok)
+	}
+}
+
+// TestEmitEventBodyCountsOnADroppedRecordWithNoForwardedRawStayZero: a drop where accForwardedRaw
+// itself was never captured either (accBegin ran, but neither known drop site's fix applies — a
+// defensive case, not one this host's own call sites reach today) gives body.out's real zero value,
+// not a panic: accrec.FallbackBody of a nil/empty raw returns the zero Body, same as the caller
+// already had.
+func TestEmitEventBodyCountsOnADroppedRecordWithNoForwardedRawStayZero(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.savings = newSavingsTracker()
+	c.accClient = anthropicRequest("claude-3")
+	c.accDrop()
+
+	c.emitEvent(Usage{}, false)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "body.in.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.in.messages.count = %v (present %v), want 3, not a false 0", v, ok)
+	}
+	if v, ok := attr(r, "body.out.messages.count"); !ok || v.AsInt64() != 0 {
+		t.Errorf("body.out.messages.count = %v (present %v), want a real 0 (no forwarded raw captured at all)", v, ok)
 	}
 }
 

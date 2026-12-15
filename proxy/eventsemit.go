@@ -22,17 +22,31 @@ import (
 // Identity.Tenant/Project, Route.Provider/Model/ClientName/Version, the full Timing group,
 // Response.Status, plus resp.error_kind for a known failure (Sub-plan C4), resp.stop_reason/
 // resp.sse_buffered (Sub-plan C5), and (Sub-plan C6a) the A-sourced §6.5 body structure:
-// Request.Client/Forwarded (the accountant.Body values accEndNow's Record call already builds for
-// the client body and the body sent upstream) and ClientBP/ForwardBP (their own breakpoints). The
-// module derives body.in/out.count/bytes/media_bytes/max_bytes, the breakpoint list,
-// prefix_at_breakpoints and common_prefix from these alone. (Sub-plan C6b) fills the H-sourced
-// message-shape counts (StructureIn/StructureOut.Shape): accrec.BuildMessageShape parses c.accClient/
-// c.accForwardedRaw a second time, since accountant.Body carries no block-type information at all.
-// The two sides are not symmetric on a record dropped between accBegin and accEndNow: accBegin sets
-// accClient in the same statement as accMeta (the field this method's own guard requires), so
-// StructureIn.Shape is present and real on every record this method sends, dropped or not; accEndNow
-// alone sets accForwardedRaw, so StructureOut.Shape alone is genuinely absent (Parsed=false) on such
-// a drop.
+// Request.Client/Forwarded (the accountant.Body values accEndNow's Record call builds for the
+// client body and the body sent upstream, on the normal path) and ClientBP/ForwardBP (their own
+// breakpoints). The module derives body.in/out.count/bytes/media_bytes/max_bytes, the breakpoint
+// list, prefix_at_breakpoints and common_prefix from these alone.
+//
+// On a record dropped before accEndNow completed (accReq went back to nil via accDrop — a pipeline
+// panic before forward, or a panic inside Record itself on a hostile body), accClientBody/
+// accForwardedBody stay the zero value: sending them as-is would read as "the body was empty"
+// (every body.*.count 0) rather than "never captured," and the events module has no presence flag
+// for this group at all (unlike UsagePresent/ToolDeclsKnown) — originally left as a known gap
+// needing an accountant module change. It does not: this method instead re-parses the raw bytes
+// this capture already has (accrec.FallbackBody, the same accwire.For(raw).Parse Record's own
+// parse runs) when accReq is nil. accClient (the client's own raw bytes) is always available by
+// then, set in the same statement as accMeta (this method's own guard requires it); accForwardedRaw
+// (the raw bytes that actually went upstream) is now set before Record runs, not after, so a panic
+// inside Record still leaves it, and the fail-open panic-before-forward path (proxy.go, where
+// accEndNow never ran at all) sets it explicitly to accClient's own bytes — the fail-open guarantee
+// is that the original goes upstream unchanged, not a guess. Both re-parses are then exact: deterministic,
+// and against the Recorder's own read-only Thinking.Lookup table, so they give the identical Body/
+// breakpoints Record's own parse would have.
+// (Sub-plan C6b) fills the H-sourced message-shape counts (StructureIn/StructureOut.Shape):
+// accrec.BuildMessageShape parses c.accClient/c.accForwardedRaw a second time (independently of the
+// Client/Forwarded fallback above, since accountant.Body carries no block-type information at all).
+// Both sides are now present and real on every record this method sends, dropped or not, since
+// accForwardedRaw is always set by the time this runs (the same fix above).
 // (Sub-plan C6c) fills trigger.kind/trigger.basis (Host.Trigger): accrec.BuildTriggerInput reads
 // the client body's own last transcript entry and the host's own already-known facts (hasInherit,
 // RequestMeta.Compaction, accClientBody's own cumulative hash), and c.triggers.Classify applies
@@ -141,15 +155,27 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	host.Trigger = c.triggers.Classify(triggerKey, triggerIn)
 	c.triggers.RecordStopReason(triggerKey, stopReason)
 	host.ToolDecls, host.ToolDeclsKnown = accrec.BuildToolDecls(wire, c.accClient, c.accForwardedRaw)
+	// accClientBody/accForwardedBody are the zero value when accEndNow never completed (a drop:
+	// accReq went back to nil via accDrop; this method's own guard above already requires accBegin
+	// to have run at all). A false "body was empty" (body.in/out.*.count all 0) is worse than one
+	// extra parse re-deriving the real counts from the raw bytes this capture already has
+	// (accrec.FallbackBody; Sub-plan C6a's known-gap fix) -- the same parse accEndNow's own Record
+	// call would have run, just run here instead of never.
+	clientBody, clientBP := c.accClientBody, c.accClientBP
+	forwardedBody, forwardBP := c.accForwardedBody, c.accForwardedBP
+	if c.accReq == nil {
+		clientBody, clientBP = accrec.FallbackBody(c.accClient, c.savings.Thinking.Lookup)
+		forwardedBody, forwardBP = accrec.FallbackBody(c.accForwardedRaw, c.savings.Thinking.Lookup)
+	}
 	req := events.Request{
 		Meta:      c.accMeta,
 		Thread:    accountant.Thread{ID: threadID, Parent: parent},
 		Facts:     c.accFacts,
 		Host:      host,
-		Client:    c.accClientBody,
-		Forwarded: c.accForwardedBody,
-		ClientBP:  c.accClientBP,
-		ForwardBP: c.accForwardedBP,
+		Client:    clientBody,
+		Forwarded: forwardedBody,
+		ClientBP:  clientBP,
+		ForwardBP: forwardBP,
 	}
 	if usageOK {
 		req.Usage, req.UsagePresent = usage.accrec().Accountant(), true
