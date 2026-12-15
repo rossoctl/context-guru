@@ -70,6 +70,20 @@ func Retract(res Result) {
 // Refusals is the number of times the upstream refused a marker and accepted the retry.
 func Refusals() int64 { return refusedTotal.Load() }
 
+// Settle is the refusal-flag rule without an HTTP response. A host that resends through its own
+// Resender calls it once the answer is known. lastResendWasMarker says that the last request sent
+// was the resend without the marker. finalStatus is the status of the answer to it, and 0 when the
+// resend failed in transport. When the marker-free resend is accepted (status 1 to 399), the marker
+// was the cause: Settle records the flag for the thread and returns true. In every other case it
+// records nothing and returns false. RetryRefused calls it too, so there is one rule.
+func Settle(kv KV, threadKey string, lastResendWasMarker bool, finalStatus int) bool {
+	if !lastResendWasMarker || finalStatus <= 0 || finalStatus >= 400 {
+		return false
+	}
+	NoteRefused(kv, threadKey)
+	return true
+}
+
 // Refusal is a round-0 request that carries a marker and that the upstream refused.
 type Refusal struct {
 	// Before is the request from before the effort step: the body without the marker.
@@ -94,9 +108,11 @@ func RetryRefused(resp *http.Response, err error, body []byte, r Refusal) (_ *ht
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
 	resp.Body.Close()
 	resp, err = r.Do(r.Before)
-	if err == nil && resp != nil && resp.StatusCode < 400 {
-		NoteRefused(r.Store, r.ThreadKey)
+	status := 0 // a transport error is no answer
+	if err == nil && resp != nil {
+		status = resp.StatusCode
 	}
+	Settle(r.Store, r.ThreadKey, true, status)
 	Retract(r.Res)
 	return resp, err, r.Before, true
 }

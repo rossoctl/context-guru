@@ -38,6 +38,17 @@ type Pre struct {
 	// InjectAdjudicate is the adjudication tool injection mode ("" means adjudicate.InjectAuto).
 	// adjudicate.InjectNever turns the injection off, for a host that has no handler for the tool.
 	InjectAdjudicate string
+	// EffortCanResend is the host's veto on the effort offer step. It says whether the host can send a
+	// refused request again without the marker. A host that cannot resend (no Resender on its
+	// listener) must not get a marker that may need a resend. It runs before the effort step reads
+	// any content. nil means yes: the default is today's behavior.
+	EffortCanResend func() bool
+	// EffortBodyApplied is the host's second veto on the effort offer step. It says whether the
+	// host's write of the body took effect. The host writes the body in Done or Account (both run
+	// before the effort step) and gives back the result here. A marker on a body the host did not
+	// write would never reach the upstream, and the host would then settle a refusal it did not
+	// see. nil means yes.
+	EffortBodyApplied func() bool
 	// Orig is the request as the agent sent it. Prepare forwards it when a step panics.
 	Orig []byte
 	// MakeThreadOf builds the thread resolver of the request (thread.Tracker.ResolveSession bound to
@@ -211,7 +222,7 @@ func Prepare(p Pre) *Prepared {
 			p.Account(th, body, tr, func() []byte { return adjust(orig) }, adjust)
 		}
 		// No marker on a thread where the upstream refused one before (effortoffer.NoteRefused).
-		if key := thread.Key(tr.Session, th.ID); enforce && p.Pipe.EffortOffer() && !effortoffer.Refused(p.EffortStore, key) {
+		if key := thread.Key(tr.Session, th.ID); enforce && p.Pipe.EffortOffer() && p.effortAllowed() && !effortoffer.Refused(p.EffortStore, key) {
 			// effortoffer.Apply fails open: a body it cannot read comes back unchanged.
 			before := body
 			body, out.EffortOffer = effortoffer.Apply(p.Wire, p.Client, body)
@@ -222,6 +233,11 @@ func Prepare(p Pre) *Prepared {
 		}
 	}()
 	return out
+}
+
+// effortAllowed runs the host's vetoes of the effort offer step. A nil gate says yes.
+func (p Pre) effortAllowed() bool {
+	return (p.EffortCanResend == nil || p.EffortCanResend()) && (p.EffortBodyApplied == nil || p.EffortBodyApplied())
 }
 
 // Inject advertises the proxy's own tools on a request the host rewrites: the expand tool, then
