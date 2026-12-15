@@ -746,4 +746,7 @@ func TestEmitEventTokenCountsEndToEnd(t *testing.T) {
 	if v, ok := attr(r, "body.in.messages.tokens"); !ok || v.AsInt64() <= 0 {
 		t.Errorf("body.in.messages.tokens = %v (present %v), want a positive count", v, ok)
 	}
+	if v, ok := attr(r, "body.out.messages.tokens"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("body.out.messages.tokens = %v (present %v), want a positive count", v, ok)
+	}
 }
