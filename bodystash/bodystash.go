@@ -45,9 +45,9 @@
 //     smaller store (8 / 8 MiB / 32 MiB) for Task subagent threads (cortex#2289). The bounds are
 //     constructor parameters here, so each host keeps its own calibrated numbers; New keeps
 //     context-guru's, and neither host's numbers are imposed on the other.
-//   - Cortex's copy also has Forget/ForgetAll/Has and a two-store split that context-guru does not
-//     use. Those stay out of this package until a host needs them; adding unused API now would be
-//     gold-plating. Cortex's B2 adoption adds them if it keeps that shape.
+//   - Cortex's copy also has a two-store split (a smaller store for Task subagent threads,
+//     cortex#2289) that context-guru does not use. That stays out of this package until a host needs
+//     it; a host that wants it keeps two Stash instances, one per NewBounded call.
 package bodystash
 
 import (
@@ -197,6 +197,43 @@ func (s *Stash) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.m)
+}
+
+// Has reports whether session has a stashed entry.
+func (s *Stash) Has(session string) bool {
+	if s == nil || session == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.m[session]
+	return ok
+}
+
+// Forget deletes session's stashed entry, if any. A host calls this when a session itself ends, for
+// example on a user-triggered erase, so a later ask for that session reports components.ErrNoPrefix
+// instead of reading bytes from before the erase.
+func (s *Stash) Forget(session string) {
+	if s == nil || session == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old, ok := s.m[session]; ok {
+		s.bytes -= len(old.forwarded) + len(old.preBody)
+		delete(s.m, session)
+	}
+}
+
+// ForgetAll deletes every stashed entry.
+func (s *Stash) ForgetAll() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m = map[string]entry{}
+	s.bytes = 0
 }
 
 // CoversSpan implements components.PrefixCoverage: it reports whether the stashed PRE-pipeline body

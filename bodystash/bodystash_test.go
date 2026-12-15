@@ -83,6 +83,73 @@ func TestDropsTheOldestEntryNotTheActiveOne(t *testing.T) {
 	}
 }
 
+// Has reports a present session and not an absent one, and Forget deletes exactly the named
+// session's entry, counting its bytes back out of the bound and leaving every other session alone.
+func TestHasAndForget(t *testing.T) {
+	s := New()
+	body := []byte(bodyFixture)
+	s.Put("a", bschemas.Anthropic, body, body)
+	s.Put("b", bschemas.Anthropic, body, body)
+	if !s.Has("a") || !s.Has("b") {
+		t.Fatal("Has reported false for a session that was just Put")
+	}
+	if s.Has("never") {
+		t.Fatal("Has reported true for a session that was never Put")
+	}
+	before := s.bytes
+
+	s.Forget("a")
+
+	if s.Has("a") {
+		t.Error("Forget left the session's entry in place")
+	}
+	if !s.Has("b") {
+		t.Error("Forget removed a different session's entry")
+	}
+	if got := s.Get("a"); got != nil {
+		t.Errorf("Get(\"a\") after Forget = %v, want nil", got)
+	}
+	if want := before - len(body) - len(body); s.bytes != want {
+		t.Errorf("s.bytes = %d after Forget, want %d (byte accounting leaked)", s.bytes, want)
+	}
+
+	// Forgetting an absent or empty session is a no-op, not a panic.
+	s.Forget("never")
+	s.Forget("")
+}
+
+// ForgetAll empties the stash: every session reports Has == false and Len == 0.
+func TestForgetAll(t *testing.T) {
+	s := New()
+	body := []byte(bodyFixture)
+	s.Put("a", bschemas.Anthropic, body, body)
+	s.Put("b", bschemas.Anthropic, body, body)
+
+	s.ForgetAll()
+
+	if n := s.Len(); n != 0 {
+		t.Fatalf("Len = %d after ForgetAll, want 0", n)
+	}
+	if s.Has("a") || s.Has("b") {
+		t.Fatal("ForgetAll left a session behind")
+	}
+	// The stash still works after being emptied.
+	s.Put("c", bschemas.Anthropic, body, body)
+	if !s.Has("c") {
+		t.Fatal("stash unusable after ForgetAll")
+	}
+}
+
+// A nil *Stash is safe for Has, Forget and ForgetAll, the same as every other method.
+func TestNilStashHasForgetForgetAll(t *testing.T) {
+	var s *Stash
+	if s.Has("x") {
+		t.Fatal("nil stash: Has(x) = true")
+	}
+	s.Forget("x")
+	s.ForgetAll()
+}
+
 // NewBounded honors a host's own numbers, so the Cortex plugin keeps its smaller caps.
 func TestNewBoundedHonorsHostNumbers(t *testing.T) {
 	s := NewBounded(2, DefaultMaxBody, DefaultMaxBytes)
