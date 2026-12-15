@@ -66,10 +66,11 @@ import (
 // is usage.Output as-is, tokens.reasoning is usage.Thinking.Tokens when the provider reported a
 // thinking-token count at all (usage.Thinking.HasTokens) — the same table thinkcount already
 // keeps to price a returned thinking block at its own count. Both are filled only when usageOK,
-// matching req.Usage/req.UsagePresent's own gate (the module reads CostFacts only when
-// usagePresent). cost.* (the money figures, §6.7) stays unfilled: cost.source/.provenance/
-// .refused need a design decision mapping this host's own cost-computation paths to the module's
-// enums, not just wiring — left for a later sub-plan.
+// matching req.Usage/req.UsagePresent's own gate: the module emits the whole tokens.* group only
+// when usagePresent (unlike cost.*'s money fields, which it emits regardless). cost.* itself
+// (§6.7) stays unfilled: cost.source/.provenance/.refused need a design decision mapping this
+// host's own cost-computation paths to the module's enums, not just wiring — left for a later
+// sub-plan.
 // Ops stays at its zero value — absent, unknown — until a later sub-plan fills it.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {

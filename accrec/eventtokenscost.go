@@ -15,8 +15,10 @@ import "github.com/rossoctl/context-guru/thinkcount"
 // not an estimate rounded to 0.
 //
 // Both are meaningful only when the caller already knows the response billed usage: the events
-// module reads CostFacts at all only when usagePresent is true, so the caller gates this call the
-// same way it already gates req.Usage/req.UsagePresent.
+// module emits the whole tokens.* group, including tokens.output/.reasoning, only when
+// usagePresent is true (unlike cost.*'s money fields, which encodeTokensCost emits regardless of
+// usagePresent), so the caller gates this call the same way it already gates
+// req.Usage/req.UsagePresent.
 func BuildTokensCost(output int64, thinking thinkcount.Response) (outputTokens *int, reasoning *int) {
 	o := int(output)
 	outputTokens = &o
