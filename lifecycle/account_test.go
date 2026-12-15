@@ -42,6 +42,7 @@ func TestAccountGivesTheAccountantAClientBodyThatTies(t *testing.T) {
 	}
 	orig := accountBody()
 	var client func() []byte
+	var adjust func([]byte) []byte
 	var forwarded []byte
 	var ops []accountant.Operation
 	called := false
@@ -54,8 +55,8 @@ func TestAccountGivesTheAccountantAClientBodyThatTies(t *testing.T) {
 			})
 			return res.Body, 0, res.Trace
 		},
-		Account: func(_ thread.Result, body []byte, tr apply.Trace, c func() []byte) {
-			called, client, forwarded, ops = true, c, body, tr.Ops
+		Account: func(_ thread.Result, body []byte, tr apply.Trace, c func() []byte, adj func([]byte) []byte) {
+			called, client, adjust, forwarded, ops = true, c, adj, body, tr.Ops
 		},
 	})
 	if out.Panic != nil || !called {
@@ -74,6 +75,14 @@ func TestAccountGivesTheAccountantAClientBodyThatTies(t *testing.T) {
 	}
 	if got := checks(client()); got != 0 {
 		t.Errorf("library client body: checks failed: %d", got)
+	}
+	// A host with its own client body (here a copy of the original) gets the same tying body from adjust.
+	own := append([]byte(nil), orig...)
+	if got := checks(adjust(own)); got != 0 {
+		t.Errorf("adjust(own client body): checks failed: %d", got)
+	}
+	if got := checks(adjust(orig)); got != 0 {
+		t.Errorf("adjust(Pre.Orig): checks failed: %d", got)
 	}
 	if got := checks(orig); got == 0 {
 		t.Error("the original client body ties too: the cg-skills removal is not what the test needs")

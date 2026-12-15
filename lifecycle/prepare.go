@@ -72,7 +72,11 @@ type Pre struct {
 	// less the cg-skills lines the request removed (apply.ClientForAccountant). Prepare does no
 	// work on the body until the host calls client, so the host calls it off the request path
 	// (issue #1059). A host never needs its own call to apply.ClientForAccountant.
-	Account func(th thread.Result, body []byte, tr apply.Trace, client func() []byte)
+	//
+	// A host that gets its client body elsewhere (Cortex's accountant client body, not Pre.Orig) calls
+	// adjust(own) instead of client(). It returns own less the same lines, by the same rule. Like client,
+	// it does no work until the host calls it, so the host calls it off the request path.
+	Account func(th thread.Result, body []byte, tr apply.Trace, client func() []byte, adjust func(own []byte) []byte)
 	// OnRepair and OnStray report counts of repaired and answered calls, for the host's log.
 	OnRepair func(n int)
 	OnStray  func(n int)
@@ -200,7 +204,8 @@ func Prepare(p Pre) *Prepared {
 		}
 		if p.Account != nil {
 			orig, removed := p.Orig, tr.CGSkills.Removed
-			p.Account(th, body, tr, func() []byte { return apply.ClientForAccountant(orig, removed) })
+			adjust := func(own []byte) []byte { return apply.ClientForAccountant(own, removed) }
+			p.Account(th, body, tr, func() []byte { return adjust(orig) }, adjust)
 		}
 		// No marker on a thread where the upstream refused one before (effortoffer.NoteRefused).
 		if key := thread.Key(tr.Session, th.ID); enforce && p.Pipe.EffortOffer() && !effortoffer.Refused(p.EffortStore, key) {

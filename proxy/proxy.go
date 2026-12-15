@@ -1534,7 +1534,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			// the provider bills the injected tool declarations, so the library's bytes-to-tokens
 			// ratio must count them too. They are appended to `tools`, so no message moves and the
 			// operations' positions stay valid.
-			Account: func(th thread.Result, b []byte, tr apply.Trace, client func() []byte) {
+			Account: func(th thread.Result, b []byte, tr apply.Trace, client func() []byte, _ func([]byte) []byte) {
 				if ac != nil {
 					ac.accClientOf = client
 				}
