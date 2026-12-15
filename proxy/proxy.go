@@ -2060,20 +2060,27 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 					st = resp.StatusCode
 				}
 				step := rs.Next(st)
+				if step == lifecycle.RetryNone {
+					break
+				}
+				var retried bool
 				switch step {
 				case lifecycle.RetryEffort:
-					resp, err, body, _ = eff.retryRefused(h, r, up, tn.Store, resp, err, body)
-					r.Header, eff = eff.hdr, nil
+					if resp, err, body, retried = eff.retryRefused(h, r, up, tn.Store, resp, err, body); retried {
+						r.Header, eff = eff.hdr, nil
+					}
 				case lifecycle.RetryDeferral:
-					resp, err, body, _ = inband.RetryRefused(resp, err, body, inband.Refused{
+					resp, err, body, retried = inband.RetryRefused(resp, err, body, inband.Refused{
 						Orig: di.Orig, Search: di.Search,
 						Do:   func(b []byte) (*http.Response, error) { return h.doUpstream(r, up, b) },
 						Book: func(status int, errBody []byte, ok bool) { h.deferRetry(di, status, errBody, ok) },
 					})
-					// The original declares no search tool of ours: nothing to hold or answer from here on.
-					di, searchOn, respSplice = nil, false, false
+					if retried {
+						// The original declares no search tool of ours: nothing to hold or answer from here on.
+						di, searchOn, respSplice = nil, false, false
+					}
 				}
-				if step == lifecycle.RetryNone {
+				if !retried {
 					break
 				}
 				rs = rs.After(step)

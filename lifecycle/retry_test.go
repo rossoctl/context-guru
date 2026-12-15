@@ -1,6 +1,14 @@
 package lifecycle
 
-import "testing"
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/rossoctl/context-guru/effortoffer"
+	"github.com/rossoctl/context-guru/inband"
+)
 
 func TestRetriesOrder(t *testing.T) {
 	for _, tc := range []struct {
@@ -53,5 +61,33 @@ func TestRetriesDeferralDropsTheMarkerToo(t *testing.T) {
 	}
 	if got := (Retries{true, true}).After(RetryEffort); got != (Retries{Deferral: true}) {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// When Next names a step, the library's resend function for that step retries. It retries for
+// every status, so the 3 places share one refusal rule (schema.IsRefusal).
+func TestRetriesNextMatchesTheResendFunctions(t *testing.T) {
+	answer := func(status int) *http.Response {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("x"))}
+	}
+	send := func([]byte) (*http.Response, error) { return answer(200), nil }
+	for status := 0; status < 600; status++ {
+		var resp *http.Response
+		if status > 0 {
+			resp = answer(status)
+		}
+		eff := Retries{Marker: true}.Next(status) == RetryEffort
+		_, _, _, gotEff := effortoffer.RetryRefused(resp, nil, nil, effortoffer.Refusal{Do: send})
+		if eff != gotEff {
+			t.Fatalf("status %d: Next names effort %v, RetryRefused retried %v", status, eff, gotEff)
+		}
+		if status > 0 {
+			resp = answer(status)
+		}
+		def := Retries{Deferral: true}.Next(status) == RetryDeferral
+		_, _, _, gotDef := inband.RetryRefused(resp, nil, nil, inband.Refused{Do: send})
+		if def != gotDef {
+			t.Fatalf("status %d: Next names deferral %v, RetryRefused retried %v", status, def, gotDef)
+		}
 	}
 }

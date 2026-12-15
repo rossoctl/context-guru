@@ -1,6 +1,6 @@
 package lifecycle
 
-import "net/http"
+import "github.com/rossoctl/context-guru/schema"
 
 // RetryStep is the next resend of a refused round-0 request.
 type RetryStep int
@@ -30,9 +30,9 @@ type Retries struct {
 }
 
 // Next gives the next resend for an answer. status is the HTTP status of the last answer, and 0
-// when the send failed in transport. Only a 400 or a 422 is a refusal.
+// when the send failed in transport. Only a refusal (schema.IsRefusal) names a step.
 func (r Retries) Next(status int) RetryStep {
-	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+	if !schema.IsRefusal(status) {
 		return RetryNone
 	}
 	switch {

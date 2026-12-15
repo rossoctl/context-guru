@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"sync/atomic"
+
+	"github.com/rossoctl/context-guru/schema"
 )
 
 // Fail open when the upstream refuses the marker. A gateway that strips the beta header, or a route
@@ -71,13 +73,13 @@ func Retract(res Result) {
 func Refusals() int64 { return refusedTotal.Load() }
 
 // Settle is the refusal-flag rule without an HTTP response. A host that resends through its own
-// Resender calls it once the answer is known. lastResendWasMarker says that the last request sent
+// Resender calls it once the answer is known. lastResendDroppedMarker says that the last request sent
 // was the resend without the marker. finalStatus is the status of the answer to it, and 0 when the
 // resend failed in transport. When the marker-free resend is accepted (status 1 to 399), the marker
 // was the cause: Settle records the flag for the thread and returns true. In every other case it
 // records nothing and returns false. RetryRefused calls it too, so there is one rule.
-func Settle(kv KV, threadKey string, lastResendWasMarker bool, finalStatus int) bool {
-	if !lastResendWasMarker || finalStatus <= 0 || finalStatus >= 400 {
+func Settle(kv KV, threadKey string, lastResendDroppedMarker bool, finalStatus int) bool {
+	if !lastResendDroppedMarker || finalStatus <= 0 || finalStatus >= 400 {
 		return false
 	}
 	NoteRefused(kv, threadKey)
@@ -102,7 +104,7 @@ type Refusal struct {
 // body is Before, the markers are retracted from the totals, and the host must stop treating the
 // request as marker-carrying.
 func RetryRefused(resp *http.Response, err error, body []byte, r Refusal) (_ *http.Response, _ error, _ []byte, retried bool) {
-	if err != nil || resp == nil || (resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity) {
+	if err != nil || resp == nil || (!schema.IsRefusal(resp.StatusCode)) {
 		return resp, err, body, false
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
