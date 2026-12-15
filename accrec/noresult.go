@@ -1,21 +1,26 @@
 package accrec
 
-import "strconv"
+import (
+	"strconv"
+
+	"github.com/rossoctl/accountant/host/record"
+	"github.com/rossoctl/accountant/host/skip"
+)
 
 // The reasons a request books no accountant figure. The log line acc_fallback names one of them.
 const (
 	// DeferralUnplaced: a deferral whose stub cannot be placed (a stub that would not be smaller than its
 	// definition). Computing on the bodies as they are would fail the sum check, so no figure is computed.
-	DeferralUnplaced = "deferral_unplaced"
+	DeferralUnplaced = skip.ReasonDeferralUnplaced
 	// RejectedStatus: the provider answered with a status that is not 2xx.
-	RejectedStatus = "rejected_status"
+	RejectedStatus = skip.ReasonRejectedStatus
 	// ComputePanicked: the library panicked while it priced the request.
-	ComputePanicked = "compute_panicked"
+	ComputePanicked = record.ReasonComputePanicked
 )
 
 // Rejected is true when the provider answered with a status that is not 2xx. Status 0 means no upstream
 // answered (such as /compact), and is not a rejection.
-func Rejected(status int) bool { return status != 0 && (status < 200 || status > 299) }
+func Rejected(status int) bool { return skip.Rejected(status) }
 
 // ShouldCompute decides whether the accountant prices a request that has a record and a usage. A rejected request
 // (a status that is not 0 and not 2xx) books no saving, in tokens or in dollars: the body of a 4xx or 5xx can still

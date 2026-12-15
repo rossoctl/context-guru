@@ -9,7 +9,7 @@ toolchain go1.26.12
 require github.com/maximhq/bifrost/core v1.7.0
 
 // accountant prices context operations. The proxy and the dashboard import it, and the tests import its shared test cases.
-require github.com/rossoctl/accountant v0.20.0
+require github.com/rossoctl/accountant v0.21.0
 
 require (
 	github.com/alexaandru/go-sitter-forest/c v1.9.4
@@ -44,9 +44,9 @@ require (
 )
 
 require (
-	github.com/rossoctl/accountant/events v0.20.0
-	github.com/rossoctl/accountant/host v0.20.0
-	github.com/rossoctl/accountant/metrics v0.20.0
+	github.com/rossoctl/accountant/events v0.21.0
+	github.com/rossoctl/accountant/host v0.21.0
+	github.com/rossoctl/accountant/metrics v0.21.0
 	go.opentelemetry.io/otel/sdk/log v1.47.0
 )
 
@@ -87,7 +87,7 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0 // indirect
-	go.opentelemetry.io/otel/log v1.47.0 // indirect
+	go.opentelemetry.io/otel/log v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
 	go.opentelemetry.io/otel/sdk/metric v1.47.0
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
