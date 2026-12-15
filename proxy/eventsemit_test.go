@@ -703,3 +703,47 @@ func TestEmitEventToolDeclsEndToEnd(t *testing.T) {
 		t.Errorf("tools.decl = %+v, want an entry named Bash", decls)
 	}
 }
+
+// TestEmitEventTokenCountsEndToEnd (Sub-plan C7): a real request's record carries an estimate of
+// each §6.5 section's tokens on both bodies, plus tokens_basis="estimate" on each.
+func TestEmitEventTokenCountsEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	body := `{"model":"claude-3","max_tokens":64,"tools":[{"name":"Bash","input_schema":{"type":"object"}}],
+		"system":"be helpful","messages":[{"role":"user","content":"please run the tests"}]}`
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/anthropic/v1/messages", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-context-guru-session", "sess-events-tokens")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "body.in.tokens_basis"); !ok || v.AsString() != "estimate" {
+		t.Errorf("body.in.tokens_basis = %v (present %v), want estimate", v, ok)
+	}
+	if v, ok := attr(r, "body.out.tokens_basis"); !ok || v.AsString() != "estimate" {
+		t.Errorf("body.out.tokens_basis = %v (present %v), want estimate", v, ok)
+	}
+	if v, ok := attr(r, "body.in.tools.tokens"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("body.in.tools.tokens = %v (present %v), want a positive count", v, ok)
+	}
+	if v, ok := attr(r, "body.in.system.tokens"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("body.in.system.tokens = %v (present %v), want a positive count", v, ok)
+	}
+	if v, ok := attr(r, "body.in.messages.tokens"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("body.in.messages.tokens = %v (present %v), want a positive count", v, ok)
+	}
+}
