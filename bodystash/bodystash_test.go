@@ -9,6 +9,7 @@ import (
 
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/thread"
 )
 
 // bodyFixture is a small Anthropic body with two messages, enough for a span hash.
@@ -116,6 +117,33 @@ func TestHasAndForget(t *testing.T) {
 	// Forgetting an absent or empty session is a no-op, not a panic.
 	s.Forget("never")
 	s.Forget("")
+}
+
+// Forget erases every thread of the session, thread.Key(session, thread), and no other session's
+// threads, including a session whose id starts with the same characters.
+func TestForgetErasesEveryThreadOfTheSession(t *testing.T) {
+	s := New()
+	body := []byte(bodyFixture)
+	for _, k := range []string{"s", thread.Key("s", "main"), thread.Key("s", "sub1"),
+		"s2", thread.Key("s2", "main")} {
+		s.Put(k, bschemas.Anthropic, body, body)
+	}
+
+	s.Forget("s")
+
+	for _, k := range []string{"s", thread.Key("s", "main"), thread.Key("s", "sub1")} {
+		if s.Has(k) {
+			t.Errorf("Forget(\"s\") left %q in the stash", k)
+		}
+	}
+	for _, k := range []string{"s2", thread.Key("s2", "main")} {
+		if !s.Has(k) {
+			t.Errorf("Forget(\"s\") removed %q of a different session", k)
+		}
+	}
+	if want := 2 * 2 * len(body); s.bytes != want {
+		t.Errorf("s.bytes = %d after Forget, want %d", s.bytes, want)
+	}
 }
 
 // ForgetAll empties the stash: every session reports Has == false and Len == 0.

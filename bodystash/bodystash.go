@@ -51,6 +51,7 @@
 package bodystash
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -210,18 +211,21 @@ func (s *Stash) Has(session string) bool {
 	return ok
 }
 
-// Forget deletes session's stashed entry, if any. A host calls this when a session itself ends, for
-// example on a user-triggered erase, so a later ask for that session reports components.ErrNoPrefix
-// instead of reading bytes from before the erase.
+// Forget deletes every entry of session: the key session itself and every thread key
+// thread.Key(session, thread), which is session, NUL, thread. A host calls this when a session
+// ends, for example on a user-triggered erase, so no thread of that session keeps its bytes.
 func (s *Stash) Forget(session string) {
 	if s == nil || session == "" {
 		return
 	}
+	prefix := session + "\x00"
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old, ok := s.m[session]; ok {
-		s.bytes -= len(old.forwarded) + len(old.preBody)
-		delete(s.m, session)
+	for k, e := range s.m {
+		if k == session || strings.HasPrefix(k, prefix) {
+			s.bytes -= len(e.forwarded) + len(e.preBody)
+			delete(s.m, k)
+		}
 	}
 }
 
