@@ -15,6 +15,7 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/testutil"
 	"github.com/rossoctl/context-guru/thread"
@@ -314,30 +315,6 @@ func TestApplyModeResolvesTheThreadBeforeThePipeline(t *testing.T) {
 	}
 }
 
-// The prefix-ask stash is per thread since #423, so one Claude Code session adds an entry on
-// almost every turn (each auxiliary request is its own thread). A full stash drops the OLDEST
-// entries, so a thread that keeps sending — the main agent — is never the one dropped.
-func TestSentStashDropsTheOldestThreadNotTheActiveOne(t *testing.T) {
-	s := newSentStash()
-	body := []byte(`{"messages":[{"role":"user","content":"x"}]}`)
-	s.put(thread.Key("sess", ""), bschemas.Anthropic, body, body) // the main thread, first
-	for i := 0; i < maxSentSessions*2; i++ {
-		s.put(thread.Key("sess", fmt.Sprint("p:aux", i)), bschemas.Anthropic, body, body)
-		if i%10 == 0 {
-			s.put(thread.Key("sess", ""), bschemas.Anthropic, body, body) // the main thread keeps talking
-		}
-	}
-	if s.get(thread.Key("sess", "")) == nil {
-		t.Fatal("the active main thread's body was evicted")
-	}
-	if s.get(thread.Key("sess", "p:aux0")) != nil {
-		t.Error("the oldest auxiliary entry survived; eviction is not oldest-first")
-	}
-	if n := len(s.m); n > maxSentSessions {
-		t.Errorf("stash holds %d entries, bound is %d", n, maxSentSessions)
-	}
-}
-
 // threadBodyWithTools is threadBody plus a tools declaration — the metadata package thread
 // reads to tell the main agent from a side request (title, quota check, end-of-turn note).
 func threadBodyWithTools(texts ...string) []byte {
@@ -353,7 +330,7 @@ func threadBodyWithTools(texts ...string) []byte {
 // main thread's key and replace its stashed body.
 func TestSentStashSurvivesASideRequest(t *testing.T) {
 	tr := thread.New()
-	s := newSentStash()
+	s := bodystash.New()
 	scope := "t1\x00sess"
 
 	mainBody := threadBodyWithTools("fix the bug")
@@ -361,16 +338,16 @@ func TestSentStashSurvivesASideRequest(t *testing.T) {
 	if main.ID != thread.Primary {
 		t.Fatalf("precondition: main thread got %q, want primary", main.ID)
 	}
-	s.put(thread.Key("sess", main.ID), bschemas.Anthropic, mainBody, mainBody)
+	s.Put(thread.Key("sess", main.ID), bschemas.Anthropic, mainBody, mainBody)
 
 	sideBody := threadBody("fix the bug", "generate a title")
 	side := tr.Resolve(scope, "", sideBody, false)
 	if side.ID == main.ID {
 		t.Fatal("precondition: the side request got the main thread's id")
 	}
-	s.put(thread.Key("sess", side.ID), bschemas.Anthropic, sideBody, sideBody)
+	s.Put(thread.Key("sess", side.ID), bschemas.Anthropic, sideBody, sideBody)
 
-	if got := s.get(thread.Key("sess", main.ID)); string(got) != string(mainBody) {
+	if got := s.Get(thread.Key("sess", main.ID)); string(got) != string(mainBody) {
 		t.Fatalf("the side request's own stash entry replaced the main thread's: got %.80q", got)
 	}
 }
