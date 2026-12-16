@@ -1,8 +1,10 @@
 package proxy
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accwire"
@@ -26,7 +28,7 @@ func rootBody(root string) []byte {
 
 func rootOps(ops []accountant.Operation) (out []accountant.Operation) {
 	for _, o := range ops {
-		if strings.HasPrefix(o.ChangeID, "cg:headttl:") || strings.Contains(o.ChangeID, "headttl:root") {
+		if strings.Contains(o.ChangeID, "headttl:root") {
 			out = append(out, o)
 		}
 	}
@@ -137,5 +139,153 @@ func TestRootRelabelFingerprintsOffGivesNoSetsTTL(t *testing.T) {
 	r := rootOps(ops)
 	if len(r) != 1 || r[0].SetsTTL != "" || r[0].BeforeHash != 0 || r[0].SizeBefore != r[0].SizeAfter {
 		t.Fatalf("off must report the plain op: %+v", r)
+	}
+}
+
+// growBody is rootBody with n messages: a conversation that appends one message a turn.
+func growBody(n int, root string) []byte {
+	var m []string
+	for i := 0; i < n; i++ {
+		m = append(m, `{"role":"user","content":"turn `+string(rune('a'+i))+` `+strings.Repeat("word ", 1500)+`"}`)
+	}
+	rc := ""
+	if root != "" {
+		rc = `"cache_control":` + root + `,`
+	}
+	return []byte(`{"model":"aws/claude-opus-5",` + rc + `"system":[{"type":"text","text":"head"}],"messages":[` + strings.Join(m, ",") + `]}`)
+}
+
+// turn is one request of a growing thread: the client body, whether the host relabels it, the gap since
+// the request before, and the usage.
+type turn struct {
+	client []byte
+	relab  bool
+	gap    time.Duration
+	usage  Usage
+	// mod changes the reported ops (the upgrade case).
+	mod func([]accountant.Operation) []accountant.Operation
+}
+
+func runTurns(t *testing.T, fp bool, turns []turn) []accountant.Result {
+	t.Helper()
+	st := newSavingsTracker()
+	at := time.Unix(1_700_000_000, 0)
+	var out []accountant.Result
+	for i, tn := range turns {
+		at = at.Add(tn.gap)
+		fwd, ops := tn.client, []accountant.Operation(nil)
+		if tn.relab {
+			fwd, ops = relabelled(t, tn.client, thread.Primary)
+		}
+		if tn.mod != nil {
+			ops = tn.mod(ops)
+		}
+		if !fp {
+			ops = stripFingerprint(ops)
+		}
+		req := st.begin(accountant.RequestMeta{RequestID: "r" + strings.Repeat("x", i+1), Session: "s", Model: "m", At: at}, tn.client)
+		st.end(req, accountant.Thread{ID: "main"}, fwd, ops, accountant.EntryFacts{TTL: time.Hour, Lifetime: accountant.LifetimeExact})
+		out = append(out, st.compute(req, tn.usage))
+	}
+	return out
+}
+
+func effects(r accountant.Result, k string) (n int) {
+	for _, e := range r.CacheEffects {
+		if string(e.Kind) == string(k) {
+			n++
+		}
+	}
+	return n
+}
+
+const rootMark = `{"type":"ephemeral"}`
+
+// (a) and (b): the conversation grows and the host keeps relabelling. The op stays one active op, with no
+// check failure, and the rescue of a read after a gap over 5 minutes is booked.
+func TestRootRelabelGrowingConversation(t *testing.T) {
+	for _, gap := range []time.Duration{time.Minute, 10 * time.Minute} {
+		turns := []turn{
+			{growBody(2, rootMark), true, 0, Usage{CacheWrite: 3000, CacheWrite1h: 3000}, nil},
+			{growBody(3, rootMark), true, gap, Usage{CacheRead: 3000, CacheWrite: 1500, CacheWrite1h: 1500}, nil},
+		}
+		for _, fp := range []bool{true, false} {
+			r := runTurns(t, fp, turns)
+			name := gap.String() + map[bool]string{true: " fp on", false: " fp off"}[fp]
+			if r[1].ActiveOps != 1 || len(r[1].Checks) != 0 || len(r[0].Checks) != 0 {
+				t.Errorf("%s: active %d (want 1), checks %+v %+v", name, r[1].ActiveOps, r[0].Checks, r[1].Checks)
+			}
+			if got := effects(r[0], string(accountant.EffectTTLPremium)); got != 1 {
+				t.Errorf("%s: request 1 premiums %d, want 1", name, got)
+			}
+			if got := effects(r[1], string(accountant.EffectTTLPremium)); got != 1 {
+				t.Errorf("%s: request 2 premiums %d, want 1 (the new message only)", name, got)
+			}
+			wantRescue := 0
+			if gap > 5*time.Minute {
+				wantRescue = 1
+			}
+			if got := effects(r[1], string(accountant.EffectTTLRescue)); got != wantRescue {
+				t.Errorf("%s: rescues %d, want %d", name, got, wantRescue)
+			}
+		}
+	}
+}
+
+// (c) the host stops relabelling and the client root mark is 5 minutes. The op ends with fingerprints
+// on. The request then asks 5m, so the 1h entry that request 1 wrote is read after 10 minutes with no
+// 1h mark in the request: the library books no rescue for it (the rescue needs an active relabel).
+func TestRootRelabelStoppedAfterAGap(t *testing.T) {
+	turns := []turn{
+		{growBody(2, rootMark), true, 0, Usage{CacheWrite: 3000, CacheWrite1h: 3000}, nil},
+		{growBody(3, rootMark), false, 10 * time.Minute, Usage{CacheRead: 3000, CacheWrite: 1500}, nil},
+	}
+	r := runTurns(t, true, turns)
+	if r[1].ActiveOps != 0 || len(r[1].Checks) != 0 {
+		t.Errorf("fp on: active %d (want 0), checks %+v", r[1].ActiveOps, r[1].Checks)
+	}
+	if got := effects(r[1], string(accountant.EffectTTLRescue)); got != 0 {
+		t.Errorf("fp on: rescues %d, want 0 once the relabel ended", got)
+	}
+}
+
+// (d) fingerprints off: a growing thread keeps one active root op, not one per turn.
+func TestRootRelabelOffPathStaysBounded(t *testing.T) {
+	var turns []turn
+	for i := 0; i < 5; i++ {
+		turns = append(turns, turn{growBody(2+i, rootMark), true, time.Minute, Usage{CacheRead: 3000, CacheWrite: 500, CacheWrite1h: 500}, nil})
+	}
+	for _, fp := range []bool{false, true} {
+		r := runTurns(t, fp, turns)
+		for i := range r {
+			if r[i].ActiveOps != 1 || len(r[i].Checks) != 0 {
+				t.Errorf("fp %v turn %d: active %d (want 1), checks %+v", fp, i, r[i].ActiveOps, r[i].Checks)
+			}
+		}
+	}
+}
+
+// (e) upgrade: a thread holds a root op as the old code reported it (first-element anchor, no
+// fingerprint). The new report replaces it by ChangeID, so one op stays active.
+func TestRootRelabelReplacesTheOldStyleOp(t *testing.T) {
+	old := func(ops []accountant.Operation) []accountant.Operation {
+		out := stripFingerprint(ops)
+		for i := range out {
+			if strings.Contains(out[i].ChangeID, "headttl:root") {
+				out[i].At = accountant.Position{Section: accountant.SectionSystem}
+				out[i].ChangeID = accwire.ContentChangeID("headttl:root:", json.RawMessage(`{"type":"text","text":"head"}`))
+			}
+		}
+		return out
+	}
+	turns := []turn{
+		{growBody(2, rootMark), true, 0, Usage{CacheWrite: 3000, CacheWrite1h: 3000}, old},
+		{growBody(3, rootMark), true, time.Minute, Usage{CacheRead: 3000, CacheWrite: 1500, CacheWrite1h: 1500}, nil},
+	}
+	for _, fp := range []bool{true, false} {
+		r := runTurns(t, fp, turns)
+		if r[1].ActiveOps != 1 || len(r[1].Checks) != 0 {
+			t.Errorf("fp %v: active %d (want 1), checks %+v", fp, r[1].ActiveOps, r[1].Checks)
+		}
 	}
 }

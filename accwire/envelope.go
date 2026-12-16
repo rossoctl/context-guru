@@ -70,32 +70,49 @@ func (k kind) envelopeOps(client, forwarded []byte) []accountant.Operation {
 // else reports it, and the library would book neither the 1h premium nor the rescue. The change moves
 // no section bytes, so the operation has the same size before and after, which keeps the sum check whole.
 //
-// The operation is anchored on the LAST element of the last section that has one (messages, then system,
-// then tools), where the accountant's wire.Parse puts the breakpoint of automatic caching (lastPosition).
-// Its TTL rule (Q12 step 1b) looks for a forwarded mark with the set TTL at that mapped position, so an
-// anchor anywhere else would end the change at once. The op is a relabel: SetsTTL "1h" and equal hashes of
-// the anchor element (#1760). The first request books it, and a later request where the host stopped it
-// ends it exactly, because the forwarded body has no 1h mark at the last position.
+// The ANCHOR is the LAST element of the last section that has one (messages, then system, then tools),
+// where the accountant's wire.Parse puts the breakpoint of automatic caching (lastPosition). Its TTL rule
+// (Q12 step 1b) looks for a forwarded mark with the set TTL at that mapped position, so an anchor anywhere
+// else would end the change at once. The op is a relabel: SetsTTL "1h" and equal hashes of the anchor
+// element (#1760).
+//
+// The ChangeID comes from a different element: the FIRST element of the first section that has one (system,
+// tools, messages), as before #1760. A conversation appends a message each turn, so the last element is
+// new each turn. An ID from it would end the carried op every turn (fingerprints on) or add one active op
+// per turn (off). The first element is stable, so each turn's report replaces the carried one on both
+// paths, and an op that an older version reported is replaced too.
+//
+// Difference from the accountant: its lastPosition skips a standalone Bedrock cachePoint entry of
+// system or tools, and this count does not. No wire sends a top-level cache_control with such entries,
+// and a body with messages anchors on a message. A wire that sends both must change both places.
 func (k kind) rootTTLOps(client, forwarded []byte) []accountant.Operation {
 	if !headTTLRelabelled(string(client), string(forwarded)) {
 		return nil
 	}
-	var at accountant.Position
-	var raw string
 	sec := k.scan(client)
-	switch msgs, sys := sec.messages.Array(), k.systemBlocks(client); {
-	case len(msgs) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionMessages, Index: len(msgs) - 1}, msgs[len(msgs)-1].Raw
-	case len(sys) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionSystem, Index: len(sys) - 1}, sys[len(sys)-1]
-	case len(sec.tools.Array()) > 0:
-		tools := sec.tools.Array()
-		at, raw = accountant.Position{Section: accountant.SectionTools, Index: len(tools) - 1}, tools[len(tools)-1].Raw
-	default:
+	msgs := sec.messages.Array()
+	var at accountant.Position
+	var last string
+	if len(msgs) > 0 {
+		at, last = accountant.Position{Section: accountant.SectionMessages, Index: len(msgs) - 1}, msgs[len(msgs)-1].Raw
+	} else if sys := k.systemBlocks(client); len(sys) > 0 {
+		at, last = accountant.Position{Section: accountant.SectionSystem, Index: len(sys) - 1}, sys[len(sys)-1]
+	} else if tools := sec.tools.Array(); len(tools) > 0 {
+		at, last = accountant.Position{Section: accountant.SectionTools, Index: len(tools) - 1}, tools[len(tools)-1].Raw
+	} else {
 		return nil
 	}
-	op := envelopeOpID(OpHeadTTL, at, len(raw), len(raw), ContentChangeID("headttl:root:", json.RawMessage(raw)))
-	return []accountant.Operation{FingerprintRelabel(op, "1h", []byte(raw), []byte(raw))}
+	// The ID element: the first of system, tools, messages.
+	id := ""
+	if sys := k.systemBlocks(client); len(sys) > 0 {
+		id = sys[0]
+	} else if tools := sec.tools.Array(); len(tools) > 0 {
+		id = tools[0].Raw
+	} else {
+		id = msgs[0].Raw
+	}
+	op := envelopeOpID(OpHeadTTL, at, len(last), len(last), ContentChangeID("headttl:root:", json.RawMessage(id)))
+	return []accountant.Operation{FingerprintRelabel(op, "1h", []byte(last), []byte(last))}
 }
 
 // toolsOps matches declarations by schema.ToolDeclName, the name the inventory and the removal use: the

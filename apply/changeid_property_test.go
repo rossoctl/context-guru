@@ -60,9 +60,8 @@ func TestChangeIDsIgnoreCacheMarksAndFollowContent(t *testing.T) {
 			return ids(relabelOps(before, after))
 		}},
 		{"headttl root", func(mark, content int) string {
-			// The op is anchored on the last message (#1760), so the content variant changes that message.
-			txt := []string{"head", "second"}
-			cl := []byte(`{"cache_control":{"type":"ephemeral"},"system":[` + blocks(mark%2, txt...) + `],"messages":[{"role":"user","content":"hi` + strings.Repeat("x", content) + `"}]}`)
+			txt := []string{"head" + strings.Repeat("x", content), "second"}
+			cl := []byte(`{"cache_control":{"type":"ephemeral"},"system":[` + blocks(mark%2, txt...) + `],"messages":[{"role":"user","content":"hi"}]}`)
 			fw := []byte(strings.Replace(string(cl), `{"cache_control":{"type":"ephemeral"}`, `{"cache_control":{"type":"ephemeral","ttl":"1h"}`, 1))
 			return ids(accwire.Messages.EnvelopeOps(cl, fw))
 		}},
