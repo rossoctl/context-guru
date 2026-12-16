@@ -20,7 +20,7 @@ import (
 
 // PR #414's review of this follow-up: the stale-prefix guard compares
 // cache_aware_summarizer's OWN view of the span (req.Input as the PIPELINE received it, before
-// any component ran) against proxy's sentStash — which, before this fix, held only the FORWARDED
+// any component ran) against the body stash (bodystash.Stash) — which, before this fix, held only the FORWARDED
 // body, i.e. req.Input AFTER every component in the pipeline had its turn. Those two differ
 // whenever a component that runs AFTER cache_aware_summarizer rewrites a message — xhigh runs
 // textclean right after it, and textclean strips terminal noise (ANSI escapes) from tool output.

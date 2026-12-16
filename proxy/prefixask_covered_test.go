@@ -8,6 +8,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch/dispatchtest"
@@ -17,9 +18,9 @@ import (
 // body that was checked even when the thread's next request replaces the stash afterwards.
 func TestAskCoveredAsksOnTheBodyItChecked(t *testing.T) {
 	srv := newCapturePrefixed(t, 1)
-	stash := newSentStash()
+	stash := bodystash.New()
 	const session = "covered-1"
-	stash.put(session, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
+	stash.Put(session, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
 	norm := apply.NormalizeMessages(bschemas.Anthropic, []byte(prefixBodyFixture))
 	hash := components.SpanHash(norm[:1])
 	a := prefixAsker{stash: stash, cli: newCoveredCli(srv)}
@@ -34,14 +35,14 @@ func TestAskCoveredAsksOnTheBodyItChecked(t *testing.T) {
 
 func TestAskCoveredDeclinesStaleAndMissingWithoutACall(t *testing.T) {
 	srv := newCapturePrefixed(t, 1)
-	stash := newSentStash()
+	stash := bodystash.New()
 	a := prefixAsker{stash: stash, cli: newCoveredCli(srv)}
 
 	if _, _, err := a.AskCovered(context.Background(), "never-seen", 1, "h", "ask"); err != components.ErrNoPrefix {
 		t.Errorf("missing stash: err = %v, want ErrNoPrefix", err)
 	}
 	const session = "covered-2"
-	stash.put(session, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
+	stash.Put(session, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
 	if _, _, err := a.AskCovered(context.Background(), session, 1, "not-the-span-hash", "ask"); err != components.ErrStalePrefix {
 		t.Errorf("wrong span hash: err = %v, want ErrStalePrefix", err)
 	}
@@ -57,12 +58,12 @@ func TestAskCoveredDeclinesStaleAndMissingWithoutACall(t *testing.T) {
 // (CoversSpan, then Ask) could pair that hash with the new body; AskCovered refuses it.
 func TestAskCoveredRefusesAHashFromAReplacedBody(t *testing.T) {
 	srv := newCapturePrefixed(t, 1)
-	stash := newSentStash()
+	stash := bodystash.New()
 	const session = "covered-3"
-	stash.put(session, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
+	stash.Put(session, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
 	oldHash := components.SpanHash(apply.NormalizeMessages(bschemas.Anthropic, []byte(prefixBodyFixture))[:1])
 	other := strings.Replace(prefixBodyFixture, "find the flaky test", "write the release notes", 1)
-	stash.put(session, bschemas.Anthropic, []byte(other), []byte(other))
+	stash.Put(session, bschemas.Anthropic, []byte(other), []byte(other))
 	a := prefixAsker{stash: stash, cli: newCoveredCli(srv)}
 
 	if _, _, err := a.AskCovered(context.Background(), session, 1, oldHash, "ask"); err != components.ErrStalePrefix {
@@ -73,24 +74,7 @@ func TestAskCoveredRefusesAHashFromAReplacedBody(t *testing.T) {
 	}
 }
 
-// The body snapshotCovering returns is the entry it read and checked, not a second read of the
-// stash: replace the stash at the point right after the read and the original still comes back.
-func TestSnapshotCoveringReturnsTheEntryItChecked(t *testing.T) {
-	stash := newSentStash()
-	const session = "covered-4"
-	stash.put(session, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
-	hash := components.SpanHash(apply.NormalizeMessages(bschemas.Anthropic, []byte(prefixBodyFixture))[:1])
-	other := strings.Replace(prefixBodyFixture, "find the flaky test", "write the release notes", 1)
-	stash.afterEntryRead = func() { stash.put(session, bschemas.Anthropic, []byte(other), []byte(other)) }
-
-	body, err := stash.snapshotCovering(session, 1, hash)
-	if err != nil {
-		t.Fatalf("snapshotCovering: %v", err)
-	}
-	if !strings.Contains(string(body), "find the flaky test") || strings.Contains(string(body), "release notes") {
-		t.Fatalf("the snapshot is not the entry that was checked: %q", body)
-	}
-}
+// SnapshotCovering's own return-the-checked-entry behavior is tested in the bodystash package.
 
 func newCoveredCli(srv *capturePrefixed) cheapmodel.Anthropic {
 	d, ref := dispatchtest.HTTP(srv.srv.URL, dispatchtest.AnthropicAuth("k", ""))
@@ -101,9 +85,9 @@ func newCoveredCli(srv *capturePrefixed) cheapmodel.Anthropic {
 // (the thread's next request) must not change what a running ask reports, and a stale span is declined.
 func TestAskReadReportsTheTextOfTheBodyItAskedOver(t *testing.T) {
 	srv := newCapturePrefixed(t, 1)
-	stash := newSentStash()
+	stash := bodystash.New()
 	const session = "read-1"
-	stash.put(session, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
+	stash.Put(session, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
 	norm := apply.NormalizeMessages(bschemas.Anthropic, []byte(prefixBodyFixture))
 	hash := components.SpanHash(norm[:1])
 	a := prefixAsker{stash: stash, cli: newCoveredCli(srv)}

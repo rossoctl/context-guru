@@ -23,7 +23,7 @@ import (
 // re-sends an EARLIER turn's last message with the marker gone — the content is byte-identical,
 // only the breakpoint moved on to a later message. At keep_last_turns: 2 or less the span this
 // component is about to summarize (msgs[:end]) reaches exactly that message, so the hash of
-// msgs[:end] (now unmarked) stopped matching the hash of what proxy's sentStash actually holds
+// msgs[:end] (now unmarked) stopped matching the hash of what the body stash (bodystash.Stash) actually holds
 // for the PREVIOUS turn (marked, because it was that turn's last message) — a byte difference
 // that carries no content, yet made cache_aware_summarizer decline EVERY commission as
 // stale_prefix. Fixed by stripping cache_control before SpanHash (components/component.go).
@@ -124,7 +124,7 @@ func TestCacheAwareClaudeCodeStyleMovingCacheControlIsNotStale(t *testing.T) {
 
 	// turn 3: turn 2's marker is gone too, and the new last (7th) message carries it. The span
 	// this turn would summarize (msgs[:5]) is byte-identical in CONTENT to what turn 2 forwarded
-	// and proxy's sentStash holds — only the breakpoint's position differs.
+	// and the body stash (bodystash.Stash) holds — only the breakpoint's position differs.
 	post([]any{
 		textBlock("user", "MARK-T1: fix the failing tests", false),
 		textBlock("assistant", "working on it", false),
