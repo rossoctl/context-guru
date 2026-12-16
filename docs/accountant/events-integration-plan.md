@@ -3,7 +3,7 @@
 Plan for wiring `accountant/events` (see accountant's `docs/events/events.md`, and
 `docs/events/implementation-plan.md`, Phase 3) into context-guru. `go.mod` pins
 `github.com/rossoctl/accountant v0.19.0`, which carries the `events` module. Sub-plans A and B are
-merged; Sub-plan C is underway, split into stacked PRs (C1-C5 built, C6-C8 scoped below but not
+merged; Sub-plan C is underway, split into stacked PRs (C1-C6a built, C6b-C8 scoped below but not
 started); Sub-plan D has not started.
 
 ## Pre-existing assets this plan reuses
@@ -58,7 +58,7 @@ decision (keep for a future view-side consumer, or remove) once C is done.
 
 ## Sub-plan C — HostFacts fill, Ping, Signal
 
-Split into stacked PRs rather than one, to keep each review small (C1-C5 built, C6-C8 scoped
+Split into stacked PRs rather than one, to keep each review small (C1-C6a built, C6b-C8 scoped
 below but not started):
 
 - [x] **C1 — wiring** (rossoctl/context-guru#1707, approved round 1, zero findings, no behavior
@@ -112,27 +112,64 @@ below but not started):
       own zero value (`false`) would otherwise read as "sent unbuffered" rather than "never
       streamed" (E4) when the dashboard is off.
 
+- [x] **C6a — body structure, A-sourced (§6.5 count/bytes/media_bytes/max_bytes, breakpoints,
+      prefix_at_breakpoints, common_prefix)** (rossoctl/context-guru#1720). The one real blocker
+      checked before scoping C6 ("can `accountant.Body` be read back out of `accrec.Recorder`, or
+      does it need a second parse?") resolved in the easy direction: `Recorder.Record` already
+      calls `End`, which already builds `Client`/`Forwarded accountant.Body` and each body's own
+      breakpoints (`accwire.For(...).Parse`) to do the envelope diff and the cache facts — it just
+      threw the result away after using it. Widened `EndRecord` (`ClientBP`/`ForwardBP`, kept apart
+      from each other since a component can add or strip a cache mark on the way upstream) and
+      `RecordOut` to carry it through; `accEndNow` stores it on `capture`; `emitEvent` passes it
+      straight into `events.Request.Client`/`Forwarded`/`ClientBP`/`ForwardBP`. No new parsing: the
+      module itself derives every A and A→M field (count/bytes/media_bytes/max_bytes per section,
+      the breakpoint list, `prefix_at_breakpoints`, `common_prefix` from its own per-thread memory)
+      from these four values alone (`events/structure.go`). The H-sourced pieces below are not
+      touched by this PR.
+
+      Round-1 review (both reviewers) caught a real bug: `Record` passes `End` the body the
+      accountant **bills**, not the body that was **sent** — under tool deferral these differ (the
+      billed copy is a stub of the deferred definition), so `body.out` would have reported the
+      stub's size, contrary to events.md §6.5's own definition. Fixed: `Record` now parses the real
+      sent bytes separately for the events copy, only on the (rare) path where billed and sent
+      differ; the common case still reuses `End`'s one parse, no second cost. One reviewer also
+      flagged, as a real but accepted gap: a record dropped before `accEndNow` ran (a pipeline
+      panic) still sends `body.in`/`body.out` counts of 0, which should read as "unknown," not
+      "empty" — the events module has no presence flag a host can set for this (unlike
+      `UsagePresent`), so a real fix needs an accountant module change. Named in the data-dependence
+      row rather than fixed here; this was already true of every record before this PR (Client/
+      Forwarded were always the zero value), so C6a narrows the gap to one path instead of closing
+      it.
+
 ## Sub-plan C, remaining — a closer look at what is left
 
-C1-C5 cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered, and the
-full ping/signal records. Everything else `HostFacts` has a slot for needs real new host logic, not
-a thin wrapper over data the request path already tracks for another reason — each is its own
-sub-plan, scoped here so the gap is a concrete plan, not an open-ended "later":
+C1-C6a cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered, the
+full ping/signal records, and now the A-sourced half of request/forwarded body structure.
+Everything else `HostFacts` has a slot for needs real new host logic, not a thin wrapper over data
+the request path already tracks for another reason — each is its own sub-plan, scoped here so the
+gap is a concrete plan, not an open-ended "later":
 
-- **C6 — request/forwarded body structure (§6.5, §6.5.1, §6.5.2).** The largest remaining piece.
-  `events.Request.Client`/`Forwarded` are `accountant.Body` values, built by `NewBody(tools,
-  system, messages)` from position-level pos/hash data — not the raw `[]byte` the capture holds
-  today (`c.accClient`, `forwarded`). `accrec.Recorder`'s own internal wire parsing already builds
-  this shape to do the envelope diff and the sum check; whether it can be read back out, or needs
-  a second parse, needs checking before this is scoped as one PR or two. `StructureIn`/`StructureOut`
-  (the H-sourced message-shape breakdown: `msg.user`/`.assistant`, `blk.text`/`.tool_use`/
-  `.tool_result`/`.thinking`, `opaque_bytes`) is a new parse of the client/forwarded body the host
-  does not do today — `respfacts`/`schema` have no existing block-shape counter, by request body
-  (vs. response body, which `ToolUseNames`/`callsOf` already read structurally). Trigger (§6.5.1)
-  derives from the same body shape plus the previous request of the thread (not yet tracked
-  anywhere context-guru keeps state). Tool declarations (§6.5.2) need a per-declaration
-  `id_hash(name + canonical JSON schema)` and a name-allowlist check — overlaps Sub-plan D's own
-  allowlist work, so sequence after D or fold the allowlist piece in here.
+- **C6b — message shape, H-sourced (§6.5 `StructureIn`/`StructureOut`: `msg.user`/`.assistant`,
+  `blk.text`/`.tool_use`/`.tool_result`/`.thinking`, `blk.image.*`/`.document.*`,
+  `tool_result.bytes`/`.max_bytes`, `opaque_bytes`, per-section `tokens`/`tokens_basis`).** A real
+  new parse of the client/forwarded body the host does not do today: `respfacts`/`schema` have no
+  existing block-shape counter for a *request* body (only for a response body, which
+  `ToolUseNames`/`callsOf` already read structurally) — and it is provider-shaped (Anthropic content
+  blocks vs. OpenAI Chat/Responses parts differ), so it needs its own per-dialect reader, in
+  `accrec` (the Cortex test: Cortex would have to copy this parse to behave the same). `tokens`/
+  `tokens_basis` additionally needs a decision on whether the host ever has a real per-section token
+  count (today the only token counts context-guru keeps are the response's billed usage, not a
+  per-section breakdown of the request) — likely `tokens_basis: estimate` from a byte-based guess,
+  or left absent (E4) until there is a real count to report.
+- **C6c — trigger (§6.5.1).** Derives from the same body shape (`trigger.tool_results_by`/
+  `.tool_errors`/`.tool_result_bytes`) plus `trigger.kind`'s first-match-wins table, which needs the
+  *previous* request of the thread (retry/continuation detection) — not yet tracked anywhere
+  context-guru keeps state per thread; needs a small addition to the thread-state side (`thread/` or
+  a new slot next to `Recorder.Siblings`) before the rule itself can run. Sequence after C6b, since
+  `trigger.tool_results_by` reuses C6b's block-shape reader.
+- **C6d — tool declarations (§6.5.2).** Needs a per-declaration `id_hash(name + canonical JSON
+  schema)` and the client's built-in-tool-name allowlist check — overlaps Sub-plan D's own allowlist
+  work, so sequence after D or fold the allowlist piece in here.
 - **C7 — cost and limits (§6.6.1, §6.7 H fields).** `cost.*` needs the host's own `Pricer` wired
   into `emitEvent` (it has the pieces — `c.pricer`, `c.accFigure` — but `cost.source`/
   `.provenance`/`.refused` need a design decision on which of Context Guru's own cost paths map to

@@ -20,10 +20,14 @@ import (
 //
 // The fill is Sub-plan C2's partial HostFacts (docs/accountant/events-integration-plan.md):
 // Identity.Tenant/Project, Route.Provider/Model/ClientName/Version, the full Timing group,
-// Response.Status, plus resp.error_kind for a known failure (Sub-plan C4), and resp.stop_reason/
-// resp.sse_buffered (Sub-plan C5). Everything else on HostFacts, and
-// Request.Client/Forwarded/ClientBP/ForwardBP/Ops, stays at its zero value — absent, unknown —
-// until a later sub-plan fills it.
+// Response.Status, plus resp.error_kind for a known failure (Sub-plan C4), resp.stop_reason/
+// resp.sse_buffered (Sub-plan C5), and (Sub-plan C6a) the A-sourced §6.5 body structure:
+// Request.Client/Forwarded (the accountant.Body values accEndNow's Record call already builds for
+// the client body and the body sent upstream) and ClientBP/ForwardBP (their own breakpoints). The
+// module derives body.in/out.count/bytes/media_bytes/max_bytes, the breakpoint list,
+// prefix_at_breakpoints and common_prefix from these alone; the H-sourced message-shape counts
+// (StructureIn/StructureOut) and Ops stay at their zero value — absent, unknown — until a later
+// sub-plan fills them.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {
 		return
@@ -73,10 +77,14 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		StopReason: accrec.StopReasonKind(wire, usage.StopReason), SSEBuffered: sseBuffered,
 	}, timing)
 	req := events.Request{
-		Meta:   c.accMeta,
-		Thread: accountant.Thread{ID: threadID, Parent: parent},
-		Facts:  c.accFacts,
-		Host:   host,
+		Meta:      c.accMeta,
+		Thread:    accountant.Thread{ID: threadID, Parent: parent},
+		Facts:     c.accFacts,
+		Host:      host,
+		Client:    c.accClientBody,
+		Forwarded: c.accForwardedBody,
+		ClientBP:  c.accClientBP,
+		ForwardBP: c.accForwardedBP,
 	}
 	if usageOK {
 		req.Usage, req.UsagePresent = usage.accrec().Accountant(), true

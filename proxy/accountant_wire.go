@@ -69,6 +69,8 @@ func (c *capture) accWait() {
 	c.accJob = nil
 	c.accReq, c.accThread, c.accPingWindow, c.accFacts = job.w.accReq, job.w.accThread, job.w.accPingWindow, job.w.accFacts
 	c.inherits, c.hasInherit = job.w.inherits, job.w.hasInherit
+	c.accClientBody, c.accForwardedBody = job.w.accClientBody, job.w.accForwardedBody
+	c.accClientBP, c.accForwardedBP = job.w.accClientBP, job.w.accForwardedBP
 	if job.w.accNoResult != "" {
 		c.accNoResult = job.w.accNoResult
 	}
@@ -111,6 +113,8 @@ func (c *capture) accEndNow(th thread.Result, forwarded []byte, ops []accountant
 		Provider: bschemas.ModelProvider(c.provider), Route: c.route, Pings: c.pings,
 	})
 	c.accThread, c.accPingWindow, c.accFacts = out.Thread, out.Facts.PingWindow, out.Facts
+	c.accClientBody, c.accForwardedBody = out.Client, out.Forwarded
+	c.accClientBP, c.accForwardedBP = out.ClientBP, out.ForwardBP
 	if out.NoResult != "" {
 		c.accNoResult = out.NoResult
 	}
