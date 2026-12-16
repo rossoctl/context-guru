@@ -63,7 +63,9 @@ Setup shows one question and changes nothing until you answer yes. On yes it:
 
 The proxy starts first and the route is written second, so a failed start leaves Pi unrouted.
 
-After setup, re-select the model with `/model`, or restart Pi.
+After setup, the Pi window where you ran it uses context-guru at once. Every other open Pi window
+switches before its next message, and says so. A window that started before this package was
+installed does not run it: type `/reload` in it, or restart it.
 
 **An install from the Anthropic-only version.** Run `/context-guru install` again. It asks the same one
 question, now naming both providers, and adds the OpenAI route. The Anthropic route and its record

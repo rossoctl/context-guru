@@ -51,6 +51,9 @@ new connection on a routed Pi), it names the open Pi windows and asks "Go on any
 close them first. A window that stays open anyway switches to your own endpoint on its next prompt, and says
 so; a window with an older Pi package (v0.7.7 and before) fails until you restart it.
 
+After an install, the installer names the open Pi windows again, and tells you to type `/reload` in each
+one. With no open window, it says nothing about windows.
+
 ## Install by hand
 
 1. Clone this repository:
@@ -68,7 +71,8 @@ so; a window with an older Pi package (v0.7.7 and before) fails until you restar
    Setup asks one question and changes nothing until you answer yes. On yes, it installs the proxy
    as a user service that starts at login. Then it points Pi's `anthropic` and `openai` providers at
    the proxy, in `~/.pi/agent/models.json`.
-4. Select the model again with `/model`, or restart Pi.
+4. Nothing more to do in this window: it uses context-guru at once. Other open Pi windows switch
+   before their next message. In a window that started before step 2, type `/reload`, or restart it.
 
 ## Check, undo and recover
 

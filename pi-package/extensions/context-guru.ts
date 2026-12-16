@@ -77,6 +77,8 @@ const DESCRIPTIONS: Record<Subcommand, string> = {
 const INSTALL_FIRST = "Turn context-guru on for Pi";
 /** The time limit of each /healthz check at session start (the user's choice). */
 export const START_CHECK_TIMEOUT_MS = 5000;
+/** The time limit of the /healthz check before a window joins the route. A message waits for it. */
+export const JOIN_CHECK_TIMEOUT_MS = 1000;
 /** The longest a routed request waits for a start-check restart that is running (#1149). */
 export const FIRST_REQUEST_WAIT_MS = 10_000;
 
@@ -135,6 +137,40 @@ export async function recoverStaleRoute(deps: {
   deps.notify(isRouted(deps.installNow, fresh.baseUrl)
     ? `context-guru moved to ${where}. This Pi window now uses it.`
     : `context-guru was removed. This Pi window now sends its ${model.provider} requests to ${where} directly.`);
+  return "switched";
+}
+
+/** The other direction of recoverStaleRoute: a window open during an install still holds the direct URL, and
+ *  its requests skip the proxy until /model or a restart. When models.json now routes the same model, switch
+ *  the session to it: exactly what a restart would use. `checked` holds what was already read, so models.json
+ *  is read once per change of record or model, not on each message. A proxy that does not answer is never
+ *  joined, and is not remembered: the next message tries again. */
+export async function joinRoute(deps: {
+  model: RouteModel | undefined;
+  installNow: Install | undefined;
+  checked: Set<string>;
+  refresh: () => Promise<unknown>;
+  find: (provider: string, id: string) => RouteModel | undefined;
+  answers: () => Promise<boolean>;
+  setModel: (model: RouteModel) => Promise<boolean>;
+  notify: (text: string) => void;
+}): Promise<"not-installed" | "already-routed" | "checked" | "not-our-route" | "proxy-down" | "not-switched" | "switched"> {
+  const { model, installNow } = deps;
+  if (!model || !installNow?.base_urls) return "not-installed";
+  if (isRouted(installNow, model.baseUrl)) return "already-routed";
+  const key = JSON.stringify([installNow.base_urls, model.provider, model.id, model.baseUrl ?? ""]);
+  if (deps.checked.has(key)) return "checked";
+  await deps.refresh();
+  const fresh = deps.find(model.provider, model.id);
+  if (!fresh || !isRouted(installNow, fresh.baseUrl)) {
+    deps.checked.add(key);
+    return "not-our-route";
+  }
+  if (!(await deps.answers())) return "proxy-down";
+  // Remembered before the switch: a setModel that fails must not be tried again on every message.
+  deps.checked.add(key);
+  if (!(await deps.setModel(fresh))) return "not-switched";
+  deps.notify("context-guru is on. This Pi window now uses it.");
   return "switched";
 }
 
@@ -365,13 +401,14 @@ export function conflictPrompt(f: Record<string, string>): {
   return { title: parts.join("\n\n"), options, answers, consent };
 }
 
-/** The message after a setup that routed Pi. */
-export function setupDoneText(r: Record<string, string>): string {
+/** The message after a setup that routed Pi. `joined`: this window already switched to the route. */
+export function setupDoneText(r: Record<string, string>, joined = false): string {
   return [
     `context-guru routes Pi's Anthropic and OpenAI models through port ${r.port}: ${r.routes}.`,
     `Preset ${r.preset}, cache strategy ${r.cache_strategy}. Dashboard: ${r.dashboard}`,
     ...(r.cache_strategy_note ? [`${r.cache_strategy_note}.`] : []),
-    "Re-select the model with /model (or restart Pi) so this session uses the new route.",
+    joined ? "This Pi window now uses context-guru."
+      : "Re-select the model with /model (or restart Pi) so this session uses the new route.",
     `If Pi ever stops being able to talk, run: ${r.reset_hatch}`,
   ].join("\n");
 }
@@ -593,7 +630,18 @@ export default function contextGuru(pi: ExtensionAPI) {
     compacting.delete(ctx.sessionManager.getSessionId());
   });
 
+  /** What joinRoute already read in this window, so models.json is not read again on each message. */
+  const joinChecked = new Set<string>();
+  const joinWindow = (ctx: ExtensionContext, now: Install | undefined,
+    notify = (text: string) => (ctx.hasUI ? ctx.ui.notify(text, "info") : console.error(text))) => joinRoute({
+    model: ctx.model, installNow: now, checked: joinChecked,
+    refresh: () => ctx.modelRegistry.refresh(), find: (p, id) => ctx.modelRegistry.find(p, id),
+    answers: () => (now?.port ? proxyAnswers(now.port, JOIN_CHECK_TIMEOUT_MS) : Promise.resolve(false)),
+    setModel: (m) => pi.setModel(m as never), notify,
+  });
+
   // #1341: on each prompt, a session that still uses our route after an uninstall moves to its real endpoint.
+  // And a session that does not use the route after an install moves to it.
   const recover = async (ctx: ExtensionContext) => {
     try {
       // Read the record once per prompt, and keep a route it shows: a window can take the route after it
@@ -607,6 +655,11 @@ export default function contextGuru(pi: ExtensionAPI) {
         setModel: (m) => pi.setModel(m as never),
         notify: (text) => (ctx.hasUI ? ctx.ui.notify(text, "info") : console.error(text)),
       });
+      if ((await joinWindow(ctx, now)) === "switched") {
+        // The window now takes the route, so routed(), the headers and the cache warming read this record.
+        install = now;
+        routedInstall = now;
+      }
     } catch {
       // A failed recovery leaves the session as it was; /model or a restart still fixes it.
     }
@@ -711,7 +764,16 @@ export default function contextGuru(pi: ExtensionAPI) {
       return;
     }
     await reloadModels(ctx);
-    say(ctx, setupDoneText(r));
+    // Switch this window now, so the person does not have to re-select the model. setupDoneText says so.
+    let joined = false;
+    try {
+      const result = await joinWindow(ctx, install, () => undefined);
+      joined = result === "switched" || result === "already-routed";
+      if (result === "switched") routedInstall = install;
+    } catch {
+      // The window stays direct; the done text asks for /model.
+    }
+    say(ctx, setupDoneText(r, joined));
   };
 
   const status = async (ctx: ExtensionCommandContext) => {
