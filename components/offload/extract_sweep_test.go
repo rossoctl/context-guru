@@ -310,7 +310,7 @@ func TestSweepAskFailureIsLoggedAtWarn(t *testing.T) {
 }
 
 // fakeCoverageAsker adds components.PrefixCoverage to fakeAsker, so a test can control what the
-// sweep's own stale-prefix guard sees without going through proxy's real sentStash.
+// sweep's own stale-prefix guard sees without going through the proxy's real body stash.
 type fakeCoverageAsker struct {
 	fakeAsker
 	covers bool
@@ -329,7 +329,7 @@ func (f *fakeCoverageAsker) CoversSpan(_ string, count int, hash string) bool {
 // The sweep's own version of #402's stale-prefix guard: a candidate the component believes is
 // already inside the cached prefix (i <= c.MaxCachedIdx, the same test sweep_candidate_at_depth
 // uses) must be verified against the asker's actual coverage before the ask runs — the ask reads
-// proxy's sentStash through the identical PrefixAsker.Ask construction cache_aware_summarizer
+// the proxy's body stash through the identical PrefixAsker.Ask construction cache_aware_summarizer
 // does, and so inherits the identical risk of answering from a transcript that does not cover
 // what this turn is about to rely on it having read.
 func TestSweepDeclinesOnAStalePrefix(t *testing.T) {

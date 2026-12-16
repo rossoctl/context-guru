@@ -26,7 +26,7 @@ import (
 )
 
 // PR #431 round 1 review: the stale-prefix guard extract_llm_sweep added hashed req.Input AT THE
-// SWEEP'S OWN PIPELINE POSITION, while CoversSpan (proxy's sentStash, via components.PrefixCoverage)
+// SWEEP'S OWN PIPELINE POSITION, while CoversSpan (the body stash, bodystash.Stash, via components.PrefixCoverage)
 // compares against the stashed PRE-pipeline body — the same confusion #414's review already found
 // and fixed for cache_aware_summarizer. Any component that runs BEFORE the sweep and rewrites a
 // cached message (textclean strips terminal noise on every turn it sees it) makes the two hashes
@@ -40,7 +40,7 @@ import (
 // components/offload/stale_prefix.go.
 
 // sweepGuardAsker is the components.PrefixAsker + components.PrefixCoverage pair this file drives
-// turn 2 through: Ask reads the real sentStash (so Offload's own ErrNoPrefix/coverage behavior runs
+// turn 2 through: Ask reads the real body stash (so Offload's own ErrNoPrefix/coverage behavior runs
 // unmodified) and appends to the real forwarded body, exactly as the production prefixAsker does.
 type sweepGuardAsker struct {
 	stash *bodystash.Stash
@@ -61,7 +61,7 @@ func (a sweepGuardAsker) CoversSpan(session string, count int, hash string) bool
 }
 
 // sweepGuardTurn1 drives one real request through h.serve() (the full proxy stack: it stashes BOTH
-// preBody and the forwarded body under the scoped session key sentStash uses) and returns that
+// preBody and the forwarded body under the scoped session key the body stash uses) and returns that
 // scoped session id.
 func sweepGuardTurn1(t *testing.T, h *Handler, srv *httptest.Server, msgs []any) string {
 	t.Helper()

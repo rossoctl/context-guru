@@ -1790,7 +1790,7 @@ func normalizeSessionMessages(provider bschemas.ModelProvider, body []byte) []bs
 }
 
 // NormalizeMessages is normalizeSessionMessages, exported for a caller outside this package
-// that needs the SAME normalization BodyOpts itself uses on a raw wire body — proxy's sentStash
+// that needs the SAME normalization BodyOpts itself uses on a raw wire body — the body stash (bodystash.Stash)
 // is the first one, which has to derive a cheap identity for a previously-forwarded body in
 // order to answer components.PrefixCoverage.CoversSpan with the same message boundaries a
 // components/offload caller computed over its own, freshly-normalized request.
