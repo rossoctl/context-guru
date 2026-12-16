@@ -14,7 +14,7 @@ import (
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
-// turnStash models the host's stash the way proxy's sentStash behaves: it holds the message count
+// turnStash models the host's stash the way the body stash (bodystash.Stash) behaves: it holds the message count
 // of the last body put for the thread, and AskCovered refuses a span longer than that, as
 // snapshotCovering does. A turn's own body is put only when the host calls put, which is after its
 // upstream answers 200 — after Offload has returned.

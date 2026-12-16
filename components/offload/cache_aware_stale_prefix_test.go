@@ -41,7 +41,7 @@ func (c *coverageAsker) CoversSpan(session string, count int, hash string) bool 
 // least this turn's own body) and cheap (no HTTP round trip for a stale read). This test drives
 // that check directly, at the components.PrefixCoverage seam, rather than through a real
 // oversized HTTP body — package proxy has the same failure reproduced through a real serve()
-// call against the real sentStash.
+// call against the real body stash.
 func TestCacheAwareDeclinesOnAStalePrefix(t *testing.T) {
 	s := newCacheAware(t, caBaseCfg+"instruction_role: auto\n")
 	asker := &coverageAsker{fakePrefixAsker: fakePrefixAsker{
