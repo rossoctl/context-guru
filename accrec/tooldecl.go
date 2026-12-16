@@ -32,11 +32,16 @@ const mcpToolPrefix = "mcp__"
 // body has no "tools" field at all: that is simply a request that declared none, the normal case,
 // not an unparsed one.
 //
-// A nil forwardedRaw (a pipeline panic before accEndNow ran, accDrop -- proxy/proxy.go's own
-// "the original goes upstream" fail-open) is not "every client tool was removed": the client's
-// own body, tools included, is what went upstream. BuildToolDecls reads that case as State "sent"
-// for every client-declared tool, not "removed" (the lib has no presence flag; "sent" is the
-// honest fact the fail-open path guarantees, not a guess).
+// A nil forwardedRaw is not "every client tool was removed": the client's own body, tools
+// included, is what went upstream on the one path that used to leave it nil (a pipeline panic
+// before accEndNow ran, accDrop -- proxy/proxy.go's own "the original goes upstream" fail-open).
+// BuildToolDecls reads that case as State "sent" for every client-declared tool, not "removed".
+// The caller (proxy/eventsemit.go) no longer actually passes nil there: it now sets
+// accForwardedRaw to the client's own raw bytes on that same fail-open path (and earlier, so a
+// panic inside Record itself also still leaves the real forwarded bytes), so this case normally
+// takes the default branch below instead, comparing the client's tools against the real
+// (or, on that one path, identical) forwarded ones -- a nil forwardedRaw is now only a defensive
+// fallback for a caller this host does not have today.
 func BuildToolDecls(wire string, clientRaw, forwardedRaw []byte) (decls []events.ToolDecl, known bool) {
 	if !gjson.ValidBytes(clientRaw) {
 		return nil, false

@@ -292,6 +292,20 @@ func (l *LiteLLM) Price(ctx context.Context, model string) (modelinfo.Price, boo
 	return modelinfo.Price{}, false
 }
 
+// PriceProvenance is SourcedPricer's capability (events.md §6.7's cost.provenance):
+// "authoritative" when this instance was built against an operator-named MODEL_INFO_URL (see
+// modelWindows in cmd/context-guru-proxy and proxyapp/main_run.go, which treats an explicit URL
+// as an authority the operator chose and refuses to start rather than guess past it), or
+// "discovered" for the default public LiteLLMPricesURL, which no operator pointed at — it is
+// just the community catalog this package falls back to. URL is set once at construction
+// (NewLiteLLM) and never changed, so this reads it without the mutex the cache fields need.
+func (l *LiteLLM) PriceProvenance() string {
+	if l.URL == LiteLLMPricesURL {
+		return "discovered"
+	}
+	return "authoritative"
+}
+
 // sampleSpecKey is the LiteLLM document's self-documenting entry: its fields are
 // prose descriptions of the schema, not values. Skipped by name so it never even
 // counts as a decode failure.

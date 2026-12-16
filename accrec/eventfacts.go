@@ -29,12 +29,12 @@ type RouteIn struct {
 // unknown", not "false" or "zero") treats as legitimately not-yet-known, not wrong data — this is
 // a deliberately partial first fill. See docs/accountant/events-integration-plan.md, Sub-plan C,
 // for what is not wired yet: route dialect/host-hash/params, resp.bytes/resp.blk.text/.thinking,
-// the money figures cost.amount/.estimated/.source/.provenance/.currency/.refused, limits,
-// cache-host, ops-host, the CG engine group and plugins. resp.error_kind is filled from
-// resp.ErrorKind when it is not "" (Sub-plan C4); resp.stop_reason and resp.sse_buffered (Sub-plan
-// C5) likewise. Body structure (Sub-plan C6), trigger (C6c/C6d), tool decls (C6d), per-section
-// tokens (C7), resp.tool_use_by (C8) and tokens.output/.reasoning (C9) are filled by
-// proxy/eventsemit.go's own caller, after this constructor returns, not here.
+// cost.refused, limits, cache-host, ops-host, the CG engine group and plugins. resp.error_kind is
+// filled from resp.ErrorKind when it is not "" (Sub-plan C4); resp.stop_reason and
+// resp.sse_buffered (Sub-plan C5) likewise. Body structure (Sub-plan C6), trigger (C6c/C6d), tool
+// decls (C6d), per-section tokens (C7), resp.tool_use_by (C8), tokens.output/.reasoning (C9) and
+// cost.amount/.estimated/.source/.provenance/.currency (C10) are filled by proxy/eventsemit.go's
+// own caller, after this constructor returns, not here.
 func BuildHostFacts(route RouteIn, resp ResponseIn, timing TimingIn) events.HostFacts {
 	hf := events.HostFacts{
 		Identity: events.IdentityFacts{

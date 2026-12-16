@@ -520,13 +520,13 @@ func TestEmitEventMessageShapeEndToEnd(t *testing.T) {
 }
 
 // TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded (Sub-plan C6b, round-1
-// review fix): the two sides are not symmetric on a record dropped between accBegin and accEndNow.
-// accBegin sets accClient in the same statement as accMeta (the field emitEvent's own guard
-// requires), so every record this method ever sends — dropped or not — has a real accClient, and
-// StructureIn.Shape is present and real on it. accForwardedRaw is set only by accEndNow, which never
-// ran on a drop, so StructureOut.Shape alone is genuinely absent (Parsed=false, which the events
-// module encodes as nothing at all) — unlike C6a's body.out.*.count fields, which read as a false
-// zero in the same case (a known, documented, pre-existing gap).
+// review fix) isolates the Shape group's own absence rule from the A-sourced count fix below: with
+// accForwardedRaw left nil (its state right after accBegin, before anything sets it) and accReq
+// still non-nil (so the known-gap fallback below does not fire), StructureOut.Shape is genuinely
+// absent (Parsed=false, which the events module encodes as nothing at all). A real drop no longer
+// reaches emitEvent in quite this shape — proxy.go/accountant_wire.go now always set
+// accForwardedRaw and nil accReq together — see
+// TestEmitEventBodyCountsOnADroppedRecordAreNotAFalseZero for that case.
 func TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded(t *testing.T) {
 	em, logger := newTestEmitter(t)
 	c := openedCapture(em)
@@ -541,6 +541,55 @@ func TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded(t *te
 	}
 	if _, ok := attr(r, "body.out.msg.user"); ok {
 		t.Error(`"body.out.msg.user" is present with no forwarded body captured, want absent`)
+	}
+}
+
+// TestEmitEventBodyCountsOnADroppedRecordAreNotAFalseZero is the fix for the known gap C6a/C6d
+// left documented in docs/data-dependence/features/events-stream.md: a record dropped before
+// accEndNow completed (accReq back to nil via accDrop) used to send body.in/body.out.*.count as a
+// false 0 (accClientBody/accForwardedBody never left the zero value), reading as "the body was
+// empty" rather than "never captured". emitEvent now falls back to re-parsing accClient/
+// accForwardedRaw itself (accrec.FallbackBody) whenever accReq is nil, giving the real counts
+// instead.
+func TestEmitEventBodyCountsOnADroppedRecordAreNotAFalseZero(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.savings = newSavingsTracker()
+	c.accClient = anthropicRequest("claude-3") // 3 messages, no tools (TestEmitEventBodyStructureEndToEnd)
+	c.accForwardedRaw = c.accClient            // the fail-open guarantee: the original went upstream unchanged
+	c.accDrop()                                // the real drop path: nils accReq, leaves accClientBody/accForwardedBody zero
+
+	c.emitEvent(Usage{}, false)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "body.in.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.in.messages.count = %v (present %v), want 3, not a false 0", v, ok)
+	}
+	if v, ok := attr(r, "body.out.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.out.messages.count = %v (present %v), want 3, not a false 0", v, ok)
+	}
+}
+
+// TestEmitEventBodyCountsOnADroppedRecordWithNoForwardedRawStayZero: a drop where accForwardedRaw
+// itself was never captured either (accBegin ran, but neither known drop site's fix applies — a
+// defensive case, not one this host's own call sites reach today) gives body.out's real zero value,
+// not a panic: accrec.FallbackBody of a nil/empty raw returns the zero Body, same as the caller
+// already had.
+func TestEmitEventBodyCountsOnADroppedRecordWithNoForwardedRawStayZero(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.savings = newSavingsTracker()
+	c.accClient = anthropicRequest("claude-3")
+	c.accDrop()
+
+	c.emitEvent(Usage{}, false)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "body.in.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.in.messages.count = %v (present %v), want 3, not a false 0", v, ok)
+	}
+	if v, ok := attr(r, "body.out.messages.count"); !ok || v.AsInt64() != 0 {
+		t.Errorf("body.out.messages.count = %v (present %v), want a real 0 (no forwarded raw captured at all)", v, ok)
 	}
 }
 
@@ -831,5 +880,126 @@ func TestEmitEventTokensCostReasoningAbsentWithoutThinking(t *testing.T) {
 	}
 	if v, ok := attr(r, "tokens.reasoning"); ok {
 		t.Errorf("tokens.reasoning = %v, want absent when the provider reports no thinking tokens", v)
+	}
+}
+
+// TestEmitEventCostEndToEnd (Sub-plan C10): a real priced request's record carries cost.amount,
+// cost.estimated, cost.source and cost.currency. accHandlerOpts' fixedPricer has no SourcedPricer
+// capability, so cost.provenance is honestly absent here (see
+// TestEmitEventCostProvenanceFromPriceSource for a Pricer that does have one).
+func TestEmitEventCostEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-cost")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "cost.amount"); !ok || v.AsFloat64() <= 0 {
+		t.Errorf("cost.amount = %v (present %v), want a positive figure", v, ok)
+	}
+	if _, ok := attr(r, "cost.estimated"); !ok {
+		t.Error(`"cost.estimated" is missing, want a real bool once a price was found`)
+	}
+	if v, ok := attr(r, "cost.source"); !ok || v.AsString() != "modelled" {
+		t.Errorf("cost.source = %v (present %v), want \"modelled\"", v, ok)
+	}
+	if v, ok := attr(r, "cost.currency"); !ok || v.AsString() != "usd" {
+		t.Errorf("cost.currency = %v (present %v), want \"usd\"", v, ok)
+	}
+	if v, ok := attr(r, "cost.provenance"); ok {
+		t.Errorf("cost.provenance = %v, want absent: fixedPricer has no SourcedPricer capability", v)
+	}
+	if v, ok := attr(r, "cost.refused"); ok {
+		t.Errorf("cost.refused = %v, want absent: nothing here refuses a cost figure", v)
+	}
+}
+
+// sourcedFixedPricer is fixedPricer plus a fixed SourcedPricer answer, so a test can assert
+// cost.provenance actually reaches the wire from a Pricer that has an opinion.
+type sourcedFixedPricer struct{ fixedPricer }
+
+func (sourcedFixedPricer) PriceProvenance() string { return "configured" }
+
+// TestEmitEventCostProvenanceFromPriceSource (Sub-plan C10): cost.provenance reaches the wire
+// when the configured Pricer implements modelinfo.SourcedPricer.
+func TestEmitEventCostProvenanceFromPriceSource(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) {
+		o.Events = em
+		o.Prices = sourcedFixedPricer{}
+	})
+
+	accPost(t, h, "sess-events-cost-provenance")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "cost.provenance"); !ok || v.AsString() != "configured" {
+		t.Errorf("cost.provenance = %v (present %v), want \"configured\"", v, ok)
+	}
+}
+
+// TestEmitEventResponseBlocksEndToEnd (gap 3 fix): a real buffered response with a thinking block
+// carries resp.bytes (the body's own size) and resp.blk.thinking (one, the thinking block) on the
+// wire.
+func TestEmitEventResponseBlocksEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	body := `{"id":"msg_1","type":"message","role":"assistant","content":[
+	  {"type":"thinking","thinking":"...","signature":"sig-1"},
+	  {"type":"text","text":"ok"}
+	],"stop_reason":"end_turn",
+	  "usage":{"input_tokens":12,"output_tokens":56,
+	    "output_tokens_details":{"thinking_tokens":21}}}`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-response-blocks")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "resp.bytes"); !ok || v.AsInt64() != int64(len(body)) {
+		t.Errorf("resp.bytes = %v (present %v), want %d", v, ok, len(body))
+	}
+	if v, ok := attr(r, "resp.blk.thinking"); !ok || v.AsInt64() != 1 {
+		t.Errorf("resp.blk.thinking = %v (present %v), want 1", v, ok)
+	}
+}
+
+// TestEmitEventResponseBlocksThinkingRealZeroWithoutThinkingBlock: a plain response with no
+// thinking block carries resp.blk.thinking = 0, a real zero, not absent.
+func TestEmitEventResponseBlocksThinkingRealZeroWithoutThinkingBlock(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-response-blocks-no-thinking")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "resp.blk.thinking"); !ok || v.AsInt64() != 0 {
+		t.Errorf("resp.blk.thinking = %v (present %v), want a real 0", v, ok)
+	}
+	if v, ok := attr(r, "resp.bytes"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("resp.bytes = %v (present %v), want a positive byte count", v, ok)
 	}
 }

@@ -189,6 +189,40 @@ type Pricer interface {
 	Price(ctx context.Context, model string) (Price, bool)
 }
 
+// SourcedPricer is the optional capability a Pricer implements to say where its rates came from —
+// events.md §6.7's cost.provenance: "authoritative" (an operator-named document, e.g. an explicit
+// MODEL_INFO_URL), "configured" (an operator's own price list, e.g. a Table loaded from
+// MODEL_PRICES), "discovered" (the public LiteLLM community catalog, no operator override) or
+// "bundled" (shipped with the binary — no Pricer answers this today; DefaultStatic only resolves
+// windows, never prices). A Pricer without this capability answers "" (E4: absent is unknown, not
+// a guess), the same shape as WindowExact/CompactionPoint below.
+type SourcedPricer interface {
+	PriceProvenance() string
+}
+
+// Provenance reports p's own cost.provenance value (see SourcedPricer), or "" when p has no
+// opinion.
+func Provenance(p Pricer) string {
+	if sp, ok := p.(SourcedPricer); ok {
+		return sp.PriceProvenance()
+	}
+	return ""
+}
+
+// PriceSourced is Price plus the provenance of whichever element actually answered: p's own
+// Provenance when p answers directly, or the winning element's when p is a Chain (so a caller
+// does not have to know or assert the concrete type of the host's own configured Pricer).
+func PriceSourced(p Pricer, ctx context.Context, model string) (Price, string, bool) {
+	if ch, ok := p.(Chain); ok {
+		return ch.PriceSourced(ctx, model)
+	}
+	pr, found := p.Price(ctx, model)
+	if !found {
+		return Price{}, "", false
+	}
+	return pr, Provenance(p), true
+}
+
 // normalize lowercases a model id, strips a provider prefix, and strips a trailing bracketed
 // variant suffix, so gateway route names (aws/claude-sonnet-5, anthropic/…, bedrock/…,
 // us.anthropic.…, aws/claude-opus-5[1m]) match the keys LiteLLM uses. Returns the full normalized
@@ -416,6 +450,19 @@ func (c Chain) Price(ctx context.Context, model string) (Price, bool) {
 		}
 	}
 	return Price{}, false
+}
+
+// PriceSourced is Price plus the answering element's own Provenance, so a caller does not have to
+// re-run the lookup against each element separately to learn which one answered.
+func (c Chain) PriceSourced(ctx context.Context, model string) (Price, string, bool) {
+	for _, r := range c {
+		if p, ok := r.(Pricer); ok {
+			if pr, found := p.Price(ctx, model); found {
+				return pr, Provenance(p), true
+			}
+		}
+	}
+	return Price{}, "", false
 }
 
 // Unit is the currency of the price's rates. A Price that names none is in US dollars.

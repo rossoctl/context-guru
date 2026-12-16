@@ -108,6 +108,12 @@ func (c *capture) accEndNow(th thread.Result, forwarded []byte, ops []accountant
 	c.accThread = accrec.ThreadID(th.ID)
 	parent, hasParent := th.InheritsFrom()
 	c.inherits, c.hasInherit = parent, hasParent // copied back by accWait for events.Request.Thread (Sub-plan C2)
+	// Set before Record runs too (same reason as accThread, two lines up): a panic inside Record
+	// (accDrop's other call site, a hostile body) still leaves the real forwarded bytes on this
+	// capture, so emitEvent's own fallback parse (Sub-plan C6a's known-gap fix) reads the body that
+	// actually went upstream, not the empty value a panic partway through Record would otherwise
+	// leave behind.
+	c.accForwardedRaw = forwarded
 	out := c.savings.Record(c.accReq, accrec.RecordIn{
 		Meta: c.accMeta, Client: c.accClient, PreDefer: c.accPreDefer, Forwarded: forwarded, Ops: ops,
 		ThreadID: th.ID, Parent: parent, HasParent: hasParent,
@@ -116,7 +122,6 @@ func (c *capture) accEndNow(th thread.Result, forwarded []byte, ops []accountant
 	c.accThread, c.accPingWindow, c.accFacts = out.Thread, out.Facts.PingWindow, out.Facts
 	c.accClientBody, c.accForwardedBody = out.Client, out.Forwarded
 	c.accClientBP, c.accForwardedBP = out.ClientBP, out.ForwardBP
-	c.accForwardedRaw = forwarded
 	if out.NoResult != "" {
 		c.accNoResult = out.NoResult
 	}

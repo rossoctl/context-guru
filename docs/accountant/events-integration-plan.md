@@ -3,7 +3,7 @@
 Plan for wiring `accountant/events` (see accountant's `docs/events/events.md`, and
 `docs/events/implementation-plan.md`, Phase 3) into context-guru. `go.mod` pins
 `github.com/rossoctl/accountant v0.19.0`, which carries the `events` module. Sub-plans A and B are
-merged; Sub-plan C is underway, split into stacked PRs (C1-C9 built, C10-C11 scoped below but not
+merged; Sub-plan C is underway, split into stacked PRs (C1-C10 built, C11-C12 scoped below but not
 started); Sub-plan D has not started.
 
 ## Pre-existing assets this plan reuses
@@ -58,7 +58,7 @@ decision (keep for a future view-side consumer, or remove) once C is done.
 
 ## Sub-plan C — HostFacts fill, Ping, Signal
 
-Split into stacked PRs rather than one, to keep each review small (C1-C9 built, C10-C11 scoped
+Split into stacked PRs rather than one, to keep each review small (C1-C10 built, C11-C12 scoped
 below but not started):
 
 - [x] **C1 — wiring** (rossoctl/context-guru#1707, approved round 1, zero findings, no behavior
@@ -232,32 +232,53 @@ below but not started):
       `thinkcount` already keeps to price a returned thinking block at its own count). Both are
       filled only when `usageOK`, matching `req.Usage`/`req.UsagePresent`'s own gate. `cost.*` (the
       money figures) is explicitly out of scope here — see C10 below.
+- [x] **C10 — `cost.amount`/`.estimated`/`.source`/`.provenance`/`.currency` (§6.7's money fields)**
+      (rossoctl/context-guru#1747, stacked on C9). The mapping decision (discussed before any
+      code): `cost.source` is always `"modelled"` — nothing anywhere in context-guru ever reads a
+      literal dollar figure off a gateway's own response, every cost everywhere is computed from
+      token counts against a rate table, so there is no `"gateway"` source to tell apart from it.
+      `cost.provenance` maps onto the three real `modelinfo.Pricer` sources `modelWindows()`
+      (`proxyapp/main_run.go`) already checks, in order: an operator's own price file
+      (`MODEL_PRICES`, `modelinfo.Table`) is `"configured"`; an operator-named `MODEL_INFO_URL` is
+      `"authoritative"` (that function's own comment already calls it "an authority the operator
+      chose"); the default public LiteLLM catalog, no override, is `"discovered"`; `"bundled"` has
+      no real source today (`DefaultStatic` only resolves windows, never prices), so it is simply
+      never produced. Implemented as a new optional capability, `modelinfo.SourcedPricer`
+      (`PriceProvenance() string`), the same shape as the existing `ExactResolver`/
+      `CompactionPoint` capabilities, with `Table` always answering `"configured"` and
+      `litellm.LiteLLM` answering `"authoritative"`/`"discovered"` by comparing its own URL against
+      the public `LiteLLMPricesURL` constant. `accrec.BuildCostFacts` calls
+      `modelinfo.PriceSourced` for provenance and `accountant.RequestCost` (the same formula
+      `accFigure`'s own pricing already reads) for `cost.amount`/`.estimated`. `cost.refused` stays
+      unfilled: `accountant.Withhold`'s own gates decide whether a SAVINGS figure is booked, a
+      different question from whether this absolute request cost is trustworthy, and nothing else
+      in context-guru refuses a cost figure the way that field's enum describes — an unpriced
+      model already leaves every field here absent, which is the honest "unknown", not "refused".
 
 ## Sub-plan C, remaining — a closer look at what is left
 
-C1-C9 cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered/
-tool_use_by, tokens.output/.reasoning, the full ping/signal records, the full request/forwarded
-body structure (A-sourced counts, H-sourced message shape, and per-section tokens),
-trigger.kind/trigger.basis and its tool-keyed fields, and tool declarations. Everything else
-`HostFacts` has a slot for needs real new host logic, not a thin wrapper over data the request
-path already tracks for another reason — each is its own sub-plan, scoped here so the gap is a
-concrete plan, not an open-ended "later":
+C1-C10 cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered/
+tool_use_by, tokens.output/.reasoning, the money half of cost.* bar cost.refused, the full
+ping/signal records, the full request/forwarded body structure (A-sourced counts, H-sourced
+message shape, and per-section tokens), trigger.kind/trigger.basis and its tool-keyed fields, and
+tool declarations. Everything else `HostFacts` has a slot for needs real new host logic, not a
+thin wrapper over data the request path already tracks for another reason — each is its own
+sub-plan, scoped here so the gap is a concrete plan, not an open-ended "later":
 
-- **C10 — cost and limits (§6.6.1, §6.7's money fields), and resp.bytes/resp.blk.* (§6.6).**
-  `cost.amount`/`.estimated`/`.source`/`.provenance`/`.currency`/`.refused` needs the host's own
-  `Pricer` wired into `emitEvent` (it has the pieces — `c.pricer`, `c.accFigure`, and the
-  dashboard's own `CGLLMCostUSD`/`CostUSD`/`FallbackRateCostUSD` — but none of them maps
-  mechanically onto the module's four enums; `cost.source`/`.provenance`/`.refused` need a design
-  decision on which of Context Guru's own cost paths map to which enum value, same shape of
-  decision as C5's dialect mapping but for a less mechanical field). `limit.*` needs the provider's
-  rate-limit response headers read and kept on the capture; context-guru reads some of them today
-  for other purposes (`proxy/limitheaders.go`) — check whether that's already the full set §6.6.1
-  wants before building a second reader. `resp.bytes`/`resp.blk.text`/`.thinking` (left absent by
-  C8) need a read of the full response body — today only a bounded head+tail sniff window for a
-  streamed response (`proxy/usage.go`'s `sniffer`) — so filling them accurately needs either a
-  design decision to accept the sniffer's own partial view (best-effort, like `ToolUseNames`) or a
-  wider capture, a bigger change than this sub-plan's own scope elsewhere suggests.
-- **C11 — CG engine, components, plugins (§6.9.1-6.9.4), `acct.ops`'s H fields.** `cg.engine.*`
+- **C11 — limits (§6.6.1), cost.refused (§6.7), and resp.bytes/resp.blk.* (§6.6).** `limit.*`
+  needs the provider's rate-limit response headers read and kept on the capture; context-guru
+  reads some of them today for other purposes (`proxy/limitheaders.go`) — check whether that's
+  already the full set §6.6.1 wants before building a second reader. `cost.refused` needs a real
+  notion, in this host, of refusing an absolute cost figure (not a savings figure, which
+  `accountant.Withhold` already covers and which means something different) — left unfilled by
+  C10 for exactly that reason; revisit only if such a notion turns out to be worth building, not
+  by force-mapping `Withhold`'s reasons onto it. `resp.bytes`/`resp.blk.text`/`.thinking` (left
+  absent by C8) need a read of the full response body — today only a bounded head+tail sniff
+  window for a streamed response (`proxy/usage.go`'s `sniffer`) — so filling them accurately needs
+  either a design decision to accept the sniffer's own partial view (best-effort, like
+  `ToolUseNames`) or a wider capture, a bigger change than this sub-plan's own scope elsewhere
+  suggests.
+- **C12 — CG engine, components, plugins (§6.9.1-6.9.4), `acct.ops`'s H fields.** `cg.engine.*`
   needs the engine config's canonical JSON (`HostFacts.ConfigJSON`) and the CG-specific counters
   §6.9.1-6.9.3 name; `plugins` needs each plugin's own fact in `PluginFact` shape; `acct.ops`'s H
   side (`marker_bytes`, and the whole `call` sub-map for a spend operation: `component`/`purpose`/
@@ -281,7 +302,7 @@ concrete plan, not an open-ended "later":
   free a slot sooner. Minor, not urgent.
 - **`predCampaign.prevThreadTiming`/`lastResolved`** (Sub-plan B) — still has no reader. events.md
   §6.4's gap fields are computed by a downstream view from stored records, never sent on the wire,
-  so Sub-plan C genuinely has no use for this seam. Decide once C6-C11 are done: keep it for a
+  so Sub-plan C genuinely has no use for this seam. Decide once C6-C12 are done: keep it for a
   future view-side consumer, or remove it.
 
 ## Sub-plan D — Names allowlist and extras
@@ -303,7 +324,7 @@ single hook.
 
 One PR per sub-plan item above. A is the smallest, self-contained scaffold with no behavior
 change; B is the largest and most invasive (touches the hot request path); C1-C5 are each a small,
-independently reviewable slice stacked on the previous one, and C6-C11 are expected to be the same
+independently reviewable slice stacked on the previous one, and C6-C12 are expected to be the same
 shape once scoped in detail; D can land any time after A, independently of B/C, and may be split
 further if the aggregation turns out large.
 
