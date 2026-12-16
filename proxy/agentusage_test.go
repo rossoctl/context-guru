@@ -22,6 +22,7 @@ func everyFieldSet(t *testing.T) Usage {
 		StopReason: "stop", Backend: "A", ToolUseNames: []string{"Bash"}, ToolUseIncomplete: true,
 		ToolParams: respfacts.ToolParams{TimeoutMs: 1, HasTimeout: true}, Spawn: respfacts.Spawn{N: 1},
 		Thinking: thinkcount.Response{Opaques: []string{"sig"}, Tokens: 7, HasTokens: true},
+		Bytes:    99,
 	}
 	v := reflect.ValueOf(u)
 	for i := range v.NumField() {

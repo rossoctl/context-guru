@@ -2300,6 +2300,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// it off mid-message.
 		}
 		u, why, ok := responseUsageWhy(cl, resp.Header.Get("Content-Type"), respBody, false)
+		u.Bytes = int64(len(respBody)) // resp.bytes (events.md §6.6): the buffered body's own size
 		if h.savings != nil {
 			u.Thinking = thinkcount.FromBody(resp.Header.Get("Content-Type"), respBody) // issue #1187
 		}
@@ -2605,6 +2606,10 @@ func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *r
 	// block that was present but rejected stays a dialect finding, whatever the window did.
 	win := sn.bytes()
 	u, why, ok = responseUsageWhy(cl, resp.Header.Get("Content-Type"), win, sn.spliced())
+	// resp.bytes (events.md §6.6): the sniffer's own running total, not the bounded window — it
+	// counts every byte written (sn.write), so this is accurate even when the response is far
+	// larger than sniffMax and win itself holds only the head+tail.
+	u.Bytes = int64(sn.total)
 	{
 		// The request's context carries its logger. A test's hand-built response has no request.
 		ctx := context.Background()

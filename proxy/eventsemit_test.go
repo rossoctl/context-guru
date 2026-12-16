@@ -950,3 +950,56 @@ func TestEmitEventCostProvenanceFromPriceSource(t *testing.T) {
 		t.Errorf("cost.provenance = %v (present %v), want \"configured\"", v, ok)
 	}
 }
+
+// TestEmitEventResponseBlocksEndToEnd (gap 3 fix): a real buffered response with a thinking block
+// carries resp.bytes (the body's own size) and resp.blk.thinking (one, the thinking block) on the
+// wire.
+func TestEmitEventResponseBlocksEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	body := `{"id":"msg_1","type":"message","role":"assistant","content":[
+	  {"type":"thinking","thinking":"...","signature":"sig-1"},
+	  {"type":"text","text":"ok"}
+	],"stop_reason":"end_turn",
+	  "usage":{"input_tokens":12,"output_tokens":56,
+	    "output_tokens_details":{"thinking_tokens":21}}}`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-response-blocks")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "resp.bytes"); !ok || v.AsInt64() != int64(len(body)) {
+		t.Errorf("resp.bytes = %v (present %v), want %d", v, ok, len(body))
+	}
+	if v, ok := attr(r, "resp.blk.thinking"); !ok || v.AsInt64() != 1 {
+		t.Errorf("resp.blk.thinking = %v (present %v), want 1", v, ok)
+	}
+}
+
+// TestEmitEventResponseBlocksThinkingRealZeroWithoutThinkingBlock: a plain response with no
+// thinking block carries resp.blk.thinking = 0, a real zero, not absent.
+func TestEmitEventResponseBlocksThinkingRealZeroWithoutThinkingBlock(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-response-blocks-no-thinking")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "resp.blk.thinking"); !ok || v.AsInt64() != 0 {
+		t.Errorf("resp.blk.thinking = %v (present %v), want a real 0", v, ok)
+	}
+	if v, ok := attr(r, "resp.bytes"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("resp.bytes = %v (present %v), want a positive byte count", v, ok)
+	}
+}

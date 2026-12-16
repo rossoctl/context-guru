@@ -72,10 +72,15 @@ import (
 // sniffed, not exhaustive) response bytes StopReason comes from — computed independently by the
 // keep-alive wait-cause tracker (waitcause.ClassifyWaitingFor), not by this method; this PR only
 // counts the existing slice, it does not re-derive it.
-// resp.bytes/resp.blk.text/.blk.thinking stay absent: counting them needs a read of the full
-// response body this method does not have today (a streamed response's bytes are never fully
-// buffered; Usage carries token tiers and tool-call names, not a block-type breakdown) — left for
-// a later sub-plan.
+// (the known gap this doc comment used to name) fills resp.bytes/resp.blk.thinking
+// (Host.Response.Bytes/.BlkThinking): accrec.BuildResponseBlocks reads usage.Bytes (the sniffer's
+// own running byte total on a streamed response — not limited to its bounded head+tail window,
+// since the sniffer counts every byte it is given, only RETAINS a window; len(respBody) on a
+// buffered one) and usage.Thinking.Opaques' own length (the same thinking-block table thinkcount
+// already keeps). Both are filled only when usageOK, the same gate C9 uses, since the response-
+// reading code path that computes them only runs alongside token usage today. resp.blk.text stays
+// absent: counting text blocks by type needs a new, per-dialect read of the response's own content
+// blocks, which nothing on the request path builds today — left for a later sub-plan.
 // (Sub-plan C9) fills tokens.output/tokens.reasoning (Host.Cost.Output/.Reasoning): tokens.output
 // is usage.Output as-is, tokens.reasoning is usage.Thinking.Tokens when the provider reported a
 // thinking-token count at all (usage.Thinking.HasTokens) — the same table thinkcount already
@@ -183,6 +188,7 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		cost := accrec.BuildCostFacts(c.pricer, c.model, c.start, req.Usage, usage.Output)
 		req.Host.Cost.Amount, req.Host.Cost.Estimated = cost.Amount, cost.Estimated
 		req.Host.Cost.Source, req.Host.Cost.Provenance, req.Host.Cost.Currency = cost.Source, cost.Provenance, cost.Currency
+		req.Host.Response.Bytes, req.Host.Response.BlkThinking = accrec.BuildResponseBlocks(usage.Bytes, usage.Thinking)
 	}
 	if c.accRes != nil {
 		res := *c.accRes
