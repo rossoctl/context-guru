@@ -233,7 +233,9 @@ The rest of this section, about `local-tests.sh`, applies after the interim rule
 Tier 2 is lean and local. Tier 3 is heavy CI on a schedule. There is no lock.
 
 - **Tier 1: CI on every PR.** The jobs `lint-build` (it also runs the `archcheck` and `timingguard` tests), `purego` and `trivy`. `purego` runs `go test`
-  without `-race` on `config`, `components`, `apply`, `proxy` and `store`.
+  without `-race` on the packages the PR changes and on every package that imports them
+  (`scripts/ci/affected-packages.sh`). It tests every package when `go.mod`, `go.sum`, a Makefile,
+  `ci.yaml` or `internal/testutil` changes. It tests nothing when no Go file changes.
   `lint-build` reports on every PR. On a docs-only PR it passes in seconds and runs no Go work, and
   `purego` and `trivy` do not run. The docs-only list is the `paths-ignore` of the `push` trigger in
   `.github/workflows/ci.yaml`.

@@ -249,6 +249,8 @@ jobs:
       CC: /nonexistent-c-compiler
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           # go.mod is the single source of truth for the toolchain. Pinning a literal here is
@@ -280,8 +282,37 @@ jobs:
       # twice on unrelated PRs, then passed on re-run and passes 3/3 locally on main and on the
       # branch. That flake is not this job's business to hunt, but it IS this job's business not to
       # provoke it: serialising costs about a minute and removes the contention this job added.
-      - name: Test the packages whose behaviour depends on which components compile in
-        run: go test -timeout 40m -p 1 ./config/... ./components/... ./apply/... ./proxy/... ./store/...
+      # Which packages to test: the ones the PR changes, plus every package that imports them
+      # (scripts/ci/affected-packages.sh). Before #1766 this was a fixed list of 5 trees, so the
+      # tests of accwire, accrec, acadapter and other library packages never ran on a PR.
+      # An empty list skips the step. go.mod, go.sum, a Makefile, this file or internal/testutil
+      # selects every package.
+      - name: Tests of the script that picks the packages
+        run: scripts/ci/affected-packages_test.sh
+      - name: Test the changed packages and the packages that import them
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || '' }}
+        run: |
+          # The checkout has the full history. A PR compares with its base branch. A push, a tag
+          # or a manual run compares with the parent of the commit. A push of several commits tests
+          # only the last one.
+          if [ -n "$BASE_REF" ]; then base="origin/$BASE_REF"; else base="${{ github.sha }}^"; fi
+          AFFECTED_EXCLUDED_OUT=/tmp/excluded.txt scripts/ci/affected-packages.sh "$base" > /tmp/affected.txt
+          n=$(wc -l < /tmp/affected.txt | tr -d ' ')
+          {
+            echo "### purego: $n package(s) to test"
+            echo '```'
+            cat /tmp/affected.txt
+            echo '```'
+            if [ -s /tmp/excluded.txt ]; then
+              echo "Selected but not run here (tier 3 runs them):"
+              echo '```'
+              cat /tmp/excluded.txt
+              echo '```'
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$n" = 0 ]; then echo "No Go file changed: no tests."; exit 0; fi
+          go test -timeout 40m -p 1 $(cat /tmp/affected.txt)
 
   # The session recorder (--record, --record-otlp) is only in a build with -tags cg_record.
   # The default build must stay free of OpenTelemetry, gRPC and protobuf (they add 11.5 MB).
