@@ -910,7 +910,7 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 		call = func(ctx context.Context) (string, error) {
 			// STALE-PREFIX GUARD. The PrefixAsk path answers from whatever body the host's
 			// stash holds for this session, which this component never built and cannot
-			// otherwise verify. That body can be the wrong one — proxy's sentStash drops a
+			// otherwise verify. That body can be the wrong one — the body stash (bodystash.Stash) drops a
 			// body over its own size cap rather than updating it, so a session whose turn grew
 			// past that cap can leave an OLDER, shorter body in the stash — and Ask would
 			// silently answer from a transcript that does not cover `requiredCount`, producing
