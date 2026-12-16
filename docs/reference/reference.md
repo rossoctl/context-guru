@@ -675,6 +675,7 @@ block is covered in [Cache keep-alive](../how-to/cache-keepalive.md)):
 | `observe` | object | Observe-mode tuning; ignored in sync mode. |
 | `expand` | object | How expanded content is given back on later turns — see [`expand`](#expand) below. |
 | `effort_offer` | object | Turns an answered effort offer into a per-message effort marker — see [`effort_offer`](#effort_offer) below. |
+| `effort_experiment` | object | Experimental. With `preset: ultrahigh`, turns on the effort offer and the effort guide block — see [`effort_experiment`](#effort_experiment) below. |
 
 #### `store`
 
@@ -852,7 +853,13 @@ Always explicit — nothing infers it from the rest of the configuration.
 
 | Field | Default | Purpose |
 |---|---|---|
-| `enabled` | `false`; `true` in the `ultrahigh` preset | When the model asks "Switch to this effort level?" with the offer marker `[cg:effort-offer=<level>]` and the user answers with a short "yes", insert an effort-only `system` message right after that answer, and add the API beta header. The effort changes without a break of the prompt cache. A reply that is one role name from the offer's own list picks that role's level. A value in the document wins over the preset. See [Effort offer](../how-to/effort-offer.md). |
+| `enabled` | unset: off, unless the effort experiment is on | When the model asks "Switch to this effort level?" with the offer marker `[cg:effort-offer=<level>]` and the user answers with a short "yes", insert an effort-only `system` message right after that answer, and add the API beta header. The effort changes without a break of the prompt cache. A reply that is one role name from the offer's own list picks that role's level. A value in the document, `true` or `false`, is a manual override and always wins. `false` also turns off the effort guide block. See [Effort offer](../how-to/effort-offer.md). |
+
+#### `effort_experiment`
+
+| Field | Default | Purpose |
+|---|---|---|
+| `enabled` | `false` | Experimental. On only when the preset is `ultrahigh` AND this is `true`; in every other preset it does nothing. It turns on the effort offer step (unless `effort_offer.enabled` says otherwise) and the effort guide: one text block at the end of the `system` field of each main-session Claude Code request. The block tells the model when to offer an effort change and which `effort` to give a subagent. It needs no plugin, skill or hook. The proxy does it, and any host that calls `apply.BodyOpts`, passes `Opts.Client` and opts in to the markers (`Opts.EffortHostHandles`, after it adds the beta and the retry) does it from the library. The bifrost adapter runs the pipeline only and gets neither. See [Effort offer](../how-to/effort-offer.md#the-effort-experiment). |
 
 !!! warning "Strict: unknown keys are rejected"
     The YAML loader runs with `KnownFields(true)`, so a typo'd key fails loudly

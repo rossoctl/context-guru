@@ -44,7 +44,6 @@ import (
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/dash"
-	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/inband"
 	"github.com/rossoctl/context-guru/internal/logging"
@@ -940,6 +939,8 @@ func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
 		CacheMode:           cacheMode, Tracker: h.tracker,
 	}.Opts()
 	o.Bypass = apply.Bypassed(r.Header)
+	// The body goes back to the caller, not to a model: a guide block would stay in the caller's context.
+	o.NoEffortGuide = true
 	res := apply.BodyOpts(cp.llmCtx(r.Context()), pipe, tn.Store, o)
 	cp.noteCG(float64(time.Since(start).Microseconds()) / 1000.0)
 	cp.noteTrace(res.Trace)
@@ -1575,10 +1576,9 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		// header is set on the request, so the forward, an in-band follow-up and a later keep-alive
 		// ping all send it. serve keeps the client's own header to send on a retry without the marker.
 		var eff *effortRun
-		if prep.EffortOffer.Applied > 0 {
-			eff = &effortRun{res: prep.EffortOffer, before: prep.BeforeEffort, key: prep.EffortThreadKey,
-				hdr: r.Header.Clone()}
-			r.Header.Set("Anthropic-Beta", effortoffer.BetaHeader(r.Header.Values("Anthropic-Beta")))
+		if prep.Effort != nil {
+			eff = &effortRun{Run: prep.Effort, hdr: r.Header.Clone()}
+			eff.addBeta(r)
 		}
 		h.serve(w, r, cl, provider, up, preBody, body, bypassed, cp, ac, tn, tr.Session, threadID, threadOf, anchor, slg,
 			h.newRecCtx(provider, orig, tn, explicitSess, cl), di, tr.TouchAlias, tr.TouchAtMs, tr.TouchSeq, agentCompaction, eff)
@@ -1625,6 +1625,10 @@ func lifecycleLogger(lg *slog.Logger, tr apply.Trace, bypassed bool, added time.
 	if tr.Restored > 0 {
 		// Inserted after the pipeline, so tokens_after above does not include them.
 		lg = lg.With("expand_restored", tr.Restored, "expand_restored_tokens", tr.RestoredTokens)
+	}
+	if g := tr.EffortGuide; g.Present() {
+		// The effort guide block (effortoffer.Guide): bytes only, no text.
+		lg = lg.With("effort_guide_bytes", g.Bytes, "effort_guide_model", g.Model)
 	}
 	if cg := tr.CGSkills; cg.Present() || cg.Removed > 0 {
 		// Context Guru's own skills (package cgskills): counts and byte sizes, no names, no text.
@@ -1985,8 +1989,8 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// The measurement row of the effort offer (effortoffer.Result). Only while the marker was
 			// in the body that went upstream: a retry without it clears eff. The prefix fields are set
 			// only on the request that carries the marker for the first time.
-			line = append(line, "effort_markers_applied", eff.res.Applied, "effort_model", eff.res.Model,
-				"effort_prefix_tokens_kept", eff.res.PrefixTokensKept, "effort_prefix_bytes", eff.res.PrefixBytes)
+			line = append(line, "effort_markers_applied", eff.Result.Applied, "effort_model", eff.Result.Model,
+				"effort_prefix_tokens_kept", eff.Result.PrefixTokensKept, "effort_prefix_bytes", eff.Result.PrefixBytes)
 		}
 		lg.Info("cg.request", line...)
 		// --record, LAST in this defer and wrapped in its own recover.

@@ -120,6 +120,9 @@ type Prepared struct {
 	// EffortThreadKey is the thread key (thread.Key) that holds the refusal flag of the effort
 	// offer. Set with BeforeEffort.
 	EffortThreadKey string
+	// Effort is the three fields above as the one value every host gets (effortoffer.Run; apply.Trace.Effort
+	// is the same type). nil when no marker was placed.
+	Effort *effortoffer.Run
 	// Panic is the recovered value, nil when no step panicked.
 	Panic any
 }
@@ -217,17 +220,23 @@ func Prepare(p Pre) *Prepared {
 			p.Done(th, body, tr)
 		}
 		if p.Account != nil {
-			orig, removed := p.Orig, tr.CGSkills.Removed
-			adjust := func(own []byte) []byte { return apply.ClientForAccountant(own, removed) }
+			orig := p.Orig
+			// The client body less the cg-skills lines the request had removed, plus the effort guide block
+			// when apply added it: both are text Context Guru adds or takes out, never a saving.
+			adjust := func(own []byte) []byte { return apply.AccountantClient(own, tr) }
 			p.Account(th, body, tr, func() []byte { return adjust(orig) }, adjust)
 		}
-		// No marker on a thread where the upstream refused one before (effortoffer.NoteRefused).
-		if key := thread.Key(tr.Session, th.ID); enforce && p.Pipe.EffortOffer() && p.effortAllowed() && !effortoffer.Refused(p.EffortStore, key) {
-			// effortoffer.Apply fails open: a body it cannot read comes back unchanged.
-			before := body
-			body, out.EffortOffer = effortoffer.Apply(p.Wire, p.Client, body)
-			if out.EffortOffer.Applied > 0 {
-				out.BeforeEffort, out.EffortThreadKey = before, key
+		// No marker on a thread where the upstream refused one before (effortoffer.NoteRefused): Place asks.
+		if key := thread.Key(tr.Session, th.ID); enforce && p.Pipe.EffortOffer() && p.effortAllowed() {
+			// effortoffer.Place fails open: a body it cannot read comes back unchanged. It is the one call
+			// of the step: apply.BodyOpts makes the same call for a host that places the step itself
+			// (apply places none unless the host set Opts.EffortHostHandles).
+			// A host that runs Prepare must not set Opts.EffortHostHandles: if it does, apply places the
+			// marker, this call places none, Prepared.Effort stays nil, and the Run is in Trace.Effort only.
+			var run *effortoffer.Run
+			if body, run = effortoffer.Place(p.Wire, p.Client, p.EffortStore, key, body); run != nil {
+				out.Effort, out.EffortOffer = run, run.Result
+				out.BeforeEffort, out.EffortThreadKey = run.Before, key
 			}
 			out.Body = body
 		}

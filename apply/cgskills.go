@@ -45,6 +45,7 @@ import (
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/cgskills"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/internal/skills"
 	"github.com/rossoctl/context-guru/internal/tokens"
 	"github.com/tidwall/gjson"
@@ -113,6 +114,25 @@ func ClientForAccountant(orig []byte, removed int) (client []byte) {
 		client = out
 	}
 	return
+}
+
+// AccountantClient is the client body as the accountant must read it for a request whose trace is tr: the
+// body the agent sent, less the cg-skills lines the request had removed (ClientForAccountant), plus the effort
+// guide block when apply added it (Trace.EffortGuide). It is ClientForAccountant for a host that also runs the
+// effort experiment.
+//
+// The guide is no operation and no saving: it is text Context Guru adds. So the client body "sent" it, the
+// two bodies tie by section sizes, and the accountant books nothing for it. Its bytes are in
+// Trace.EffortGuide, for a later price. Fails open: when the guide cannot be added to orig, it returns orig as
+// ClientForAccountant gave it, and the sum check says so as before.
+func AccountantClient(orig []byte, tr Trace) []byte {
+	client := ClientForAccountant(orig, tr.CGSkills.Removed)
+	if tr.EffortGuide.Present() {
+		if with, ok := effortoffer.WithGuide(client); ok {
+			client = with
+		}
+	}
+	return client
 }
 
 // listing is a parsed skills listing.

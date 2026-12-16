@@ -19,6 +19,14 @@
 //
 // Fail open. Any error, panic or doubt returns the input body unchanged.
 //
+// Where it runs. Place (run.go) is the one call of the step. apply.BodyOpts calls it as its last step,
+// for a host that opted in (Opts.EffortHostHandles), because only that host adds the beta.
+// lifecycle.Prepare calls it instead, last after its own steps, for the proxy, which does not opt in. The
+// host's transport work (the beta header, the resend on a refusal) is one value, Run, which Place gives back.
+//
+// The guide (guide.go) is the other half: one text block in `system` that tells the model when to make
+// an offer, so no plugin, skill or hook is needed.
+//
 // Metadata. The rule reads two pieces of content: its own offer marker at the end of an assistant
 // text, and the text of the one short user message after it. It stores nothing. See
 // docs/data-dependence/features/effort-offer.md.
@@ -190,7 +198,7 @@ func Apply(wire string, client agent.Client, body []byte) (out []byte, res Resul
 	for _, p := range points {
 		end := items[p.after].Index + len(items[p.after].Raw)
 		b.Write(body[cut:end])
-		b.WriteString(`,{"role":"system","content":[],"output_config":{"effort":"` + p.level + `"}}`)
+		b.WriteString("," + markerMessage(p.level))
 		cut = end
 	}
 	b.Write(body[cut:])

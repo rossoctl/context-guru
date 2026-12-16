@@ -60,23 +60,71 @@ type Config struct {
 	CGSkills string `yaml:"cg_skills"`
 	// EffortOffer turns on the effort offer; see EffortOfferConfig.
 	EffortOffer EffortOfferConfig `yaml:"effort_offer"`
+	// EffortExperiment turns on the effort experiment; see EffortExperimentConfig.
+	EffortExperiment EffortExperimentConfig `yaml:"effort_experiment"`
 }
 
 // EffortOfferConfig is the `effort_offer:` block. When Enabled, an answered effort offer (the
-// effort-offer skill's question, then a short "yes") becomes a per-message effort marker, so the
-// effort level changes without a break of the prompt cache. See package effortoffer.
+// model's question that ends with the offer marker, then a short "yes") becomes a per-message
+// effort marker, so the effort level changes without a break of the prompt cache. See package
+// effortoffer.
 //
-// Off by default. Only the `ultrahigh` preset turns it on. A value the document sets (true or
-// false) always wins over the preset's. It reads the offer marker and the one short user reply
-// after it. It stores nothing.
+// Off by default. No preset turns it on by itself. The effort experiment turns it on in the
+// `ultrahigh` preset (EffortExperimentConfig). A value the document sets here (true or false) is a
+// manual override and always wins. It reads the offer marker and the one short user reply after it.
+// It stores nothing.
 type EffortOfferConfig struct {
-	// Enabled is nil when the document does not say. The preset then decides, and no preset
-	// decision means off.
+	// Enabled is nil when the document does not say. The experiment then decides, and no experiment
+	// means off.
 	Enabled *bool `yaml:"enabled"`
 }
 
-// On reports whether the effort offer is on. Nil is off.
+// On reports whether the document turns the effort offer on by itself. Nil is off. It does not
+// know the experiment: Config.EffortFlags gives the final answer.
 func (e EffortOfferConfig) On() bool { return e.Enabled != nil && *e.Enabled }
+
+// PresetUltrahigh is the name of the preset that the effort experiment needs.
+const PresetUltrahigh = "ultrahigh"
+
+// EffortExperimentConfig is the `effort_experiment:` block. It is experimental and off by default.
+//
+// The experiment is on only when the preset is `ultrahigh` AND Enabled is true. In every other
+// preset the flag does nothing. When it is on, it turns on:
+//
+//   - the effort offer step (EffortOfferConfig), unless the document sets `effort_offer.enabled`;
+//   - the effort guide: one text block at the end of the `system` field of a main-session request
+//     (package effortoffer), which tells the model when and how to make an offer.
+//
+// Both work in the library, so every host gets them. They need no plugin, skill or hook.
+type EffortExperimentConfig struct {
+	Enabled bool `yaml:"enabled"`
+}
+
+// On reports whether the experiment is on for this preset.
+func (e EffortExperimentConfig) On(preset string) bool { return e.Enabled && preset == PresetUltrahigh }
+
+// EffortFlags is the one decision on the effort features of a document. offer says the effort offer
+// step runs: a marker goes in after an answered offer. guide says the effort guide block goes into
+// main-session requests.
+//
+// Precedence:
+//
+//  1. `effort_offer.enabled`, when the document sets it, true or false, decides offer.
+//  2. Otherwise offer is on exactly when the experiment is on (preset ultrahigh and
+//     `effort_experiment.enabled: true`).
+//  3. guide is on when the experiment is on AND offer is on. So `effort_offer.enabled: false` also
+//     turns the guide off: a guide without the step would make offers that change nothing.
+//
+// `effort_offer.enabled: true` alone (no experiment) turns on the step and not the guide. That is the
+// behavior before the experiment existed.
+func (c *Config) EffortFlags() (offer, guide bool) {
+	exp := c.EffortExperiment.On(c.Preset)
+	offer = exp
+	if c.EffortOffer.Enabled != nil {
+		offer = *c.EffortOffer.Enabled
+	}
+	return offer, exp && offer
+}
 
 // ExpandConfig is the `expand:` block: how content the agent expanded with
 // context_guru_expand is given back to it on the turns after the expand.
@@ -662,8 +710,7 @@ func (c *Config) applyPreset() error {
 	// thresholds). Decode it into a scratch Config, then use its values only where the
 	// user didn't specify (pipeline; per-component config merged with user override).
 	if doc, ok := presetConfigs[c.Preset]; ok {
-		// Decoded into the THREE fields applyPreset actually carries (the third is effort_offer,
-		// which only ultrahigh sets), not into a full Config.
+		// Decoded into the TWO fields applyPreset actually carries, not into a full Config.
 		// With KnownFields(true) that turns "a preset declared a field this function ignores"
 		// from a silent discard into a load error, which TestEveryPresetBuilds already
 		// catches for every preset. The alternative — a test listing the ignored fields by
@@ -672,9 +719,8 @@ func (c *Config) applyPreset() error {
 		// closing: it carries the keep-alive, so a preset declaring it would look like it
 		// spends the caller's money per ping and in fact do nothing at all.
 		var pc struct {
-			Pipeline    []string             `yaml:"pipeline"`
-			Components  map[string]yaml.Node `yaml:"components"`
-			EffortOffer EffortOfferConfig    `yaml:"effort_offer"`
+			Pipeline   []string             `yaml:"pipeline"`
+			Components map[string]yaml.Node `yaml:"components"`
 		}
 		dec := yaml.NewDecoder(bytes.NewReader([]byte(doc)))
 		dec.KnownFields(true)
@@ -683,9 +729,6 @@ func (c *Config) applyPreset() error {
 		}
 		if len(c.Pipeline) == 0 {
 			c.Pipeline = pc.Pipeline
-		}
-		if c.EffortOffer.Enabled == nil { // the document's own value, true or false, wins
-			c.EffortOffer.Enabled = pc.EffortOffer.Enabled
 		}
 		if len(pc.Components) > 0 {
 			merged := make(map[string]yaml.Node, len(pc.Components)+len(c.Components))
@@ -1068,12 +1111,10 @@ components:
       min_request_tokens: 3000
   extract_llm_sweep:
     min_tokens: 1000`,
-	// ultrahigh = xhigh + toolfilter `defer: auto` (#485) + the effort offer (#1694). Everything
-	// else is xhigh's block, copied verbatim; TestUltrahighIsXhighPlusDeferral pins that the two
-	// cannot drift. No other preset turns the effort offer on.
+	// ultrahigh = xhigh + toolfilter `defer: auto` (#485). Everything else is xhigh's block, copied
+	// verbatim; TestUltrahighIsXhighPlusDeferral pins that the two cannot drift. The effort offer
+	// is not here: the effort experiment turns it on (`effort_experiment.enabled`, #1694).
 	"ultrahigh": `pipeline: [cache_aware_summarizer, format, dedup, toon, cmdfilter, searchfold, textclean, extract_llm, extract_llm_sweep, extract, toolfilter]
-effort_offer:
-  enabled: true
 components:
   cache_aware_summarizer:
     model:
@@ -1147,7 +1188,9 @@ func (c *Config) Build(e components.Emitter) (*components.Pipeline, error) {
 	}
 	pipe.SetCGSkills(c.CGSkills)
 	pipe.SetTailBreakpoint(len(comps) > 0 && (c.Cache.TailBreakpoint == nil || *c.Cache.TailBreakpoint))
-	pipe.SetEffortOffer(c.EffortOffer.On())
+	offer, guide := c.EffortFlags()
+	pipe.SetEffortOffer(offer)
+	pipe.SetEffortGuide(guide)
 	return pipe, nil
 }
 

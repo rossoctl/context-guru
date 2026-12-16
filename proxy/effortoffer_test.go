@@ -53,8 +53,10 @@ func TestEffortOfferReachesTheUpstreamOnlyWhenOn(t *testing.T) {
 		on   bool
 	}{
 		{"setting on", "preset: off\neffort_offer:\n  enabled: true\n", true},
-		{"ultrahigh preset", "preset: ultrahigh\n", true},
-		{"ultrahigh with the setting off", "preset: ultrahigh\neffort_offer:\n  enabled: false\n", false},
+		{"ultrahigh with the experiment", "preset: ultrahigh\neffort_experiment:\n  enabled: true\n", true},
+		{"ultrahigh alone", "preset: ultrahigh\n", false},
+		{"xhigh with the experiment", "preset: xhigh\neffort_experiment:\n  enabled: true\n", false},
+		{"ultrahigh with the experiment and the setting off", "preset: ultrahigh\neffort_experiment:\n  enabled: true\neffort_offer:\n  enabled: false\n", false},
 		{"default", "preset: off\n", false},
 		{"xhigh", "preset: xhigh\n", false},
 	} {

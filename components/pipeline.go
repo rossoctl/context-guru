@@ -26,6 +26,8 @@ type Pipeline struct {
 	fixedRestore bool
 	// inBandBreakpoint is the config's `expand.inband_breakpoint` (#784).
 	inBandBreakpoint bool
+	// effortGuide is the effort experiment's guide switch (config.Config.EffortFlags).
+	effortGuide bool
 	// effortOffer is the config's `effort_offer.enabled`.
 	effortOffer bool
 	// tailBreakpoint is the config's `cache.tail_breakpoint` (#795), resolved by the builder.
@@ -560,9 +562,19 @@ func (p *Pipeline) SetInBandBreakpoint(on bool) { p.inBandBreakpoint = on }
 // of an in-band follow-up request (#784). Nil-safe: false, the default.
 func (p *Pipeline) InBandBreakpoint() bool { return p != nil && p.inBandBreakpoint }
 
-// SetEffortOffer records the config's `effort_offer.enabled` switch. Set once by the builder,
-// before the pipeline serves a request.
+// SetEffortOffer records the config's effort offer switch (`effort_offer.enabled`, or the effort
+// experiment: config.Config.EffortFlags). Set once by the builder, before the pipeline serves a
+// request.
 func (p *Pipeline) SetEffortOffer(on bool) { p.effortOffer = on }
+
+// SetEffortGuide records whether the effort guide block goes into main-session requests (the
+// effort experiment: config.Config.EffortFlags). Set once by the builder, before the pipeline
+// serves a request.
+func (p *Pipeline) SetEffortGuide(on bool) { p.effortGuide = on }
+
+// EffortGuide reports whether apply adds the effort guide block to a main-session request
+// (package effortoffer). Nil-safe: false, the default.
+func (p *Pipeline) EffortGuide() bool { return p != nil && p.effortGuide }
 
 // EffortOffer reports whether an answered effort offer becomes a per-message effort marker
 // (package effortoffer). Nil-safe: false, the default.

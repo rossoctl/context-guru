@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/tidwall/gjson"
@@ -121,5 +122,30 @@ func TestSkillLoadRule(t *testing.T) {
 		if !c.Injected().HasPrefix(r.BodyPrefix + " /x") {
 			t.Errorf("%q: the body marker is not in the injected-text list", c.Name)
 		}
+	}
+}
+
+// The effort guide goes to the main session of Claude Code only. Every other case is the fallback: no block.
+func TestWantsEffortGuide(t *testing.T) {
+	cc := "claude-cli/2.1.300 (external, cli)"
+	for _, tc := range []struct {
+		name string
+		h    http.Header
+		want bool
+	}{
+		{"claude code main", http.Header{"User-Agent": {cc}}, true},
+		{"claude code subagent", http.Header{"User-Agent": {cc}, "X-Claude-Code-Agent-Id": {"sub1"}}, false},
+		{"claude code, an unusable agent header counts as main", http.Header{"User-Agent": {cc}, "X-Claude-Code-Agent-Id": {"bad id!"}}, true},
+		{"no headers", nil, false},
+		{"codex", http.Header{"User-Agent": {"codex_cli_rs/0.1"}, "Session-Id": {"s"}}, false},
+		{"opencode", http.Header{"User-Agent": {"opencode/2.4.1"}}, false},
+		{"unknown client", http.Header{"User-Agent": {"curl/8"}}, false},
+	} {
+		if got := Identify(tc.h).WantsEffortGuide(); got != tc.want {
+			t.Errorf("%s: WantsEffortGuide = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if (Client{}).WantsEffortGuide() {
+		t.Error("the zero Client gets the guide")
 	}
 }
