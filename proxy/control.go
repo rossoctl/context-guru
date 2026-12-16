@@ -1955,6 +1955,9 @@ func (h *Handler) ctlPurgeTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.purgeTenantData(target.ID)
 	h.predRT().eraseTenant(target.ID) // campaigns are derived from the purged history
+	// The body stash holds transcript content, the data this route exists to purge; a scoped
+	// session key is "tenantID:base", so this raw prefix also drops every thread under it.
+	h.sent.ForgetPrefix(target.ID + ":")
 	if err != nil {
 		// 502 rather than 500 when cold storage is what failed: the local rows are gone or
 		// still there as reported, and the part that did not work is a remote system.
@@ -2023,10 +2026,13 @@ func (h *Handler) ctlDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	// authenticate as them now, so it is dead weight keyed by a live id. The keep-alive keeper
 	// is the other in-memory holder, and the only one holding a CREDENTIAL — deletion has to
 	// reach it too, or the cascade this repo asserts (TestDeleteCascadesEveryCredential) has a
-	// gap the test cannot see.
+	// gap the test cannot see. The body stash is the third in-memory holder: a scoped session
+	// key is "tenantID:base" (session.Scoped), so one raw-prefix erase on "tenantID:" also
+	// drops every thread key under it (thread.Key appends NUL+thread to the same string).
 	h.opts.Tenants.Forget(target.ID)
 	h.keeper.forget(target.ID)
 	h.predRT().eraseTenant(target.ID)
+	h.sent.ForgetPrefix(target.ID + ":")
 	// Step 3: the tail. Best-effort by construction — the account is already gone, so
 	// there is nothing left to fail back to.
 	if tail, tErr := h.purgeTenantData(target.ID); tErr != nil {

@@ -151,10 +151,13 @@ below but not started):
       relay an Anthropic-shaped body) walks typed content blocks; Chat Completions walks content
       parts plus the sibling `tool_calls` array and `role:"tool"` messages; Responses walks input
       items (a message item's own parts, or a flat `function_call`/`function_call_output`/
-      `reasoning` item). `events.MessageShape.Parsed` gates the whole group off when the body has no
-      transcript array to walk (E4) — unlike C6a's A-sourced body counts, a dropped record's message
-      shape comes out genuinely absent, not a false zero, since `BuildMessageShape` on a nil/empty
-      body never sets `Parsed`. Needed one new field on `capture`, `accForwardedRaw` (the raw bytes
+      `reasoning` item). `events.MessageShape.Parsed` gates each side of this group off independently
+      when that side's body has no transcript array to walk (E4): `accBegin` sets `accClient` in the
+      same statement as `accMeta` (the field `emitEvent`'s own guard requires), so `body.in`'s shape
+      is present and real on every record the stream sends, including one dropped before
+      `accEndNow` ran; `body.out`'s shape, built from `accForwardedRaw`, alone comes out genuinely
+      absent on such a drop, not a false zero, since `BuildMessageShape` on a nil/empty body never
+      sets `Parsed`. Needed one new field on `capture`, `accForwardedRaw` (the raw bytes
       sent upstream, since the body-shape parse needs the real JSON text, not the hashed
       `accountant.Body` C6a already carries) alongside the existing `accClient`. Per-section
       `tokens`/`tokens_basis` are not in this PR: context-guru keeps no per-section token count

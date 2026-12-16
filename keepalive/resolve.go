@@ -125,11 +125,48 @@ func EffectiveWaitPlan(account Policy, strategies []tenant.Strategy, tenantID st
 
 // CanKeepAlive is the record-time gate on a resolved policy: the policy is on, and a thread with no
 // tool call yet is not pinged (#858) when the per-wait plan is on, so it keeps no copy either.
-// toolSeen is read only when the plan is on. The host checks the kill switch, the audit sink, the
-// provider and the session first.
+// toolSeen is read only when the plan is on. The host still resolves whether it may hold a
+// credential before this; CanSweepAtPing wraps it with the kill-switch, provider and session gates.
 func CanKeepAlive(pol Policy, toolSeen func() bool) bool {
 	if !pol.On() {
 		return false
 	}
 	return !(pol.WaitPlan && !toolSeen())
+}
+
+// SweepAtPingInput is the generic part of the record-time gate "can the sweep ask its question at a
+// keep-alive ping". A host resolves each field from its own state and calls CanSweepAtPing. The
+// library reads no environment and knows no host concept; it only composes the booleans.
+type SweepAtPingInput struct {
+	// KillSwitchOn is the operator kill switch. When it is on, the keep-alive does nothing, so the
+	// sweep does not run either. The host resolves it (the proxy passes Disabled(), which reads the
+	// CONTEXT_GURU_KEEPALIVE variable).
+	//
+	// DRIFT (accountant#150 Track B2): the Cortex plugin has no keep-alive kill-switch check at all
+	// today. This field is why the gate carries it: when Cortex adopts CanSweepAtPing, it gains the
+	// kill-switch check it is currently missing. Cortex supplies its own flag; this is informational
+	// for that future migration, not something this move resolves.
+	KillSwitchOn bool
+	// OpenAI is true for the OpenAI (Responses) provider. The keeper does ping OpenAI, but the
+	// sweep's question is Anthropic-only, so the sweep never runs for OpenAI.
+	OpenAI bool
+	// Session is the request's session id. An empty session has no sweep.
+	Session string
+	// Policy is the resolved keep-alive policy (account, manager strategy, session override).
+	Policy Policy
+	// ToolSeen reports whether a tool call has been seen on this thread. Read only when the policy's
+	// per-wait plan is on, exactly as in CanKeepAlive.
+	ToolSeen func() bool
+}
+
+// CanSweepAtPing reports whether the sweep can ask its question at a keep-alive ping. It is the
+// generic composition of CanKeepAlive with the kill-switch, provider and session gates that sit in
+// front of it. A host still resolves its own "may hold a credential" rule and the policy before
+// calling (the proxy does so in keeper.canSweepAtPing). ToolSeen is read only when CanKeepAlive
+// reaches it, so the cheap gates short-circuit first.
+func CanSweepAtPing(in SweepAtPingInput) bool {
+	if in.KillSwitchOn || in.OpenAI || in.Session == "" {
+		return false
+	}
+	return CanKeepAlive(in.Policy, in.ToolSeen)
 }

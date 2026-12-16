@@ -309,7 +309,7 @@ func legacyStripCacheControl(m schemas.ChatMessage) schemas.ChatMessage {
 //
 // WHY THIS EXISTS: the host's stash holds the LAST body forwarded for a session, which Ask
 // appends to on the theory that it is the current transcript. That theory breaks when the
-// stash declines to hold a body (too large, see proxy/prefixask.go's maxSentBody) and keeps an
+// stash declines to hold a body (too large, see bodystash.DefaultMaxBody) and keeps an
 // OLDER one instead — Ask then silently answers from a transcript that does not include
 // everything the caller is about to claim its checkpoint covers. CoversSpan lets the caller
 // catch that BEFORE paying for the call, by checking the stash's actual coverage against the
@@ -706,7 +706,7 @@ type Ctx struct {
 	// change what RawInput reports.
 	//
 	// It exists for a stale-prefix guard that must hash the SAME span the host's prefix stash
-	// recorded (proxy's sentStash.preBody, via components.PrefixCoverage.CoversSpan). That stash is
+	// recorded (the body stash's (bodystash.Stash) preBody, via components.PrefixCoverage.CoversSpan). That stash is
 	// keyed on apply's own pre-pipeline body, in RAW coordinates — MaxCachedIdx is in those same
 	// coordinates. req.Input, read at a component's OWN position in the pipeline, is for every
 	// component but the first already the OUTPUT of every earlier one: a prior Reformat/Offload

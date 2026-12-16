@@ -30,6 +30,5 @@ proxy/adaptcache.go 3
 proxy/campaignbuild.go 2
 proxy/control.go 1
 proxy/limits.go 1
-proxy/prefixask.go 2
 proxy/proxy.go 1
 proxy/tooldefer.go 1
