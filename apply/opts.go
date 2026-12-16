@@ -154,6 +154,10 @@ type Opts struct {
 	// Trace.Effort.Without(body) once on a 400 or 422, and calls Trace.Effort.Settle when that resend is
 	// accepted. lifecycle.Prepare places the markers itself for the proxy and does not set it. A host that
 	// sets it AND runs Prepare gets one marker: Prepare finds the one apply placed.
+	//
+	// A host that runs lifecycle.Prepare must not set this. A host that sets it reads the Run from
+	// Trace.Effort, never from Prepared.Effort: with both, Prepare places no marker, so Prepared.Effort
+	// stays nil and the Run is only in Prepared.Trace.Effort.
 	EffortHostHandles bool
 	// NoEffortGuide keeps the effort guide block out of this request. A host sets it when the body is not
 	// sent to a model but handed back to the caller (the /compact endpoint), so the block would stay in the

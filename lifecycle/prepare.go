@@ -231,6 +231,8 @@ func Prepare(p Pre) *Prepared {
 			// effortoffer.Place fails open: a body it cannot read comes back unchanged. It is the one call
 			// of the step: apply.BodyOpts makes the same call for a host that places the step itself
 			// (apply places none unless the host set Opts.EffortHostHandles).
+			// A host that runs Prepare must not set Opts.EffortHostHandles: if it does, apply places the
+			// marker, this call places none, Prepared.Effort stays nil, and the Run is in Trace.Effort only.
 			var run *effortoffer.Run
 			if body, run = effortoffer.Place(p.Wire, p.Client, p.EffortStore, key, body); run != nil {
 				out.Effort, out.EffortOffer = run, run.Result
