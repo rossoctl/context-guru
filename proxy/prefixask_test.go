@@ -13,6 +13,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 
 	"github.com/rossoctl/context-guru/adjudicate"
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch/dispatchtest"
@@ -246,7 +247,7 @@ func TestCompletePrefixedRefusesABodyWithNoMessages(t *testing.T) {
 // that must surface as ErrNoPrefix rather than as a silent empty answer — the caller has to be able
 // to tell "there was no prefix" from "the model declined".
 func TestAskWithoutAStashedBodyReportsNoPrefix(t *testing.T) {
-	h := &Handler{sent: newSentStash()}
+	h := &Handler{sent: bodystash.New()}
 	a := prefixAsker{stash: h.sent, cli: cheapmodel.Anthropic{Model: "m"}}
 	_, u, err := a.Ask(context.Background(), "never-seen", "ask")
 	if err == nil {
@@ -263,8 +264,8 @@ func TestAskWithoutAStashedBodyReportsNoPrefix(t *testing.T) {
 // And with a body stashed, the ask goes out over exactly those bytes.
 func TestAskUsesTheStashedBodyForThatSession(t *testing.T) {
 	srv := newCapturePrefixed(t, 4242)
-	h := &Handler{sent: newSentStash()}
-	h.sent.put("scoped-session-1", bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
+	h := &Handler{sent: bodystash.New()}
+	h.sent.Put("scoped-session-1", bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
 	d, ref := dispatchtest.HTTP(srv.srv.URL, dispatchtest.AnthropicAuth("k", ""))
 	a := prefixAsker{stash: h.sent,
 		cli: cheapmodel.Anthropic{D: d, Ref: ref, Model: "claude-sonnet-5"}}
@@ -288,31 +289,11 @@ func TestAskUsesTheStashedBodyForThatSession(t *testing.T) {
 	}
 }
 
-// The bounds are real, and the failure is a forgone opportunity rather than a wrong answer: a body
-// over the per-body cap is not stashed at all.
-func TestAnOversizedBodyIsNotStashed(t *testing.T) {
-	s := newSentStash()
-	before := PrefixStashOversized()
-	s.put("sess", bschemas.Anthropic, []byte(strings.Repeat("x", maxSentBody+1)), []byte(strings.Repeat("x", maxSentBody+1)))
-	if got := s.get("sess"); got != nil {
-		t.Fatalf("a %d-byte body was stashed past the %d cap", len(got), maxSentBody)
-	}
-	// #703: the refusal must show in /stats, or a no_prefix it causes reads as a first turn.
-	if got := PrefixStashOversized() - before; got != 1 {
-		t.Fatalf("prefix_stash_oversized rose by %d, want 1", got)
-	}
-	// Under the cap it is held.
-	s.put("sess", bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
-	if got := s.get("sess"); len(got) == 0 {
-		t.Fatal("a body under the cap was not stashed, so no session could ever ask")
-	}
-}
-
 // A non-Anthropic route gets no asker: the appended-message construction and the tool_choice/tools
 // cache-key facts were measured on that dialect, and guessing another provider's cache semantics is
 // how a claimed cache read becomes a silent 10x bill.
 func TestPrefixAskerIsAnthropicOnlyAndNeedsTheIncomingClient(t *testing.T) {
-	h := &Handler{sent: newSentStash()}
+	h := &Handler{sent: bodystash.New()}
 	incoming := components.ModelSpec{Incoming: cheapmodel.Anthropic{Model: "claude-sonnet-5"}}
 	if a := h.prefixAskerFor(bschemas.Anthropic, incoming); a == nil {
 		t.Fatal("an Anthropic route with an incoming client got no asker")
@@ -328,7 +309,7 @@ func TestPrefixAskerIsAnthropicOnlyAndNeedsTheIncomingClient(t *testing.T) {
 }
 
 func TestResponsesPrefixAskerUsesIncomingOpenAIClient(t *testing.T) {
-	h := &Handler{sent: newSentStash()}
+	h := &Handler{sent: bodystash.New()}
 	models := components.ModelSpec{Incoming: cheapmodel.OpenAI{Model: "gpt-5.6"}}
 	if h.prefixAskerForAPI(bschemas.OpenAI, "responses", models) == nil {
 		t.Fatal("Responses did not get a cached-prefix asker")
@@ -342,7 +323,7 @@ func TestResponsesPrefixAskerUsesIncomingOpenAIClient(t *testing.T) {
 }
 
 func TestChatPrefixAskerRouting(t *testing.T) {
-	h := &Handler{sent: newSentStash()}
+	h := &Handler{sent: bodystash.New()}
 	models := components.ModelSpec{Incoming: cheapmodel.OpenAI{Model: "gpt-5.6"}}
 	if _, ok := h.prefixAskerForAPI(bschemas.OpenAI, "", models).(chatPrefixAsker); !ok {
 		t.Fatal("a Chat Completions route got no chat asker")
@@ -374,9 +355,9 @@ func TestChatPrefixAskerAsksOverStashedSession(t *testing.T) {
 	}))
 	defer srv.Close()
 	got := func() []byte { mu.Lock(); defer mu.Unlock(); return captured }
-	stash := newSentStash()
+	stash := bodystash.New()
 	b := []byte(`{"model":"m","messages":[{"role":"user","content":"ONLY-ONE"}]}`)
-	stash.put("one", bschemas.OpenAI, b, b)
+	stash.Put("one", bschemas.OpenAI, b, b)
 	d, ref := dispatchtest.HTTP(srv.URL, dispatchtest.BearerAuth("k"))
 	a := chatPrefixAsker{stash: stash, cli: cheapmodel.OpenAI{D: d, Ref: ref, Model: "m"}}
 	if _, _, err := a.Ask(context.Background(), "two", "ask"); err != components.ErrNoPrefix || got() != nil {
@@ -405,8 +386,8 @@ func TestResponsesPrefixAskerUsesOnlyItsSessionAndReportsMissingPrefix(t *testin
 			`"usage":{"input_tokens":1200,"input_tokens_details":{"cached_tokens":1100},"output_tokens":2}}`))
 	}))
 	defer srv.Close()
-	stash := newSentStash()
-	stash.put("one", bschemas.OpenAI, []byte(`{"model":"gpt-5.6","input":[{"role":"user","content":"ONLY-ONE"}]}`), []byte(`{"model":"gpt-5.6","input":[{"role":"user","content":"ONLY-ONE"}]}`))
+	stash := bodystash.New()
+	stash.Put("one", bschemas.OpenAI, []byte(`{"model":"gpt-5.6","input":[{"role":"user","content":"ONLY-ONE"}]}`), []byte(`{"model":"gpt-5.6","input":[{"role":"user","content":"ONLY-ONE"}]}`))
 	d, ref := dispatchtest.HTTP(srv.URL, dispatchtest.BearerAuth("k"))
 	a := responsesPrefixAsker{stash: stash, cli: cheapmodel.OpenAI{D: d, Ref: ref, Model: "gpt-5.6"}}
 	if _, _, err := a.Ask(context.Background(), "two", "ask"); err != components.ErrNoPrefix || got != nil {
@@ -416,18 +397,5 @@ func TestResponsesPrefixAskerUsesOnlyItsSessionAndReportsMissingPrefix(t *testin
 	if err != nil || reply != "verdict" || usage.CacheRead != 1100 ||
 		!strings.Contains(string(got), "ONLY-ONE") || !strings.Contains(string(got), "ASK-ONE") {
 		t.Fatalf("stashed Responses ask failed: reply=%q usage=%+v err=%v body=%s", reply, usage, err, got)
-	}
-}
-
-// #703: a body from a thread near a 1M-token window (about 4 MB of request JSON) must be stashed,
-// or every prefix ask at the summarizer's own 0.9 trigger ends as ErrNoPrefix. At the old 1.5 MB cap
-// it was refused, and 30 of 30 live summaries failed.
-func TestAFullWindowBodyIsStashed(t *testing.T) {
-	const fullWindowBody = 4_500_000
-	s := newSentStash()
-	body := []byte(strings.Repeat("x", fullWindowBody))
-	s.put("sess", bschemas.Anthropic, body, body)
-	if got := s.get("sess"); len(got) != fullWindowBody {
-		t.Fatalf("a %d-byte full-window body was not stashed (cap %d)", fullWindowBody, maxSentBody)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
 )
@@ -60,7 +61,7 @@ const (
 type target struct {
 	kind targetKind
 	up   upstream
-	auth []heldHeader
+	auth []credmask.HeldHeader
 	// key is the keep-alive entry a session target belongs to; for tests and debugging only.
 	key keepalive.Key
 	// dedupKey and lastUse are kindIncoming-only: dedupKey groups refs by (base, credential) so
@@ -95,7 +96,7 @@ func (d *Dispatcher) issueLocked(t *target) dispatch.Ref {
 func (d *Dispatcher) Pin(base string, auth http.Header) dispatch.Ref {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.issueLocked(&target{kind: kindPinned, up: upstream{base: base}, auth: maskHeaders(auth)})
+	return d.issueLocked(&target{kind: kindPinned, up: upstream{base: base}, auth: credmask.MaskHeaders(auth)})
 }
 
 // CheapModelConfig is the operator's own "config"-source cheap model: a dedicated endpoint and
@@ -142,7 +143,7 @@ func (d *Dispatcher) Release(ref dispatch.Ref) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if t, ok := d.held[ref]; ok {
-		zeroHeaders(t.auth)
+		credmask.ZeroHeaders(t.auth)
 		delete(d.held, ref)
 	}
 }
@@ -165,7 +166,7 @@ func (d *Dispatcher) incoming(up upstream, auth http.Header) dispatch.Ref {
 		}
 		d.dropIncomingLocked(ref, t)
 	}
-	ref := d.issueLocked(&target{kind: kindIncoming, up: up, auth: maskHeaders(auth),
+	ref := d.issueLocked(&target{kind: kindIncoming, up: up, auth: credmask.MaskHeaders(auth),
 		dedupKey: key, lastUse: now})
 	d.incomingByKey[key] = ref
 	return ref
@@ -174,7 +175,7 @@ func (d *Dispatcher) incoming(up upstream, auth http.Header) dispatch.Ref {
 // dropIncomingLocked removes one kindIncoming entry from both held and incomingByKey. Called
 // under d.mu.
 func (d *Dispatcher) dropIncomingLocked(ref dispatch.Ref, t *target) {
-	zeroHeaders(t.auth)
+	credmask.ZeroHeaders(t.auth)
 	delete(d.held, ref)
 	if d.incomingByKey[t.dedupKey] == ref {
 		delete(d.incomingByKey, t.dedupKey)
@@ -190,7 +191,7 @@ func (d *Dispatcher) sweepIncoming(now time.Time) {
 	defer d.mu.Unlock()
 	for key, ref := range d.incomingByKey {
 		if t := d.held[ref]; t != nil && now.Sub(t.lastUse) > IncomingRefTTL {
-			zeroHeaders(t.auth)
+			credmask.ZeroHeaders(t.auth)
 			delete(d.held, ref)
 			delete(d.incomingByKey, key)
 		}
@@ -264,16 +265,16 @@ func (d *Dispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Res
 		}
 	}
 	var up upstream
-	var auth []heldHeader
+	var auth []credmask.HeldHeader
 	if ok {
 		up = t.up
-		auth = make([]heldHeader, len(t.auth))
+		auth = make([]credmask.HeldHeader, len(t.auth))
 		for i, a := range t.auth {
-			auth[i] = a.clone()
+			auth[i] = a.Clone()
 		}
 	}
 	d.mu.Unlock()
-	defer zeroHeaders(auth)
+	defer credmask.ZeroHeaders(auth)
 	if !ok {
 		return dispatch.Response{}, dispatch.ErrNotHeld
 	}
@@ -305,9 +306,9 @@ func (d *Dispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Res
 	// header map, which cannot be overwritten — so this bounds the plaintext to this request
 	// rather than eliminating it.
 	for _, a := range auth {
-		credMask(a.val)
-		hreq.Header.Add(a.name, string(a.val))
-		credZero(a.val)
+		credmask.Mask(a.Val)
+		hreq.Header.Add(a.Name, string(a.Val))
+		credmask.Zero(a.Val)
 	}
 	setUpstreamAuth(hreq.Header, up)
 	resp, err := d.client.Do(hreq)
@@ -336,6 +337,6 @@ func newWipeReader(b []byte) *wipeReader {
 }
 
 func (w *wipeReader) Close() error {
-	w.once.Do(func() { credZero(w.buf) })
+	w.once.Do(func() { credmask.Zero(w.buf) })
 	return nil
 }

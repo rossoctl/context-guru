@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	bschemas "github.com/maximhq/bifrost/core/schemas"
+
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/tenant"
+	"github.com/rossoctl/context-guru/thread"
 )
 
 // Manager-level control: editing anyone's configuration, A/B variants, purge, delete,
@@ -315,6 +318,14 @@ func TestDeleteTenantRemovesRowsFromBothDatabases(t *testing.T) {
 	f.record(t, mgrID, "sess-boss", &dash.Event{Model: "m",
 		Components: []dash.CompRow{{Component: "format"}},
 		Content:    []dash.ContentRow{{Path: "0", Before: "boss", After: "b"}}})
+	// The body stash, the third in-memory holder deletion has to reach: a scoped session key
+	// (tenantID:base) and a thread under it, plus a different tenant's entry to prove the
+	// erase is scoped, not a wipe of everything.
+	userStashKey, bossStashKey := userID+":sess-a", mgrID+":sess-boss"
+	userStashThreadKey := thread.Key(userStashKey, "sub1")
+	f.h.sent.Put(userStashKey, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
+	f.h.sent.Put(userStashThreadKey, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
+	f.h.sent.Put(bossStashKey, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
 
 	// No confirmation, no deletion.
 	if w, _ := f.do(t, "DELETE", "/api/tenants/"+userID, `{}`, mgrJar); w.Code != http.StatusBadRequest {
@@ -366,6 +377,14 @@ func TestDeleteTenantRemovesRowsFromBothDatabases(t *testing.T) {
 	if has, err := f.rec.DB().TenantHasRows(mgrID); err != nil || !has {
 		t.Errorf("the delete took another tenant's rows too (has=%v err=%v)", has, err)
 	}
+	// The body stash: the deleted tenant's session and thread are gone, the other tenant's
+	// entry is not.
+	if f.h.sent.Has(userStashKey) || f.h.sent.Has(userStashThreadKey) {
+		t.Error("the delete left the deleted tenant's stashed body behind")
+	}
+	if !f.h.sent.Has(bossStashKey) {
+		t.Error("the delete took another tenant's stashed body too")
+	}
 	// A pre-existing token for a DIFFERENT account still proxies, so the delete did not
 	// break authentication generally.
 	if resp := f.post("/anthropic/v1/messages", tok, ""); resp.Code != http.StatusOK {
@@ -384,6 +403,8 @@ func TestPurgeLeavesTheAccountWorking(t *testing.T) {
 	f.record(t, userID, "sess-a", &dash.Event{Model: "m", TokensBefore: 10, TokensAfter: 5,
 		Components: []dash.CompRow{{Component: "format", Acted: true}},
 		Content:    []dash.ContentRow{{Path: "0", Before: "x", After: "y"}}})
+	userStashKey := userID + ":sess-a"
+	f.h.sent.Put(userStashKey, bschemas.Anthropic, []byte(prefixBodyFixture), []byte(prefixBodyFixture))
 
 	if w, _ := f.do(t, "POST", "/api/tenants/"+userID+"/purge", `{}`, mgrJar); w.Code != http.StatusBadRequest {
 		t.Fatalf("purge without confirmation = %d, want 400", w.Code)
@@ -401,6 +422,9 @@ func TestPurgeLeavesTheAccountWorking(t *testing.T) {
 	}
 	if comps != 0 || content != 0 {
 		t.Errorf("purge left orphans: %d component rows, %d content rows", comps, content)
+	}
+	if f.h.sent.Has(userStashKey) {
+		t.Error("purge left the tenant's stashed body behind")
 	}
 	// Still an account, still signed in, still able to send traffic.
 	if _, err := f.reg.Get(userID); err != nil {

@@ -66,8 +66,11 @@ Pick "A custom base URL" when you reach the models through a gateway such as Lit
    default (`claude-haiku-5-5`) usually has another name at a gateway.
 
 It adds the provider `anthropic-gateway` (or `openai-gateway`) to `opencode.json`, and sets `model` and
-`small_model` to it. The gateway has its own provider ID, so a direct Anthropic or OpenAI login keeps its own
-key, and that key never goes to the gateway.
+`small_model` to it. The provider lists every model of the gateway's model list, so you can pick another one in
+OpenCode's `/models`. OpenCode runs only the models that a custom provider lists. When the installer cannot read
+the list, it lists the 2 models you typed, and says how to add more. With the OpenAI format, the list is not
+filtered: a large gateway can add many models, also ones that do not chat. The gateway has its own provider ID,
+so a direct Anthropic or OpenAI login keeps its own key, and that key never goes to the gateway.
 
 The key goes to OpenCode's own key file (`~/.local/share/opencode/auth.json`, mode 0600), as
 `opencode auth login` would write it. Uninstall removes that entry, and only when the installer added it. A key

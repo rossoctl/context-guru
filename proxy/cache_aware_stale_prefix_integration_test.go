@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/metrics"
@@ -34,12 +35,12 @@ func varyingFiller(n int) string {
 }
 
 // PR #402 review, finding 1 (High): the PrefixAsk path answers from WHATEVER body proxy's
-// sentStash holds for a session, and a body over its cap (maxSentBody) used to be skipped while the
+// the body stash (bodystash.Stash) holds for a session, and a body over its cap (bodystash.DefaultMaxBody) used to be skipped while the
 // OLDER body stayed in place — so the next commission silently answered from a transcript that
 // did not cover the span it was about to claim as summarized. The checkpoint it wrote still
 // recorded the CURRENT (correct) CoveredCount/CoveredHash, because those come from the real
 // transcript the component itself holds — only the SUMMARY TEXT was wrong, built from a stale
-// read nothing else could see. The fix: sentStash.put now DELETES a session's entry rather than
+// read nothing else could see. The fix: bodystash.Stash.Put now DELETES a session's entry rather than
 // keeping an old one when it skips an oversized body, so the next ask gets ErrNoPrefix (routine,
 // "nothing to read yet") instead of a wrong answer dressed as a right one; and the stale-prefix
 // guard (components.PrefixCoverage, checked at call time in cache_aware_summarizer.go) catches
@@ -52,7 +53,7 @@ func varyingFiller(n int) string {
 //	turn 1 (3 messages): below trigger.min_messages (7) — declines at the sized gate, forwarded
 //	                      unchanged, and stashed as-is (3 messages).
 //	turn 2 (5 messages): adds the test's own payload as its last message — 10 KB (control) or
-//	                     maxSentBody+100 KB (over sentStash's cap). Still below min_messages: declines, is
+//	                     bodystash.DefaultMaxBody+100 KB (over the body stash's cap). Still below min_messages: declines, is
 //	                     forwarded unchanged, and h.sent.put sees this turn's own (possibly
 //	                     oversized) body.
 //	turn 3 (7 messages): reaches min_messages. keep_last_turns: 2 makes the span this turn would
@@ -173,7 +174,7 @@ func TestCacheAwareStalePrefixThroughARealOversizedTurn(t *testing.T) {
 
 	t.Run("oversized", func(t *testing.T) {
 		noPrefixBefore := offload.CacheAwareSummarizerNoPrefix()
-		asked, noPrefix, _ := run(t, varyingFiller(maxSentBody+100_000))
+		asked, noPrefix, _ := run(t, varyingFiller(bodystash.DefaultMaxBody+100_000))
 		if len(asked) != 0 {
 			t.Fatalf("got %d ask calls; an oversized turn 2 must decline BEFORE paying for a call "+
 				"that could only answer from turn 1 while claiming to cover turn 2 too: %q",
@@ -181,7 +182,7 @@ func TestCacheAwareStalePrefixThroughARealOversizedTurn(t *testing.T) {
 		}
 		if noPrefix != noPrefixBefore+1 {
 			t.Errorf("CacheAwareSummarizerNoPrefix did not increment (%d -> %d) — the oversized "+
-				"turn should leave NOTHING stashed (sentStash.put deletes rather than keeps an "+
+				"turn should leave NOTHING stashed (bodystash.Stash.Put deletes rather than keeps an "+
 				"old body), which is what makes Ask's decline the routine kind rather than a "+
 				"silent wrong answer", noPrefixBefore, noPrefix)
 		}
