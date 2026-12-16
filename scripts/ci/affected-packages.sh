@@ -4,7 +4,9 @@
 #
 # The set is:
 #   1. the packages with a changed .go file, since the merge base of <base-ref> and HEAD. A changed
-#      testdata file, or a file named by a //go:embed line, counts for the nearest package above it;
+#      testdata file (a .go file there too), or a file named by a //go:embed line, counts for the
+#      nearest package above it. A few files that tests read by path map to a package (docs/reference,
+#      docs/data-dependence and others, see the case list below);
 #   2. plus every package of the module that imports one of them, directly or through other
 #      packages. Test imports count (a package whose test imports X is hit when X changes).
 #
@@ -62,10 +64,12 @@ done <<<"$files"
 EMB=()
 while IFS= read -r line; do
   f=${line%%:*}; rest=${line#*//go:embed}; d=$(dirname "$f")
+  set -f
   for pat in $rest; do
     pat=${pat#all:}; pat=${pat//\"/}
     [ "$d" = . ] && EMB+=("$pat") || EMB+=("$d/$pat")
   done
+  set +f
 done < <(git grep -n -H '^//go:embed ' HEAD -- '*.go' | sed -E 's/^[^:]+:([^:]+):[0-9]+:/\1:/')
 is_embedded() { local f=$1 e; for e in "${EMB[@]+"${EMB[@]}"}"; do
   # shellcheck disable=SC2053 # $e is a glob on purpose
@@ -78,12 +82,19 @@ GODIRS=$(git ls-tree -r --name-only HEAD | grep '\.go$' | awk -F/ '{ d="."; ok=1
 has_go() { grep -qxF -- "$1" <<<"$GODIRS"; }
 
 seeds=()
+direct=()
 while IFS= read -r f; do
   d=; walk=0
   case $f in
-    *.go) d=$(dirname "$f") ;;
     testdata/*) d=.; walk=1 ;;
     */testdata/*) d=${f%%/testdata/*}; walk=1 ;;
+    *.go) d=$(dirname "$f") ;;
+    # A test that reads a file outside its package: the file selects that package. The package
+    # alone is enough, so its importers are not added.
+    docs/reference/*) direct+=("$modpath/config"); continue ;;
+    docs/data-dependence/*) direct+=("$modpath/components/all"); continue ;;
+    scripts/campaign/engine_calibration.json) direct+=("$modpath/campaign"); continue ;;
+    scripts/analysis/cc_replay_sweep.py) direct+=("$modpath/deploy/harbor"); continue ;;
     *) if is_embedded "$f"; then d=$(dirname "$f"); walk=1; else continue; fi ;;
   esac
   if [ "$walk" = 1 ]; then while [ "$d" != . ] && ! has_go "$d"; do d=$(dirname "$d"); done; fi
@@ -91,7 +102,8 @@ while IFS= read -r f; do
   has_go "$d" || continue
   if [ "$d" = . ]; then seeds+=("$modpath"); else seeds+=("$modpath/$d"); fi
 done <<<"$files"
-[ "${#seeds[@]}" -gt 0 ] || exit 0
+[ "${#seeds[@]}" -gt 0 ] || [ "${#direct[@]}" -gt 0 ] || exit 0
+[ "${#seeds[@]}" -gt 0 ] || seeds=("$modpath/__none__")
 
 # The reverse import map, then the closure.
 go list -e -f '{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... |
@@ -104,4 +116,4 @@ go list -e -f '{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {
         for (j = 1; j <= m; j++) if (!(r[j] in want)) { want[r[j]] = 1; queue[++qt] = r[j] }
       }
       for (p in want) if (p in known) print p
-    }' | sort
+    }' | { cat; printf '%s\n' "${direct[@]+"${direct[@]}"}"; } | awk 'NF' | sort -u

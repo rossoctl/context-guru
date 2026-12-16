@@ -31,7 +31,7 @@ printf 'package e_test\n\nimport (\n\t"testing"\n\t"fx/a"\n)\n\nfunc TestE(t *te
 printf 'package f\n\nimport _ "embed"\n\n//go:embed f.txt\nvar T string\n' > f/f.go
 echo hi > f/f.txt
 echo x > docs/x.md
-mkdir -p a/testdata; echo d > a/testdata/in.txt
+mkdir -p a/testdata; echo d > a/testdata/in.txt; printf 'package x\n' > a/testdata/x.go
 git add -A && git commit -q -m base
 # change <file...>: edit or create each file in a new commit. Prints the script output.
 change() {
@@ -45,6 +45,7 @@ expect fx-middle-change-selects-test-importer "$(printf 'fx/b\nfx/c')" "$(change
 expect fx-test-file-change-selects-its-package "fx/c" "$(change c/c_test.go)"
 expect fx-docs-only-selects-nothing none "$(change docs/x.md)"
 expect fx-testdata-maps-to-package "$(printf 'fx/a\nfx/b\nfx/c\nfx/e')" "$(change a/testdata/in.txt)"
+expect fx-testdata-go-file-maps-to-package "$(printf 'fx/a\nfx/b\nfx/c\nfx/e')" "$(change a/testdata/x.go)"
 expect fx-embedded-file-maps-to-package "fx/f" "$(change f/f.txt)"
 expect fx-go-mod-selects-all "$(printf 'fx/a\nfx/b\nfx/c\nfx/e\nfx/f')" "$(change go.mod)"
 expect fx-makefile-selects-all "$(printf 'fx/a\nfx/b\nfx/c\nfx/e\nfx/f')" "$(change Makefile)"
@@ -55,8 +56,8 @@ expect fx-bad-base-selects-all "$(printf 'fx/a\nfx/b\nfx/c\nfx/e\nfx/f')" "$(bas
 
 # ---- this repo -------------------------------------------------------------------------------
 rp=$d/repo
-git clone -q --shared "$repo" "$rp" 2>/dev/null && cd "$rp" || { echo "FAIL clone"; exit 1; }
-git checkout -q --detach "$(git -C "$repo" rev-parse HEAD)"
+GIT_LFS_SKIP_SMUDGE=1 git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false clone -q --shared "$repo" "$rp" && cd "$rp" || { echo "FAIL clone"; exit 1; }
+git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false checkout -q --detach "$(git -C "$repo" rev-parse HEAD)"
 git checkout -q -B base && git checkout -q -B work base
 echo "// $RANDOM" >> accwire/envelope.go; git add -A; git commit -q -m accwire
 got=$(bash "$script" base 2>&1)
@@ -68,11 +69,19 @@ git reset -q --hard base
 echo "change" >> README.md; mkdir -p docs; echo "x" >> docs/design.md; git add -A; git commit -q -m docs
 expect repo-docs-only-selects-nothing none "$(bash "$script" base 2>&1)"
 git reset -q --hard base
+echo "x" >> docs/reference/presets.md; echo "x" >> scripts/ci/affected-packages.sh; git add -A; git commit -q -m presets
+got=$(bash "$script" base 2>&1)
+if grep -qxF "$m/config" <<<"$got"; then echo "ok   repo-presets-doc-selects-config"; else echo "FAIL repo-presets-doc-selects-config"; fails=1; fi
+git reset -q --hard base
+echo "x" >> docs/data-dependence/components/$(ls docs/data-dependence/components | head -1); git add -A; git commit -q -m dd
+got=$(bash "$script" base 2>&1)
+if grep -qxF "$m/components/all" <<<"$got"; then echo "ok   repo-datadep-row-selects-components-all"; else echo "FAIL repo-datadep-row-selects-components-all"; fails=1; fi
+git reset -q --hard base
 echo "// $RANDOM" >> go.mod; git add -A; git commit -q -m gomod
 got=$(bash "$script" base 2>&1); want=$(cd "$rp" && GOFLAGS= go list -e ./... | grep -v "/context-guru-plugin$")
 expect repo-go-mod-selects-all "$want" "$got"
 
-[ "$fails" = 0 ] && git reset -q --hard base
+git reset -q --hard base
 echo "// $RANDOM" >> schema/schema.go 2>/dev/null || echo "// $RANDOM" >> accwire/envelope.go
 git add -A; git commit -q -m schema
 ex=$d/excluded.txt

@@ -235,10 +235,11 @@ jobs:
         run: scripts/ci/affected-packages_test.sh
       - name: Test the changed packages and the packages that import them
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || '' }}
         run: |
-          # The checkout has the full history. A PR compares with its base branch. A push or a
-          # manual run compares with the parent of the commit.
+          # The checkout has the full history. A PR compares with its base branch. A push, a tag
+          # or a manual run compares with the parent of the commit. A push of several commits tests
+          # only the last one.
           if [ -n "$BASE_REF" ]; then base="origin/$BASE_REF"; else base="${{ github.sha }}^"; fi
           AFFECTED_EXCLUDED_OUT=/tmp/excluded.txt scripts/ci/affected-packages.sh "$base" > /tmp/affected.txt
           n=$(wc -l < /tmp/affected.txt | tr -d ' ')

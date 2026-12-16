@@ -11,7 +11,7 @@
 #        full     go.mod or go.sum changed. Run the whole of part-a.sh.
 #        changed  anything else.
 #   3. Non-race tests, once, for the packages the tier-1 CI job "purego" does not run
-#      (TIER1_RE below lists the trees that the job tests by default).
+#      (TIER1_RE below lists 5 trees that the job tests when the PR touches them or what they import).
 #      bob-plugin (on hold, #1221) runs only when the PR changes it.
 #   4. "-race" on the changed packages only. proxy and its neighbours run with "-tags cg_record"
 #      too, only when the PR changes a file with that build tag, or internal/record.
