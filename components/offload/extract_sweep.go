@@ -855,7 +855,7 @@ func (e *ExtractSweep) adjudicateWith(req *bschemas.BifrostChatRequest, c *compo
 		return cost
 	}
 	// STALE-PREFIX GUARD, the sweep's version of cache_aware_summarizer's own guard in
-	// cache_aware_async.go. The ask below reads this session's STASHED body (proxy's sentStash,
+	// cache_aware_async.go. The ask below reads this session's STASHED body (the body stash, bodystash.Stash,
 	// through PrefixAsker.Ask) and appends askPrompt to it — the same construction, the same
 	// stash, and so the same risk: a stash that holds something but not everything the ask is
 	// about to claim was read.
@@ -899,7 +899,7 @@ func (e *ExtractSweep) adjudicateWith(req *bschemas.BifrostChatRequest, c *compo
 				// this) it is the expected decline of every compacted turn, not a stash defect.
 				//
 				// thread.Key(c.Session, c.Thread), not bare c.Session: the host's stash (proxy's
-				// sentStash) is keyed per thread (#423), and the Ask call just below already reads
+				// the body stash) is keyed per thread (#423), and the Ask call just below already reads
 				// it that way. Checking coverage under the plain session would almost always MISS
 				// for a non-primary thread — CoversSpan's own missing-key convention then reports
 				// "covered" and this guard would never fire for any thread but the first.

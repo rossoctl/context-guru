@@ -476,8 +476,12 @@ func (h *Handler) oneHourFirstFor(r *reqInfo) func(session, threadID, model stri
 // needs the response), so a thread a learned campaign would turn on later gets a plain ping. That is
 // the safe direction: nothing extra is kept for it.
 func (k *keeper) canSweepAtPing(tn *Tenancy, session, threadID string, provider bschemas.ModelProvider) bool {
-	if k == nil || tn == nil || !k.mayHold() || keepAliveDisabled() ||
-		provider == bschemas.OpenAI || session == "" {
+	// The nil guards and mayHold are the host's own rule (credential custody, the audit sink,
+	// single- vs multi-tenant). The generic gate — kill switch, provider, session, policy, tool
+	// seen — moved to keepalive.CanSweepAtPing so the Cortex plugin can share it (accountant#150
+	// Track B). Only the host-coupled flag resolution stays here: keepAliveDisabled() reads the
+	// proxy's CONTEXT_GURU_KEEPALIVE variable.
+	if k == nil || tn == nil || !k.mayHold() {
 		return false
 	}
 	// The wait cause is not known yet, so the windows count, as before #858: for an unknown wait the
@@ -486,8 +490,14 @@ func (k *keeper) canSweepAtPing(tn *Tenancy, session, threadID string, provider 
 	// in memory. (With the sweep's warm on, a copy may exist for the warm question alone; a ping never
 	// reads it.)
 	pol, _ := k.resolvePolicy(tn, session, provider, tn.Cache, predDecision{}, false)
-	return keepalive.CanKeepAlive(pol, func() bool {
-		return k.Keeper.ToolSeen(keepalive.Key{Tenant: tn.ID, Session: session, Thread: threadID})
+	return keepalive.CanSweepAtPing(keepalive.SweepAtPingInput{
+		KillSwitchOn: keepAliveDisabled(),
+		OpenAI:       provider == bschemas.OpenAI,
+		Session:      session,
+		Policy:       pol,
+		ToolSeen: func() bool {
+			return k.Keeper.ToolSeen(keepalive.Key{Tenant: tn.ID, Session: session, Thread: threadID})
+		},
 	})
 }
 

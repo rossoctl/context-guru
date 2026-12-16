@@ -8,7 +8,7 @@ import (
 
 // rawSpanForHash returns the first n messages in the SAME coordinates the host's prefix stash
 // was built from (components.Ctx.RawInput), for a stale-prefix guard that hashes a span and
-// compares it against proxy's sentStash (components.PrefixCoverage.CoversSpan). It is the one
+// compares it against the body stash (bodystash.Stash) (components.PrefixCoverage.CoversSpan). It is the one
 // place both extract_llm_sweep and cache_aware_summarizer compute that span, so the two guards
 // cannot drift the way they did in PR #431 round 1 — the sweep hashed req.Input at its OWN
 // pipeline position while CoversSpan compared against the stashed PRE-pipeline body, so any
