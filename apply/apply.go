@@ -986,6 +986,8 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			outMsgs := messagesArray(nb).Array()
 			if !wireSizes(tr.Ops, rawLen(msgs), rawLen(outMsgs), rawTotal(msgs), rawTotal(outMsgs)) {
 				giveUp()
+			} else {
+				fingerprintOps(tr.Ops, rawAt(msgs), rawAt(outMsgs))
 			}
 		} else {
 			giveUp()
@@ -1170,6 +1172,13 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		// message would be published with no check able to catch them, so give up here.
 		if shiftingSplice(tr.Ops) || !wireSizes(tr.Ops, rawLen(msgs), outLen, inTotal, outTotal) {
 			giveUp()
+		} else {
+			fingerprintOps(tr.Ops, rawAt(msgs), func(i int) ([]byte, bool) {
+				if e, ok := edits[i]; ok {
+					return e, true
+				}
+				return rawAt(msgs)(i)
+			})
 		}
 	}
 	tr.Changes = changes

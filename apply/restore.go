@@ -156,7 +156,7 @@ func (p restorePlan) ops(at []int, nb []gjson.Result, dryRun bool) ([]accountant
 		if pos < 0 || pos >= len(nb) {
 			return nil, false
 		}
-		ops = append(ops, accountant.Operation{
+		op := accountant.Operation{
 			Kind:          accountant.KindRewrite,
 			Operator:      accwire.Operator(accwire.OpExpandRestore),
 			DryRun:        dryRun,
@@ -165,7 +165,9 @@ func (p restorePlan) ops(at []int, nb []gjson.Result, dryRun bool) ([]accountant
 			SizeAfter:     accountant.Size{Bytes: len(nb[pos].Raw)},
 			ChangeID:      "cg:restore:" + p[i].anchor.ID,
 			MessageSplice: &accountant.MessageSplice{At: pos, Removed: 0, Inserted: 1},
-		})
+		}
+		accwire.SetSpliceLists(&op, nil, [][]byte{[]byte(nb[pos].Raw)})
+		ops = append(ops, op)
 	}
 	return ops, true
 }
