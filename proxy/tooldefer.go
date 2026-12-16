@@ -126,16 +126,12 @@ func (h *Handler) toolDeferLocked() *deferState {
 	if histDB == nil && h.defer_.file != nil {
 		histDB = h.defer_.file.DB
 	}
-	d := &deferState{hist: tooldefer.NewMem(histDB)}
-	d.hist.SeedDB = dashDB
-	d.hist.Retention = h.opts.ToolDeferRetention
-	if d.hist.Retention <= 0 {
-		d.hist.Retention = store.DefaultDiskRetention
-	}
-	d.prober = tooldefer.NewProber()
-	// The verdicts survive a restart with the history, so a thread decided before it keeps its set.
-	d.prober.Persist = d.hist.SaveVerdict
-	d.stop = d.hist.Open(0, d.prober)
+	// The construct-state-from-a-store sequence (history + seeded prober + started flush) is the
+	// library's (tooldefer.NewState). This host keeps only the wiring above that decides which
+	// stores to pass. The verdicts survive a restart with the history, so a thread decided before
+	// it keeps its set.
+	st := tooldefer.NewState(tooldefer.StateOptions{HistDB: histDB, SeedDB: dashDB, Retention: h.opts.ToolDeferRetention})
+	d := &deferState{hist: st.Hist, prober: st.Prober, stop: st.Stop}
 	h.defer_.state = d
 	return d
 }
