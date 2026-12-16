@@ -27,10 +27,11 @@ type RouteIn struct {
 // BuildHostFacts fills events.HostFacts from what a request-path capture has today. Every field
 // not listed here is left at its zero value, which the events module's own E4 rule ("absent is
 // unknown", not "false" or "zero") treats as legitimately not-yet-known, not wrong data — this is
-// a deliberately partial first fill. See Sub-plan C2's PR body for what is not wired yet: route
-// dialect/host-hash/params, response stop-reason/blocks, body structure, trigger, tool decls,
-// cost, cache-host, ops-host, the CG engine group and plugins. resp.error_kind is filled from
-// resp.ErrorKind when it is not "" (Sub-plan C4).
+// a deliberately partial first fill. See docs/accountant/events-integration-plan.md, Sub-plan C,
+// for what is not wired yet: route dialect/host-hash/params, response blocks/tool_use_by, body
+// structure, trigger, tool decls, cost, limits, cache-host, ops-host, the CG engine group and
+// plugins. resp.error_kind is filled from resp.ErrorKind when it is not "" (Sub-plan C4);
+// resp.stop_reason and resp.sse_buffered (Sub-plan C5) likewise.
 func BuildHostFacts(route RouteIn, resp ResponseIn, timing TimingIn) events.HostFacts {
 	hf := events.HostFacts{
 		Identity: events.IdentityFacts{
@@ -45,12 +46,17 @@ func BuildHostFacts(route RouteIn, resp ResponseIn, timing TimingIn) events.Host
 		},
 		Timing: buildTimingFacts(timing),
 		Response: events.ResponseFacts{
-			Status: resp.Status,
+			Status:      resp.Status,
+			SSEBuffered: resp.SSEBuffered,
 		},
 	}
 	if resp.ErrorKind != "" {
 		kind := resp.ErrorKind
 		hf.Response.ErrorKind = &kind
+	}
+	if resp.StopReason != "" {
+		reason := resp.StopReason
+		hf.Response.StopReason = &reason
 	}
 	return hf
 }

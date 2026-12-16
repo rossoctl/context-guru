@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -292,6 +293,57 @@ func TestEmitEventErrorKind(t *testing.T) {
 	}
 }
 
+// TestEmitEventStopReason (Sub-plan C5): the response's own dialect decides the mapping, and an
+// empty raw stays absent (E4), never guessed as end_turn.
+func TestEmitEventStopReason(t *testing.T) {
+	cases := []struct {
+		name       string
+		provider   string
+		route      string
+		stopReason string
+		want       string // "" = absent
+	}{
+		{"anthropic passthrough", "anthropic", "", "end_turn", "end_turn"},
+		{"openai chat mapped", "openai", "", "stop", "end_turn"},
+		{"openai chat tool_calls", "openai", "", "tool_calls", "tool_use"},
+		{"responses mapped", "openai", "responses", "max_output_tokens", "max_tokens"},
+		{"no terminal reason read", "anthropic", "", "", ""},
+	}
+	for _, tc := range cases {
+		em, logger := newTestEmitter(t)
+		c := openedCapture(em)
+		c.provider, c.route = tc.provider, tc.route
+		c.emitEvent(Usage{StopReason: tc.stopReason}, false)
+		v, ok := attr(onlyRecord(t, logger), "resp.stop_reason")
+		switch {
+		case tc.want == "" && ok:
+			t.Errorf("%s: resp.stop_reason = %q, want absent", tc.name, v.AsString())
+		case tc.want != "" && (!ok || v.AsString() != tc.want):
+			t.Errorf("%s: resp.stop_reason = %v (present %v), want %q", tc.name, v, ok, tc.want)
+		}
+	}
+}
+
+// TestEmitEventSSEBuffered (Sub-plan C5): absent when the request was never streamed
+// (observeSSE never ran), present and accurate once it has.
+func TestEmitEventSSEBuffered(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.emitEvent(Usage{}, false)
+	if _, ok := attr(onlyRecord(t, logger), "resp.sse_buffered"); ok {
+		t.Error("resp.sse_buffered is present, want absent: observeSSE never ran")
+	}
+
+	em2, logger2 := newTestEmitter(t)
+	c2 := openedCapture(em2)
+	c2.observeSSE(12.5, true)
+	c2.emitEvent(Usage{}, false)
+	v, ok := attr(onlyRecord(t, logger2), "resp.sse_buffered")
+	if !ok || !v.AsBool() {
+		t.Errorf("resp.sse_buffered = %v (present %v), want true", v, ok)
+	}
+}
+
 // TestEmitEventOnLeanCaptureCarriesTenantProjectAndClient is the regression test for round-1
 // review findings (both reviewers, independently): with the dashboard off, accCapture built a
 // lean capture that never set tenant/agent/project, so emitEvent silently sent a record missing
@@ -351,6 +403,27 @@ func TestEmitEventUpstreamErrorStatusDashboardOn(t *testing.T) {
 	}
 	if v, ok := attr(r, "acct.computed"); !ok || v.AsBool() {
 		t.Errorf("acct.computed = %v (present %v), want false", v, ok)
+	}
+}
+
+// TestEmitEventStopReasonEndToEnd (Sub-plan C5): a real Anthropic-shaped response's stop_reason
+// reaches the record through the full request path, not only the unit-level emitEvent call.
+func TestEmitEventStopReasonEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"max_tokens",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-stop-reason")
+
+	v, ok := attr(waitOneRecord(t, logger), "resp.stop_reason")
+	if !ok || v.AsString() != "max_tokens" {
+		t.Errorf("resp.stop_reason = %v (present %v), want max_tokens", v, ok)
 	}
 }
 

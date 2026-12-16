@@ -4,6 +4,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/schema"
 )
 
 // emitEvent sends the structural event stream's accountant.request record (accountant/events,
@@ -19,9 +20,10 @@ import (
 //
 // The fill is Sub-plan C2's partial HostFacts (docs/accountant/events-integration-plan.md):
 // Identity.Tenant/Project, Route.Provider/Model/ClientName/Version, the full Timing group,
-// Response.Status, plus resp.error_kind for a known failure (Sub-plan C4). Everything else on
-// HostFacts, and Request.Client/Forwarded/ClientBP/ForwardBP/Ops, stays at its zero value — absent,
-// unknown — until a later sub-plan fills it.
+// Response.Status, plus resp.error_kind for a known failure (Sub-plan C4), and resp.stop_reason/
+// resp.sse_buffered (Sub-plan C5). Everything else on HostFacts, and
+// Request.Client/Forwarded/ClientBP/ForwardBP/Ops, stays at its zero value — absent, unknown —
+// until a later sub-plan fills it.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {
 		return
@@ -53,11 +55,23 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if errKind == "" {
 		errKind = accrec.StatusErrorKind(c.status)
 	}
+	// wire is the response's own dialect (Chat Completions, Responses, or Anthropic Messages, the
+	// last also covering Bedrock/Vertex and anything else that relays an Anthropic-shaped body),
+	// the same call every dialect-aware reader on the request path makes (proxy.go, prefixask.go).
+	wire := schema.WireFor(c.provider, c.route)
+	var sseBuffered *bool
+	if c.sseObserved {
+		b := c.sseBuffered
+		sseBuffered = &b
+	}
 	host := accrec.BuildHostFacts(accrec.RouteIn{
 		Tenant: c.tenant, Project: c.project,
 		Provider: c.provider, ModelRequested: c.model,
 		ClientName: c.agent.Label, ClientVersion: c.agent.Version,
-	}, accrec.ResponseIn{Status: c.status, ErrorKind: errKind}, timing)
+	}, accrec.ResponseIn{
+		Status: c.status, ErrorKind: errKind,
+		StopReason: accrec.StopReasonKind(wire, usage.StopReason), SSEBuffered: sseBuffered,
+	}, timing)
 	req := events.Request{
 		Meta:   c.accMeta,
 		Thread: accountant.Thread{ID: threadID, Parent: parent},

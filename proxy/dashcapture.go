@@ -103,6 +103,10 @@ type capture struct {
 	// The response-side streaming facts, set by observeSSE from proxy.go's terminal defer.
 	sseTTFBMs   float64
 	sseBuffered bool
+	// sseObserved is true once observeSSE has run: resp.sse_buffered (Sub-plan C5) only applies to a
+	// streamed response, so a request that was never SSE must not read sseBuffered's zero value as
+	// "sent unbuffered" (E4: absent is unknown).
+	sseObserved bool
 	trace       apply.Trace
 	// llm is THIS request's own cheap-model usage, accumulated by the compaction
 	// clients running under the request's context (see llmCtx). It replaces a delta of
@@ -570,7 +574,7 @@ func (c *capture) observeSSE(ttfbMs float64, buffered bool) {
 	if c == nil {
 		return
 	}
-	c.sseTTFBMs, c.sseBuffered = ttfbMs, buffered
+	c.sseTTFBMs, c.sseBuffered, c.sseObserved = ttfbMs, buffered, true
 }
 
 func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, contentCap, contentMax int) {

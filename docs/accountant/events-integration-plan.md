@@ -3,7 +3,8 @@
 Plan for wiring `accountant/events` (see accountant's `docs/events/events.md`, and
 `docs/events/implementation-plan.md`, Phase 3) into context-guru. `go.mod` pins
 `github.com/rossoctl/accountant v0.19.0`, which carries the `events` module. Sub-plans A and B are
-merged; Sub-plan C is underway, split into stacked PRs (C1-C4); Sub-plan D has not started.
+merged; Sub-plan C is underway, split into stacked PRs (C1-C5 built, C6-C8 scoped below but not
+started); Sub-plan D has not started.
 
 ## Pre-existing assets this plan reuses
 
@@ -57,7 +58,8 @@ decision (keep for a future view-side consumer, or remove) once C is done.
 
 ## Sub-plan C — HostFacts fill, Ping, Signal
 
-Split into 4 stacked PRs rather than one, to keep each review small:
+Split into stacked PRs rather than one, to keep each review small (C1-C5 built, C6-C8 scoped
+below but not started):
 
 - [x] **C1 — wiring** (rossoctl/context-guru#1707, approved round 1, zero findings, no behavior
       change). Threads `events.Emitter` through `proxy.Options`/`capture`/the lean
@@ -90,10 +92,80 @@ Split into 4 stacked PRs rather than one, to keep each review small:
         no value that fits it (not in scope; left out deliberately, not an oversight).
   - [ ] No ping is ever sent with `outcome: refused`: no call site reports a refusal decision yet.
   - [ ] `Client`/`Forwarded` body fingerprints, `ClientBP`/`ForwardBP`, `Ops`, request structure,
-        trigger, tool declarations, `resp.stop_reason`/blocks, cost, cache-host, ops-host, the CG
+        trigger, tool declarations, response blocks, cost, cache-host, ops-host, the CG
         engine group and plugins are still unfilled on `HostFacts` — left for a later sub-plan.
+        (`resp.stop_reason` was filled by C5, below.)
   - [ ] `Emitter.ForgetThread` is never called; the emitter's own per-thread LRU cap bounds memory,
         so this is a minor, not urgent, follow-up.
+
+- [x] **C5 — `resp.stop_reason`/`resp.sse_buffered`** (rossoctl/context-guru#1718). Two more §6.6
+      fields, both already sitting on data the request path tracks for other reasons:
+      `usage.StopReason` (the provider's own raw terminal-reason text, already read for the
+      dashboard row and `waitcause`) and `capture.sseBuffered` (already read for the dashboard
+      row, `observeSSE`). New `accrec.StopReasonKind(wire, raw)` (`accrec/eventresponse.go`) maps
+      each dialect's own vocabulary onto §6.6's enum: Anthropic Messages (and Bedrock/Vertex,
+      which relay an Anthropic-shaped body) already speaks it, so it passes through unmapped;
+      OpenAI Chat Completions' `finish_reason` and Responses' `incomplete_details.reason` each get
+      a small lookup table. `wire` is `schema.WireFor(c.provider, c.route)`, the same dialect call
+      every other reader on the request path makes. `resp.sse_buffered` needed a new `sseObserved`
+      flag on `capture`, since `observeSSE` runs only on the dashboard capture and the field's
+      own zero value (`false`) would otherwise read as "sent unbuffered" rather than "never
+      streamed" (E4) when the dashboard is off.
+
+## Sub-plan C, remaining — a closer look at what is left
+
+C1-C5 cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered, and the
+full ping/signal records. Everything else `HostFacts` has a slot for needs real new host logic, not
+a thin wrapper over data the request path already tracks for another reason — each is its own
+sub-plan, scoped here so the gap is a concrete plan, not an open-ended "later":
+
+- **C6 — request/forwarded body structure (§6.5, §6.5.1, §6.5.2).** The largest remaining piece.
+  `events.Request.Client`/`Forwarded` are `accountant.Body` values, built by `NewBody(tools,
+  system, messages)` from position-level pos/hash data — not the raw `[]byte` the capture holds
+  today (`c.accClient`, `forwarded`). `accrec.Recorder`'s own internal wire parsing already builds
+  this shape to do the envelope diff and the sum check; whether it can be read back out, or needs
+  a second parse, needs checking before this is scoped as one PR or two. `StructureIn`/`StructureOut`
+  (the H-sourced message-shape breakdown: `msg.user`/`.assistant`, `blk.text`/`.tool_use`/
+  `.tool_result`/`.thinking`, `opaque_bytes`) is a new parse of the client/forwarded body the host
+  does not do today — `respfacts`/`schema` have no existing block-shape counter, by request body
+  (vs. response body, which `ToolUseNames`/`callsOf` already read structurally). Trigger (§6.5.1)
+  derives from the same body shape plus the previous request of the thread (not yet tracked
+  anywhere context-guru keeps state). Tool declarations (§6.5.2) need a per-declaration
+  `id_hash(name + canonical JSON schema)` and a name-allowlist check — overlaps Sub-plan D's own
+  allowlist work, so sequence after D or fold the allowlist piece in here.
+- **C7 — cost and limits (§6.6.1, §6.7 H fields).** `cost.*` needs the host's own `Pricer` wired
+  into `emitEvent` (it has the pieces — `c.pricer`, `c.accFigure` — but `cost.source`/
+  `.provenance`/`.refused` need a design decision on which of Context Guru's own cost paths map to
+  which enum value, same shape of decision as C5's dialect mapping but for a less mechanical
+  field). `limit.*` needs the provider's rate-limit response headers read and kept on the capture;
+  context-guru reads some of them today for other purposes (`proxy/limitheaders.go`) — check
+  whether that's already the full set §6.6.1 wants before building a second reader.
+- **C8 — CG engine, components, plugins (§6.9.1-6.9.4), `acct.ops`'s H fields.** `cg.engine.*`
+  needs the engine config's canonical JSON (`HostFacts.ConfigJSON`) and the CG-specific counters
+  §6.9.1-6.9.3 name; `plugins` needs each plugin's own fact in `PluginFact` shape; `acct.ops`'s H
+  side (`marker_bytes`, and the whole `call` sub-map for a spend operation: `component`/`purpose`/
+  `cold`/`escalated`/etc.) needs `HostFacts.Calls` keyed by operation ID, which nothing on the
+  request path builds today. **Note:** `cache.*`/`acct.*` (§6.8, apart from `cache.host_*`/
+  `acct.estimate_held`) and `acct.ops`'s A-sourced fields are **not** a gap — `emitEvent` already
+  passes `Result`/`Facts` (since C2), and the events module reads §6.8/§6.9's A-sourced fields
+  straight off them. Confirm this with a real test once C6 supplies `r.Ops`
+  (`events.Request.Ops`, needed for `acct.ops`'s `size_before`/`size_after`/`at`) — today that
+  field is unset, so those three sub-fields are silently absent even though the rest of each
+  `acct.ops` entry already is not.
+- **Ping `outcome: refused` — a product decision, not a wiring gap.** Checked keepalive's own
+  refuse gates (`keeper.go`'s `refuse` closure and the route-breaker/dead-credential paths): they
+  fire at hold-decision time, deciding whether to keep a thread's body warm for a *future* ping,
+  and never produce a `components.KeepAliveReport` at all. Adding one there would conflate "we
+  decided not to hold this thread" with "a scheduled ping fired and failed" — the two concepts
+  `cg.ping.outcome` groups into one enum today. Needs a design decision (a new, distinct report
+  shape, or redefine what `refused` means) before any code, not a missed call site.
+- **`Emitter.ForgetThread`** — still never called. The emitter's own per-thread cap (`maxThreads`,
+  default 1024, LRU-style) already bounds memory without it; calling it on session end would only
+  free a slot sooner. Minor, not urgent.
+- **`predCampaign.prevThreadTiming`/`lastResolved`** (Sub-plan B) — still has no reader. events.md
+  §6.4's gap fields are computed by a downstream view from stored records, never sent on the wire,
+  so Sub-plan C genuinely has no use for this seam. Decide once C6-C8 are done: keep it for a
+  future view-side consumer, or remove it.
 
 ## Sub-plan D — Names allowlist and extras
 
@@ -113,9 +185,10 @@ single hook.
 ## PR split and review
 
 One PR per sub-plan item above. A is the smallest, self-contained scaffold with no behavior
-change; B is the largest and most invasive (touches the hot request path); C1-C4 are each a small,
-independently reviewable slice stacked on the previous one; D can land any time after A,
-independently of B/C, and may be split further if the aggregation turns out large.
+change; B is the largest and most invasive (touches the hot request path); C1-C5 are each a small,
+independently reviewable slice stacked on the previous one, and C6-C8 are expected to be the same
+shape once scoped in detail; D can land any time after A, independently of B/C, and may be split
+further if the aggregation turns out large.
 
 Every C/D PR sends new facts off-host (identity hashes, model ids, component names, reasons,
 booked dollars). Each one adds or edits its row under `docs/data-dependence/` and runs
