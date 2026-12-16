@@ -66,11 +66,13 @@ class Stop(Exception):
 
 @dataclass(frozen=True)
 class Connection:
-    """How OpenCode reaches the models. Directly: all None. A gateway: its provider id, `<url>/v1` and 2 models."""
+    """How OpenCode reaches the models. Directly: all None. A gateway: its provider id, `<url>/v1`, the 2 picked
+    models, and the models in the gateway's list (empty when the installer cannot read it)."""
     provider: Optional[str]
     base_url: Optional[str]
     model: Optional[str]
     small_model: Optional[str]
+    listed: tuple = ()
 
 
 def config_dir():
@@ -415,7 +417,10 @@ class Installer:
         model = env("CG_OC_MODEL") or self.pick("The model for your work", models, ("sonnet",))
         small = env("CG_OC_SMALL_MODEL") or self.pick("The small model, for session titles", models, ("haiku",),
                                                       model)
-        return Connection(provider, url, model, small)
+        if not models:
+            self.terminal.say(f"To use another model of this gateway, add it to provider.{provider}.models in "
+                              f"{config_dir() / 'opencode.json'}.")
+        return Connection(provider, url, model, small, tuple(models))
 
     def check_key(self, url, api, provider):
         """Ask for the key (or offer OpenCode's saved one) and check it with the gateway's model list. Returns the
@@ -693,7 +698,8 @@ class Installer:
         if not connection.provider:
             return
         provider, npm, name = GATEWAYS[dialect(connection.provider)]
-        models = dict.fromkeys((connection.model, connection.small_model))
+        # OpenCode runs only the models a custom provider lists, so write every model of the gateway's list.
+        models = dict.fromkeys((connection.model, connection.small_model, *connection.listed))
         wrote = {f"provider.{provider}": {"npm": npm, "name": name, "options": {"baseURL": connection.base_url},
                                           "models": {model: {"name": model} for model in models}},
                  "model": f"{provider}/{connection.model}", "small_model": f"{provider}/{connection.small_model}"}
