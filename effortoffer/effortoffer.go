@@ -20,9 +20,9 @@
 // Fail open. Any error, panic or doubt returns the input body unchanged.
 //
 // Where it runs. Place (run.go) is the one call of the step. apply.BodyOpts calls it as its last step,
-// so a host that calls only BodyOpts gets it. lifecycle.Prepare calls it instead for a host that places
-// it last after its own steps (Opts.EffortByHost). The host's transport work (the beta header, the resend
-// on a refusal) is one value, Run, which Place gives back.
+// for a host that opted in (Opts.EffortHostHandles), because only that host adds the beta.
+// lifecycle.Prepare calls it instead, last after its own steps, for the proxy, which does not opt in. The
+// host's transport work (the beta header, the resend on a refusal) is one value, Run, which Place gives back.
 //
 // The guide (guide.go) is the other half: one text block in `system` that tells the model when to make
 // an offer, so no plugin, skill or hook is needed.

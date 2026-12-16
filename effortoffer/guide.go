@@ -135,7 +135,9 @@ func WithGuide(body []byte) (out []byte, ok bool) {
 	var raw string
 	switch {
 	case sys.Type == gjson.String:
-		if strings.Contains(sys.String(), GuideTag) {
+		// The guide is already there when the string ends with it (we add it as the suffix). A string that
+		// only quotes the tag mid-text gets the guide, as an array block that only quotes it does.
+		if strings.HasSuffix(sys.String(), Guide) {
 			return body, false
 		}
 		raw = sys.Raw[:len(sys.Raw)-1] + escapeJSON("\n\n"+Guide) + `"`

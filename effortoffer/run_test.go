@@ -126,3 +126,28 @@ func TestRunRefusal(t *testing.T) {
 		t.Fatalf("retried=%v sent=%s", retried, sent)
 	}
 }
+
+// Settle retracts at most once: twice, or after RetryRefused already did.
+func TestRunSettleRetractsOnce(t *testing.T) {
+	in := []byte(twoAnswers())
+	t0 := Stats()
+	_, run := Place(schema.WireAnthropic, claudeMain(), nil, "ko", in)
+	kv := memKV{}
+	run.Settle(kv, 200)
+	run.Settle(kv, 200)
+	if got := Stats().Applied - t0.Applied; got != 0 {
+		t.Fatalf("after two Settles, applied rose by %d, want 0", got)
+	}
+	_, run2 := Place(schema.WireAnthropic, claudeMain(), nil, "ko2", in)
+	if got := Stats().Applied - t0.Applied; got != 2 {
+		t.Fatalf("setup: applied rose by %d", got)
+	}
+	_, _, _, retried := RetryRefused(resp(400), nil, []byte("x"), run2.Refusal(kv, func([]byte) (*http.Response, error) { return resp(200), nil }))
+	if !retried {
+		t.Fatal("not retried")
+	}
+	run2.Settle(kv, 200)
+	if got := Stats().Applied - t0.Applied; got != 0 {
+		t.Fatalf("after RetryRefused and Settle, applied rose by %d, want 0 (retracted twice?)", got)
+	}
+}

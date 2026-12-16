@@ -230,7 +230,7 @@ func Prepare(p Pre) *Prepared {
 		if key := thread.Key(tr.Session, th.ID); enforce && p.Pipe.EffortOffer() && p.effortAllowed() {
 			// effortoffer.Place fails open: a body it cannot read comes back unchanged. It is the one call
 			// of the step: apply.BodyOpts makes the same call for a host that places the step itself
-			// (Opts.EffortByHost is true here, so apply did not).
+			// (apply places none unless the host set Opts.EffortHostHandles).
 			var run *effortoffer.Run
 			if body, run = effortoffer.Place(p.Wire, p.Client, p.EffortStore, key, body); run != nil {
 				out.Effort, out.EffortOffer = run, run.Result

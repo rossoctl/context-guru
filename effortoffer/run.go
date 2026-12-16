@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/tidwall/gjson"
 
@@ -36,7 +37,8 @@ type Run struct {
 	// ThreadKey is thread.Key of the request. It names the refusal flag.
 	ThreadKey string
 
-	client agent.Client
+	client    agent.Client
+	retracted atomic.Bool
 }
 
 // Place is the whole effort step for one request: it inserts the markers (Apply), unless the
@@ -138,17 +140,26 @@ func markerMessage(level string) string {
 // do sends one request upstream without the beta. A host that placed the step last uses this. A host
 // that edited the body afterwards builds its own Refusal with Without(final).
 func (r *Run) Refusal(kv KV, do func(body []byte) (*http.Response, error)) Refusal {
-	return Refusal{Before: r.Before, Res: r.Result, Do: do, Store: kv, ThreadKey: r.ThreadKey}
+	return Refusal{Before: r.Before, Res: r.Result, Do: do, Store: kv, ThreadKey: r.ThreadKey, Retract: r.retract}
+}
+
+// retract takes the markers out of the process totals, once per Run: a second call, or a call after
+// RetryRefused did it, does nothing.
+func (r *Run) retract() {
+	if r.retracted.CompareAndSwap(false, true) {
+		Retract(r.Result)
+	}
 }
 
 // Settle is the refusal-flag rule for a host that resends through its own transport (see the package
 // function Settle). finalStatus is the status of the answer to the marker-free send, and 0 when that
 // send failed in transport. It returns true when it recorded the flag. It also takes the markers out
-// of the process totals (Retract), because the body that went upstream no longer carries them.
+// of the process totals (Retract), because the body that went upstream no longer carries them. It does
+// that once per Run, also when RetryRefused did it already.
 func (r *Run) Settle(kv KV, finalStatus int) bool {
 	if r == nil {
 		return false
 	}
-	Retract(r.Result)
+	r.retract()
 	return Settle(kv, r.ThreadKey, true, finalStatus)
 }

@@ -28,7 +28,7 @@ const expBody = `{"model":"claude-opus-5-5","max_tokens":64,"thinking":{"type":"
 	`{"role":"user","content":[{"type":"text","text":"yes"}]}]}`
 
 // prepareExp runs Prepare as the proxy does: Apply calls apply.BodyOpts with the options of
-// Request.Opts. mutate may change them (a test of a host that forgets the flag).
+// Request.Opts. mutate may change them (a test of a host that opts in as well).
 func prepareExp(t *testing.T, mutate func(*apply.Opts)) (*Prepared, []byte, []byte) {
 	t.Helper()
 	cfg, err := config.LoadBytes([]byte("preset: ultrahigh\neffort_experiment:\n  enabled: true\n"))
@@ -63,10 +63,11 @@ func prepareExp(t *testing.T, mutate func(*apply.Opts)) (*Prepared, []byte, []by
 
 func markers(b []byte) int { return strings.Count(string(b), `"output_config"`) }
 
-// lifecycle.Request.Opts tells apply that Prepare places the markers, so no request gets one twice.
-func TestRequestOptsLeavesTheEffortStepToPrepare(t *testing.T) {
-	if !(Request{}).Opts().EffortByHost {
-		t.Fatal("Request.Opts does not set EffortByHost")
+// lifecycle.Request.Opts does not opt in to the markers on the apply path: Prepare places them for the
+// proxy, so apply places none and no request gets one twice.
+func TestRequestOptsDoesNotOptInToTheApplyPathMarkers(t *testing.T) {
+	if (Request{}).Opts().EffortHostHandles {
+		t.Fatal("Request.Opts sets EffortHostHandles")
 	}
 }
 
@@ -98,10 +99,10 @@ func TestPrepareWithApplyPlacesTheMarkerOnce(t *testing.T) {
 	}
 }
 
-// A host that built its options by hand and left EffortByHost false gets the marker from apply. Prepare
-// then finds it in the body and adds none: the marker is never doubled.
+// A host that opts in on the apply path AND runs Prepare gets the marker from apply. Prepare then finds it in
+// the body and adds none: the marker is never doubled.
 func TestPrepareDoesNotDoubleAMarkerApplyPlaced(t *testing.T) {
-	out, done, _ := prepareExp(t, func(o *apply.Opts) { o.EffortByHost = false })
+	out, done, _ := prepareExp(t, func(o *apply.Opts) { o.EffortHostHandles = true })
 	if markers(out.Body) != 1 {
 		t.Fatalf("markers = %d, want 1:\n%s", markers(out.Body), out.Body)
 	}

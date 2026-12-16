@@ -183,3 +183,31 @@ func TestWithGuide(t *testing.T) {
 		t.Fatal("AddGuide and WithGuide disagree")
 	}
 }
+
+// The own-tag test is the same for both forms. A string that ends with the guide has it. A string, or an
+// array block, that only quotes the tag mid-text does not: it gets the guide.
+func TestGuideDetectionIsTheSameForBothForms(t *testing.T) {
+	quote := "Docs: the tag " + GuideTag + " marks the guide. End."
+	for _, tc := range []struct{ name, sys string }{
+		{"string", `"` + quote + `"`},
+		{"array block", `[{"type":"text","text":"` + quote + `"}]`},
+	} {
+		out, ok := WithGuide(sysBody(tc.sys))
+		sys := gjson.GetBytes(out, "system")
+		has := strings.HasSuffix(sys.String(), "\n\n"+Guide) // string form
+		if sys.IsArray() {
+			bl := sys.Array()
+			has = len(bl) == 2 && bl[1].Get("text").String() == Guide
+		}
+		if !ok || !has {
+			t.Fatalf("%s: a system that quotes the tag mid-text got no guide (ok=%v)", tc.name, ok)
+		}
+		if again, ok := WithGuide(out); ok || !bytes.Equal(again, out) {
+			t.Fatalf("%s: added twice", tc.name)
+		}
+	}
+	// A block that starts with the tag, and a string that ends with the guide, are already done.
+	if _, ok := WithGuide(sysBody(`[{"type":"text","text":"` + GuideTag + ` x"}]`)); ok {
+		t.Fatal("a block that starts with the tag got a second guide")
+	}
+}

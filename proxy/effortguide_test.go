@@ -98,3 +98,29 @@ func TestEffortExperimentThroughTheProxy(t *testing.T) {
 		})
 	}
 }
+
+// The /compact endpoint hands the body back to the caller. The guide block would stay in the caller's
+// context, so it gets none, with the experiment on. It gets no marker either.
+func TestCompactEndpointGetsNoEffortGuide(t *testing.T) {
+	h, _ := buildHandler(t, "preset: ultrahigh\neffort_experiment:\n  enabled: true\n", "http://127.0.0.1:1")
+	srv := httptest.NewServer(h.Mux())
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/compact?provider=anthropic", strings.NewReader(effortGuideBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "claude-cli/2.1.300 (external, cli)")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !gjson.ValidBytes(out) {
+		t.Fatalf("/compact = %d %s", resp.StatusCode, out)
+	}
+	if strings.Contains(string(out), effortoffer.GuideTag) || strings.Contains(string(out), `"output_config"`) {
+		t.Fatalf("/compact returned a guide or a marker: %s", out)
+	}
+	if gjson.GetBytes(out, "system.#").Int() != 1 {
+		t.Fatalf("system changed: %s", gjson.GetBytes(out, "system").Raw)
+	}
+}

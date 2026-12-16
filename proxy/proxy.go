@@ -939,6 +939,8 @@ func (h *Handler) compact(w http.ResponseWriter, r *http.Request) {
 		CacheMode:           cacheMode, Tracker: h.tracker,
 	}.Opts()
 	o.Bypass = apply.Bypassed(r.Header)
+	// The body goes back to the caller, not to a model: a guide block would stay in the caller's context.
+	o.NoEffortGuide = true
 	res := apply.BodyOpts(cp.llmCtx(r.Context()), pipe, tn.Store, o)
 	cp.noteCG(float64(time.Since(start).Microseconds()) / 1000.0)
 	cp.noteTrace(res.Trace)

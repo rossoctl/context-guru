@@ -859,7 +859,7 @@ Always explicit — nothing infers it from the rest of the configuration.
 
 | Field | Default | Purpose |
 |---|---|---|
-| `enabled` | `false` | Experimental. On only when the preset is `ultrahigh` AND this is `true`; in every other preset it does nothing. It turns on the effort offer step (unless `effort_offer.enabled` says otherwise) and the effort guide: one text block at the end of the `system` field of each main-session Claude Code request. The block tells the model when to offer an effort change and which `effort` to give a subagent. It needs no plugin, skill or hook, and every host (proxy, Cortex, bifrost) does it from the library. See [Effort offer](../how-to/effort-offer.md#the-effort-experiment). |
+| `enabled` | `false` | Experimental. On only when the preset is `ultrahigh` AND this is `true`; in every other preset it does nothing. It turns on the effort offer step (unless `effort_offer.enabled` says otherwise) and the effort guide: one text block at the end of the `system` field of each main-session Claude Code request. The block tells the model when to offer an effort change and which `effort` to give a subagent. It needs no plugin, skill or hook. The proxy does it, and any host that calls `apply.BodyOpts`, passes `Opts.Client` and opts in to the markers (`Opts.EffortHostHandles`, after it adds the beta and the retry) does it from the library. The bifrost adapter runs the pipeline only and gets neither. See [Effort offer](../how-to/effort-offer.md#the-effort-experiment). |
 
 !!! warning "Strict: unknown keys are rejected"
     The YAML loader runs with `KnownFields(true)`, so a typo'd key fails loudly

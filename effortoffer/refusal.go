@@ -97,6 +97,9 @@ type Refusal struct {
 	// Store and ThreadKey hold the refusal flag. A nil Store keeps no flag.
 	Store     KV
 	ThreadKey string
+	// Retract, when set, takes the markers out of the totals in place of the package function. Run.Refusal
+	// sets it, so a Run retracts at most once however the host settles it.
+	Retract func()
 }
 
 // RetryRefused sends the request without the marker, once, when the upstream answered with 400 or
@@ -115,6 +118,10 @@ func RetryRefused(resp *http.Response, err error, body []byte, r Refusal) (_ *ht
 		status = resp.StatusCode
 	}
 	Settle(r.Store, r.ThreadKey, true, status)
-	Retract(r.Res)
+	if r.Retract != nil {
+		r.Retract()
+	} else {
+		Retract(r.Res)
+	}
 	return resp, err, r.Before, true
 }

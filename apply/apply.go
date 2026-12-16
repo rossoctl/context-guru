@@ -300,8 +300,8 @@ type Trace struct {
 	// the accountant reads gets the same block (AccountantClient), so the two bodies tie.
 	EffortGuide effortoffer.GuideRow
 	// Effort is what the host does for a request that carries effort markers (effortoffer.Run), or nil
-	// when it carries none. apply sets it only when it placed the markers itself (Opts.EffortByHost is
-	// false). The host adds Effort.BetaHeader to the upstream request, resends Effort.Without(body)
+	// when it carries none. apply sets it only when it placed the markers itself, which it does only for a
+	// host that opted in (Opts.EffortHostHandles). The host adds Effort.BetaHeader to the upstream request, resends Effort.Without(body)
 	// on a 400 or 422, and prices Effort.Without(body); see effortoffer.Run.
 	Effort *effortoffer.Run
 	// HeadTTL1h says this request asked for the provider's ONE-HOUR cache tier on its head
@@ -493,9 +493,10 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	// The effort markers (package effortoffer), on the FINAL body of every return below. This defer is
 	// registered before the 1-hour relabel and the tail mark, so it runs after both: the marker goes in
 	// last, as it did when lifecycle.Prepare placed it, and every operation above reports positions in the
-	// body without it. Only when the host did not take the step (Opts.EffortByHost), in an enforcing mode
-	// and not on a bypassed request.
-	if mode != components.ModeObserve && !bypass && !o.EffortByHost && pipe.EffortOffer() {
+	// body without it. Only when the host opted in (Opts.EffortHostHandles: it adds the beta and resends
+	// without the marker on a refusal), in an enforcing mode and not on a bypassed request. A host that did
+	// not opt in gets no marker: it would send one without the beta.
+	if mode != components.ModeObserve && !bypass && o.EffortHostHandles && pipe.EffortOffer() {
 		defer func() {
 			if res.Body == nil || res.Trace.Session == "" {
 				return
@@ -607,7 +608,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	// the body is taken. The same bytes on every request of the session. The step reads the request's shape
 	// and the client only (effortoffer.AddGuide). Not in observe mode (the body is never sent) and not on a
 	// bypassed request (it promises a byte-identical forward).
-	if !bypass && mode != components.ModeObserve && pipe.EffortGuide() {
+	if !bypass && mode != components.ModeObserve && !o.NoEffortGuide && pipe.EffortGuide() {
 		body, tr.EffortGuide = effortoffer.AddGuide(schema.WireFor(string(provider), o.API), o.Client, body)
 	}
 	envChanged := toolSchema || filteredDecls > 0 || cgRemoved > 0 || tr.EffortGuide.Present()

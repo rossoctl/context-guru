@@ -32,7 +32,10 @@ In every other preset the flag does nothing. With both switches on, Context Guru
     `x-claude-code-agent-id`), another client, a request with no tools, a model with no per-message
     effort, a bypassed request and a non-Anthropic wire get no block.
 - **It turns on the effort offer step** (the marker insert, below).
-- **It works on every host.** The proxy, Cortex and the bifrost adapter get both from the library.
+- **Which hosts get it.** The proxy gets both (through `lifecycle.Prepare`). Any host that calls
+  `apply.BodyOpts`, passes `Opts.Client` and opts in to handle `Trace.Effort` gets both from the library
+  (Cortex, after it wires the steps below). A host that does not opt in gets the guide but **no marker**.
+  The bifrost adapter runs the pipeline only: it gets neither.
 
 To turn it off, remove `effort_experiment` or set `enabled: false`. The next request has no block,
 which breaks the prompt cache once in a session that is running.
@@ -51,8 +54,11 @@ Before this change the `ultrahigh` preset turned the marker step on by itself. I
 
 ### What a host must do
 
-A host that calls only `apply.BodyOpts` (Cortex) gets the guide and the marker from the library. The
-marker needs an API beta, so the host does this for a request with `res.Trace.Effort != nil`:
+A host that calls only `apply.BodyOpts` (Cortex) gets the guide from the library when it passes
+`Opts.Client`. The marker is **opt-in**. `apply` places **no** marker unless the host sets
+`Opts.EffortHostHandles: true`, because a marker without its API beta gets a 400. So the old key
+`effort_offer.enabled: true` cannot break a host that does not know the marker. A host sets the opt-in
+after it does all of this for a request with `res.Trace.Effort != nil`:
 
 1. Add `res.Trace.Effort.BetaHeader(values)` to the upstream `Anthropic-Beta` header, on every send of
    the body (the forward, an in-band follow-up, a keep-alive ping).
@@ -64,8 +70,10 @@ marker needs an API beta, so the host does this for a request with `res.Trace.Ef
    guide is text Context Guru adds. The client body gets the same block, so the two bodies tie. The
    size is in `res.Trace.EffortGuide` (bytes, for a later price).
 
-The proxy does the same through `lifecycle.Prepare`. `lifecycle.Request.Opts` sets
-`Opts.EffortByHost`, so `Prepare` places the marker last and `apply` does not place it a second time.
+The proxy does the same through `lifecycle.Prepare`. It does not set the opt-in: `Prepare` places the
+marker last, so `apply` places none. A host that sets the opt-in and also runs `Prepare` still gets one
+marker. The `/compact` endpoint of the proxy sets `Opts.NoEffortGuide`: its body goes back to the
+caller, so it gets no guide.
 
 ## How it works
 

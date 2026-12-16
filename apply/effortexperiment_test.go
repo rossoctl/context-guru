@@ -75,7 +75,9 @@ func expRun(t *testing.T, doc string, body []byte, mut func(*apply.Opts), st sto
 	if st == nil {
 		st = store.NewMemory(store.Options{})
 	}
-	o := apply.Opts{Provider: bschemas.Anthropic, Body: body, Session: "exp-s1", Client: ccMain()}
+	// EffortHostHandles: the test host plays a host that handles Trace.Effort. A case that wants no opt-in
+	// sets it false in mut.
+	o := apply.Opts{Provider: bschemas.Anthropic, Body: body, Session: "exp-s1", Client: ccMain(), EffortHostHandles: true}
 	if mut != nil {
 		mut(&o)
 	}
@@ -140,6 +142,8 @@ func TestEffortGuideMainSessionOnly(t *testing.T) {
 		{"opencode", func(o *apply.Opts) { o.Client = agent.Identify(http.Header{"User-Agent": {"opencode/2.4.1"}}) }, false},
 		{"bypassed", func(o *apply.Opts) { o.Bypass = true }, false},
 		{"observe mode", func(o *apply.Opts) { o.Mode = components.ModeObserve }, false},
+		{"the host keeps the guide out (the /compact endpoint)", func(o *apply.Opts) { o.NoEffortGuide = true }, false},
+		{"no opt-in for the marker: the guide still goes in", func(o *apply.Opts) { o.EffortHostHandles = false }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := expRun(t, expOn, body, tc.mut, nil)
@@ -256,7 +260,8 @@ func TestEffortMarkerOnTheApplyPath(t *testing.T) {
 	}
 }
 
-// The step runs for the explicit key alone, as it did before the experiment, and never twice.
+// The marker is the host's opt-in. The step runs for the explicit key alone (as before the experiment)
+// when the host opted in, and never twice. A host that did not opt in gets no marker, whatever the config.
 func TestEffortMarkerGate(t *testing.T) {
 	body := expAnswered()
 	for _, tc := range []struct {
@@ -269,7 +274,8 @@ func TestEffortMarkerGate(t *testing.T) {
 		{"the offer key alone, preset off", "preset: off\neffort_offer:\n  enabled: true\n", nil, nil, true},
 		{"ultrahigh alone", "preset: ultrahigh\n", nil, nil, false},
 		{"the offer key false", expOn + "effort_offer:\n  enabled: false\n", nil, nil, false},
-		{"the host places it (lifecycle.Prepare)", expOn, func(o *apply.Opts) { o.EffortByHost = true }, nil, false},
+		{"the host did not opt in", expOn, func(o *apply.Opts) { o.EffortHostHandles = false }, nil, false},
+		{"the offer key alone, the host did not opt in", "preset: off\neffort_offer:\n  enabled: true\n", func(o *apply.Opts) { o.EffortHostHandles = false }, nil, false},
 		{"bypassed", expOn, func(o *apply.Opts) { o.Bypass = true }, nil, false},
 		{"observe", expOn, func(o *apply.Opts) { o.Mode = components.ModeObserve }, nil, false},
 		{"a thread that refused a marker", expOn, nil, func() store.Store {
