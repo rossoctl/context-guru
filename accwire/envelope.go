@@ -68,25 +68,34 @@ func (k kind) envelopeOps(client, forwarded []byte) []accountant.Operation {
 // rootTTLOps reports the relabel of the TOP-LEVEL cache_control to 1h (automatic caching, #1279). The
 // root mark sits in no section, so no section diff finds it: RelabelAllTTL1h changes it and nothing
 // else reports it, and the library would book neither the 1h premium nor the rescue. The change moves
-// no section bytes, so the operation is anchored on the first element of the first section that has
-// one (system, tools, messages) with the same size before and after, which keeps the sum check whole.
+// no section bytes, so the operation has the same size before and after, which keeps the sum check whole.
+//
+// The operation is anchored on the LAST element of the last section that has one (messages, then system,
+// then tools), where the accountant's wire.Parse puts the breakpoint of automatic caching (lastPosition).
+// Its TTL rule (Q12 step 1b) looks for a forwarded mark with the set TTL at that mapped position, so an
+// anchor anywhere else would end the change at once. The op is a relabel: SetsTTL "1h" and equal hashes of
+// the anchor element (#1760). The first request books it, and a later request where the host stopped it
+// ends it exactly, because the forwarded body has no 1h mark at the last position.
 func (k kind) rootTTLOps(client, forwarded []byte) []accountant.Operation {
 	if !headTTLRelabelled(string(client), string(forwarded)) {
 		return nil
 	}
 	var at accountant.Position
 	var raw string
-	switch sys := k.systemBlocks(client); {
+	sec := k.scan(client)
+	switch msgs, sys := sec.messages.Array(), k.systemBlocks(client); {
+	case len(msgs) > 0:
+		at, raw = accountant.Position{Section: accountant.SectionMessages, Index: len(msgs) - 1}, msgs[len(msgs)-1].Raw
 	case len(sys) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionSystem}, sys[0]
-	case gjson.GetBytes(client, "tools.0").Exists():
-		at, raw = accountant.Position{Section: accountant.SectionTools}, gjson.GetBytes(client, "tools.0").Raw
-	case gjson.GetBytes(client, "messages.0").Exists():
-		at, raw = accountant.Position{Section: accountant.SectionMessages}, gjson.GetBytes(client, "messages.0").Raw
+		at, raw = accountant.Position{Section: accountant.SectionSystem, Index: len(sys) - 1}, sys[len(sys)-1]
+	case len(sec.tools.Array()) > 0:
+		tools := sec.tools.Array()
+		at, raw = accountant.Position{Section: accountant.SectionTools, Index: len(tools) - 1}, tools[len(tools)-1].Raw
 	default:
 		return nil
 	}
-	return []accountant.Operation{envelopeOpID(OpHeadTTL, at, len(raw), len(raw), ContentChangeID("headttl:root:", json.RawMessage(raw)))}
+	op := envelopeOpID(OpHeadTTL, at, len(raw), len(raw), ContentChangeID("headttl:root:", json.RawMessage(raw)))
+	return []accountant.Operation{FingerprintRelabel(op, "1h", []byte(raw), []byte(raw))}
 }
 
 // toolsOps matches declarations by schema.ToolDeclName, the name the inventory and the removal use: the
