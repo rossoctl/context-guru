@@ -215,8 +215,11 @@ create_collector_account() {
     printf '%s' "$pw" > "$new" && chmod 0600 "$new" && mv -f "$new" "$f"
     ok "generated a new password, saved at $f"
   fi
-  $OCI exec ec-clickhouse clickhouse-client --query \
-    "CREATE USER IF NOT EXISTS events_collector IDENTIFIED WITH sha256_password BY '$pw'"
+  # The query goes in through stdin, not --query: a password in argv is visible in
+  # /proc/<pid>/cmdline to any local user while the exec runs (same rationale as the env-file
+  # password below). clickhouse-client reads one statement from stdin when run with no --query.
+  printf '%s' "CREATE USER IF NOT EXISTS events_collector IDENTIFIED WITH sha256_password BY '$pw'" \
+    | $OCI exec -i ec-clickhouse clickhouse-client
   $OCI exec ec-clickhouse clickhouse-client --query "GRANT INSERT ON default.otel_logs TO events_collector"
   # SELECT too, not INSERT-only: each of the 4 materialized views (002-005) pushes by running its
   # own SELECT against the just-inserted block, AS THE INSERTING USER -- confirmed live (the
@@ -326,8 +329,9 @@ cmd_account() {
       [ -n "$name" ] || { echo "usage: $0 account add NAME" >&2; exit 2; }
       valid_name "$name" || { echo "NAME may hold letters, digits, underscore, starting with a letter" >&2; exit 2; }
       local pw; pw=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
-      $OCI exec ec-clickhouse clickhouse-client --query \
-        "CREATE USER \`$name\` IDENTIFIED WITH sha256_password BY '$pw' SETTINGS PROFILE events_researcher_profile"
+      # Stdin, not --query: see create_collector_account's comment above for why.
+      printf '%s' "CREATE USER \`$name\` IDENTIFIED WITH sha256_password BY '$pw' SETTINGS PROFILE events_researcher_profile" \
+        | $OCI exec -i ec-clickhouse clickhouse-client
       $OCI exec ec-clickhouse clickhouse-client --query "GRANT events_researcher TO \`$name\`"
       echo "$pw"   # the ONLY time it is shown
       echo "  password for researcher account '$name'. Store it now; it is not shown again." >&2

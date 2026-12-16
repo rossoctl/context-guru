@@ -151,8 +151,11 @@ SELECT
         p.at) AS idle_ms,
     -- ClickHouse's correlated-subquery support rejects ORDER BY/LIMIT inside one (NOT_IMPLEMENTED,
     -- confirmed against 25.12); argMax is the aggregate-only equivalent of "latest earlier row".
-    (SELECT argMax(ra.model_sent, ra.at) FROM request_events ra WHERE ra.session_hash = p.session_hash AND ra.thread_id = p.thread_id AND ra.at < p.at) AS opening_model_sent,
-    (SELECT argMax(rb.route_provider, rb.at) FROM request_events rb WHERE rb.session_hash = p.session_hash AND rb.thread_id = p.thread_id AND rb.at < p.at) AS opening_route_provider
+    -- nullIf, not the bare argMax: an empty match set returns the column type's default ('', not
+    -- NULL), the same class of bug maxOrNull/minOrNull fix for `idle_ms` above. A real model name
+    -- or provider is never '', so this cannot mask a genuine value.
+    nullIf((SELECT argMax(ra.model_sent, ra.at) FROM request_events ra WHERE ra.session_hash = p.session_hash AND ra.thread_id = p.thread_id AND ra.at < p.at), '') AS opening_model_sent,
+    nullIf((SELECT argMax(rb.route_provider, rb.at) FROM request_events rb WHERE rb.session_hash = p.session_hash AND rb.thread_id = p.thread_id AND rb.at < p.at), '') AS opening_route_provider
 FROM ping_events p;
 
 -- ping_windows: one keep-alive window. Pings are grouped by cg_ping_window FIRST, in the `win`
@@ -240,7 +243,8 @@ GROUP BY session_hash, thread_id;
 CREATE VIEW IF NOT EXISTS signals AS
 SELECT
     s.* EXCEPT (hash_key_id),
-    (SELECT argMin(r.event_id, r.at) FROM request_events r WHERE r.session_hash = s.session_hash AND r.at > s.at) AS next_request_event_id,
+    -- nullIf: argMin over an empty match set returns '' (the column default), not NULL.
+    nullIf((SELECT argMin(r.event_id, r.at) FROM request_events r WHERE r.session_hash = s.session_hash AND r.at > s.at), '') AS next_request_event_id,
     -- `minOrNull`, not `min`: no next request must read as NULL, not as 1970-01-01 (see
     -- requests.gap_* above for the same ClickHouse empty-aggregate default behavior).
     (SELECT minOrNull(r.at) FROM request_events r WHERE r.session_hash = s.session_hash AND r.at > s.at) AS next_request_at

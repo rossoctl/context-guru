@@ -10,4 +10,4 @@
 -- out of the box; `compose.yaml` passes the same literal value to the collector container as
 -- `CLICKHOUSE_COLLECTOR_PASSWORD`.
 CREATE USER IF NOT EXISTS events_collector IDENTIFIED WITH sha256_password BY 'dev-only-not-a-secret-clickhouse-password';
-GRANT INSERT ON default.otel_logs TO events_collector;
+GRANT INSERT, SELECT ON default.otel_logs TO events_collector;

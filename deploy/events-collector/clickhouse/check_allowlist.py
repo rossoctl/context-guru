@@ -21,12 +21,6 @@ HERE = Path(__file__).resolve().parent
 
 KEY_RE = re.compile(r"LogAttributes\['([^']+)'\]")
 
-# These two literal keys were a past bug (the SQL used to look for literal `x_num`/`x_str` map
-# blobs on the wire); the real wire format sends one attribute per extra, `x.<service.name>.<key>`,
-# which the allowlist's `^x\..*$` alternative already covers. Keep them out of the per-key check:
-# they are built by filtering LogAttributes for the `x.` prefix, not read as literal keys.
-EXCLUDE = {"x_num", "x_str"}
-
 
 def load_regex() -> re.Pattern:
     text = (HERE.parent / "otel-collector.yml").read_text()
@@ -40,9 +34,7 @@ def load_regex() -> re.Pattern:
 def load_keys() -> set[str]:
     keys: set[str] = set()
     for sql in sorted(HERE.glob("00[2-5]_*.sql")):
-        for key in KEY_RE.findall(sql.read_text()):
-            if key not in EXCLUDE:
-                keys.add(key)
+        keys.update(KEY_RE.findall(sql.read_text()))
     return keys
 
 
