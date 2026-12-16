@@ -84,9 +84,11 @@ var notExportedWhy = map[string]string{
 	// which Components alone cannot express because both are an empty map. That question is asked
 	// when reading one proxy's stats, not when alerting across a fleet - and `off` became the
 	// plugin's default preset, so the empty case is now the common one and has to be legible.
-	"Pipeline":    "configured component order, not a measurement; label data, not a series",
-	"PipelineLen": "static for the process lifetime; a gauge would restate the command line",
-	"Preset":      "the preset the proxy started with; a name, not a measurement, and fixed for the process lifetime",
+	"Pipeline":         "configured component order, not a measurement; label data, not a series",
+	"PipelineLen":      "static for the process lifetime; a gauge would restate the command line",
+	"Preset":           "the preset the proxy started with; a name, not a measurement, and fixed for the process lifetime",
+	"RequestsInFlight": "open chat requests now, for the plugins' update check; a series would restate a live count",
+	"LastRequestAt":    "a timestamp for the plugins' update check, not a measurement; a series would restate the time",
 
 	// Derived: PromQL computes these from series that ARE exported, and a second series
 	// would be a number that can disagree with its own inputs.

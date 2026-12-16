@@ -113,6 +113,8 @@ rules and dashboards are written against — where a rename breaks monitoring *s
 | Field | Meaning |
 |---|---|
 | `requests` | Enforced requests aggregated. |
+| `last_request_at` | Unix ms of the last client chat request. `0` before any request. Keep-alive pings do not count. A request ends with a new stamp, so a long one does not look idle. |
+| `requests_in_flight` | Chat requests open now. A plugin must not restart the proxy while it is above 0. Keep-alive pings do not count. |
 | `tokens_before` / `tokens_after` | Content-token totals before and after the pipeline. |
 | `saved_tokens` / `savings_pct` | `before − after`, and the **token-weighted** ratio (`Σ saved / Σ before`), not a mean of per-request percentages. |
 | `wasted_tokens` | Content offloaded then re-served via `expand` — a premature offload. |
