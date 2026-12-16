@@ -391,6 +391,13 @@ The bump PR gets the 2 reviews like any other PR. Its squash message lists the c
 6. **Check the update through the plugin.** Update from the previous release to the new one, through the plugin. For a beta, install with `CONTEXT_GURU_VERSION=<tag>`. Check that the proxy, the status line and the version move to the new release. A failure here means a fix release or the rollback.
 7. Tell the people and sessions that wait for the release: every PR owner, and the owners of any metric or signal that the release removes or renames.
 
+### The accountant release
+
+The integrator who tags `rossoctl/accountant` also publishes its GitHub Release. The integrator checks that the release exists.
+
+- The steps are in the [accountant RELEASING.md](https://github.com/rossoctl/accountant/blob/main/RELEASING.md).
+- A context-guru pin of a new accountant version waits until that release exists.
+
 ## 9. After the release
 
 - Move every open item that was not shipped to the next release list, with its issue.
