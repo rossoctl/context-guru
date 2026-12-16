@@ -22,6 +22,7 @@ package dash
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -136,5 +137,45 @@ func TestProjectGroupsDoNotTouchTheFilesystem(t *testing.T) {
 	if got := g.Project("/Users/v/deleted-project/src"); got != "/Users/v/deleted-project" {
 		t.Errorf("Project(src of a deleted project) = %q; want the project. A rule that reads "+
 			"the disk discards exactly the history this page exists to show", got)
+	}
+}
+
+// A transcript's working folder is another program's text, and a folder name can hold a
+// credential. readCwdCounts must sanitise it before it becomes a project key (#762 moved this
+// guard here from the removed transcript reader).
+func TestReadCwdCountsSanitisesTheWorkingDirectory(t *testing.T) {
+	home := t.TempDir()
+	const canary = "sk-ant-api03-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+	path := writeJSONL(t, home, "-secret", "s-5",
+		`{"type":"assistant","sessionId":"s-5","cwd":"/Users/v/`+canary+`",`+
+			`"timestamp":"2026-09-14T10:00:00.000Z","message":{"model":"m","role":"assistant",`+
+			`"usage":{"input_tokens":1,"output_tokens":1},"content":[]}}`)
+
+	counts := readCwdCounts(path)
+
+	if len(counts) != 1 {
+		t.Fatalf("got %d folders; want 1: %v", len(counts), counts)
+	}
+	for folder, n := range counts {
+		if strings.Contains(folder, canary) {
+			t.Fatalf("a credential-shaped directory name reached the project key: %q", folder)
+		}
+		if folder != Redacted || n != 1 {
+			t.Fatalf("counts = %v; want {%q: 1}", counts, Redacted)
+		}
+	}
+}
+
+// A transcript line holds a whole turn, tool outputs included. readCwdCounts must read a line past
+// bufio's 64 KiB default and keep counting the lines after it (transcriptMaxLine).
+func TestReadCwdCountsReadsPastALongLine(t *testing.T) {
+	home := t.TempDir()
+	long := `{"type":"assistant","cwd":"/Users/v/a","pad":"` + strings.Repeat("x", 100<<10) + `"}`
+	path := writeJSONL(t, home, "-Users-v-a", "s1", long, turnLine("s1", "/Users/v/a", daysAgo(1), 1, 1))
+
+	counts := readCwdCounts(path)
+
+	if len(counts) != 1 || counts["/Users/v/a"] != 2 {
+		t.Fatalf("counts = %v; want {/Users/v/a: 2}", counts)
 	}
 }

@@ -79,18 +79,12 @@ func metaEnum(s string) string {
 // one thing we can say about a legitimate value is what it looks like.
 var projectPathShape = regexp.MustCompile(`^/[^\s\x00-\x1f]{0,511}$`)
 
-// SourceImported marks a row recovered from a Claude Code transcript rather than measured by the
-// proxy. A measured row stores "" — see Event.Source for why.
+// SourceImported marked a row that the removed history import (#736) recovered from a Claude Code
+// transcript. No production path writes it now. A measured row stores "" — see Event.Source.
 const SourceImported = "imported"
 
-// sourceOf allow-lists the source marker.
-//
-// ALLOW-LISTED, not stored as given, because every honesty rule downstream keys off this field:
-// a report decides whether it may show a waste verdict by asking whether the window contains
-// imported rows. An unrecognised value would quietly become a third kind of row that no rule
-// covers. Anything but the known marker records as measured, which is the safe direction — it
-// claims LESS about what the row can support, so a mistake here under-reports rather than
-// inventing a finding.
+// sourceOf allow-lists the source marker, so a library caller cannot store a value that no rule
+// knows. Anything but the known marker records as measured ("").
 func sourceOf(s string) string {
 	if s == SourceImported {
 		return SourceImported

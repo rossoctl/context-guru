@@ -89,11 +89,10 @@ CREATE TABLE IF NOT EXISTS requests (
   -- as '', and so does every request from a client that does not state a working directory. The
   -- dashboard reports that as its own group rather than folding it into any real folder.
   project            TEXT    NOT NULL DEFAULT '',
-  -- How this row came to exist: '' if the proxy measured the request as it passed, 'imported' if
-  -- it was recovered from a Claude Code transcript afterwards. An imported row carries the usage
-  -- the provider billed and NOT the tools the request declared, because a transcript does not
-  -- record them -- so it can report spend and can never support a waste verdict. '' rather than
-  -- a word for measured, since every row written before this column existed is measured.
+  -- How this row came to exist. '' means the proxy measured the request as it passed, and every
+  -- row written now is ''. 'imported' marked a row the removed history import (#736) recovered
+  -- from a Claude Code transcript; those rows are deleted once when the database opens
+  -- (purgeImportedHistory). The column stays because old databases have it.
   source             TEXT    NOT NULL DEFAULT '',
   -- The session's content-derived ALIAS id (session.Scoped over the normalized head), stored
   -- so the restart grace's seed can reload the warmth a request under an EXPLICIT header id
@@ -1113,19 +1112,6 @@ func backfillDeferCost(db *sql.DB) error {
 	return err
 }
 
-// migrateToolUsesProject adds tool_uses.project and puts it in the primary key.
-//
-// A TABLE REBUILD RATHER THAN AN ALTER, because SQLite cannot add a column to a primary key and
-// the column is useless outside it: one session working in two folders would collapse to a single
-// row recording whichever folder was written last. That is the reported defect -- every project
-// showed the same usage figures -- so a migration that added the column alone would look applied
-// and change nothing.
-//
-// Not in additiveColumns for the same reason: that path is for a column a plain ALTER can add.
-// A version bump is also wrong here, since it renames the database aside and discards every row,
-// including the thousands of invocations imported from the user's own history -- which is the
-// data this whole surface exists to show.
-//
 // purgeImportedHistory deletes, ONCE, the rows the removed history import wrote (requests.source =
 // 'imported'). They mixed transcript spend into the totals, and the retention prune never removed
 // them. Run after additiveDDL2 on both paths, so trg_tool_inventory_gc exists. Recorded in meta, so
@@ -1172,6 +1158,18 @@ func runImportedHistoryPurge(db *sql.DB) error {
 	return tx.Commit()
 }
 
+// migrateToolUsesProject adds tool_uses.project and puts it in the primary key.
+//
+// A TABLE REBUILD RATHER THAN AN ALTER, because SQLite cannot add a column to a primary key and
+// the column is useless outside it: one session working in two folders would collapse to a single
+// row recording whichever folder was written last. That is the reported defect -- every project
+// showed the same usage figures -- so a migration that added the column alone would look applied
+// and change nothing.
+//
+// Not in additiveColumns for the same reason: that path is for a column a plain ALTER can add.
+// A version bump is also wrong here, since it renames the database aside and discards every row,
+// and the measured tool use in those rows is the data this whole surface exists to show.
+//
 // Idempotent: migrations run on every open, so it probes for the column and returns if present.
 func migrateToolUsesProject(db *sql.DB) error {
 	var has bool
