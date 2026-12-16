@@ -3,7 +3,7 @@
 Plan for wiring `accountant/events` (see accountant's `docs/events/events.md`, and
 `docs/events/implementation-plan.md`, Phase 3) into context-guru. `go.mod` pins
 `github.com/rossoctl/accountant v0.19.0`, which carries the `events` module. Sub-plans A and B are
-merged; Sub-plan C is underway, split into stacked PRs (C1-C6c built, C6d-C8 scoped below but not
+merged; Sub-plan C is underway, split into stacked PRs (C1-C8 built, C9-C10 scoped below but not
 started); Sub-plan D has not started.
 
 ## Pre-existing assets this plan reuses
@@ -58,7 +58,7 @@ decision (keep for a future view-side consumer, or remove) once C is done.
 
 ## Sub-plan C — HostFacts fill, Ping, Signal
 
-Split into stacked PRs rather than one, to keep each review small (C1-C6c built, C6d-C8 scoped
+Split into stacked PRs rather than one, to keep each review small (C1-C8 built, C9-C10 scoped
 below but not started):
 
 - [x] **C1 — wiring** (rossoctl/context-guru#1707, approved round 1, zero findings, no behavior
@@ -202,30 +202,50 @@ below but not started):
       attach to the wrong request. The field is a heuristic enum on a stream that is off by
       default; accepted.
 
+- [x] **C6d — tool declarations (§6.5.2), and trigger's tool-keyed fields**
+      (rossoctl/context-guru#1730, stacked on C6c). `accrec.BuildToolDecls` reads the client body's
+      own `tools` array, in order, then the forwarded body's for any entry the client did not name
+      (state `added`); `kind`/`search` go through `agent.Client.IsBuiltinTool`/`IsToolSearch`
+      (the latter new, agent/rules.go) and `tooldefer`'s own search-tool names, never a guessed
+      string. `BuildTriggerInput` now also fills `trigger.tool_results_by`/`.tool_errors`/
+      `.tool_result_bytes`/`.parallel` (left absent by C6c), walking the trailing RUN of result
+      entries ending at the last one (several consecutive entries on Chat/Responses, one per
+      call_id; one entry on Anthropic) rather than a single fixed index, since a parallel turn's
+      results span more than one transcript entry on two of the three wires.
+- [x] **C7 — per-section tokens and tokens_basis (§6.5)** (rossoctl/context-guru#1744, stacked on
+      C6d). `accrec.BuildTokenCounts` estimates each body's tools/system/messages tokens with this
+      repo's own tokenizer (`internal/tokens.Count`), over the SAME section split the A-sourced
+      byte counts use (a new exported `accwire.Wire.Sections`, reusing `scan` rather than a second
+      guess at the boundary). `tokens_basis` is always `estimate`; this host makes no provider
+      token-count call on the request path.
+- [x] **C8 — `resp.tool_use_by` (§6.6)** (rossoctl/context-guru#PENDING, stacked on C7).
+      `accrec.BuildToolUseBy` counts `Usage.ToolUseNames`, the response's own tool-call names
+      `emitEvent` already reads for `resp.stop_reason`. `resp.bytes`/`resp.blk.text`/`.thinking`
+      stay absent: they need a read of the full response body, which this host does not keep
+      (a streamed response is never fully buffered) — left for a later sub-plan.
+
 ## Sub-plan C, remaining — a closer look at what is left
 
-C1-C6c cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered, the
-full ping/signal records, the full request/forwarded body structure (A-sourced counts plus the
-H-sourced message shape), and trigger.kind/trigger.basis. Everything else `HostFacts` has a slot
-for needs real new host logic, not a thin wrapper over data the request path already tracks for
-another reason — each is its own sub-plan, scoped here so the gap is a concrete plan, not an
-open-ended "later":
+C1-C8 cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered/
+tool_use_by, the full ping/signal records, the full request/forwarded body structure (A-sourced
+counts, H-sourced message shape, and per-section tokens), trigger.kind/trigger.basis and its
+tool-keyed fields, and tool declarations. Everything else `HostFacts` has a slot for needs real
+new host logic, not a thin wrapper over data the request path already tracks for another reason —
+each is its own sub-plan, scoped here so the gap is a concrete plan, not an open-ended "later":
 
-- **C6d — tool declarations (§6.5.2), and trigger's tool-keyed fields.** Needs a per-declaration `id_hash(name + canonical JSON
-  schema)` and the client's built-in-tool-name allowlist check — overlaps Sub-plan D's own allowlist
-  work, so sequence after D or fold the allowlist piece in here. Once `tools.decl` exists,
-  `trigger.tool_results_by`/`.tool_errors`/`.tool_result_bytes`/`.parallel` (left absent by C6c)
-  can key the last user message's tool_result blocks by the same tool key `tools.decl` resolves —
-  `schema.EachRequestResult`/`RequestCalls` already give the call id → name pairing this needs from
-  the body alone; only the name → tool-key resolution is new.
-- **C7 — cost and limits (§6.6.1, §6.7 H fields).** `cost.*` needs the host's own `Pricer` wired
-  into `emitEvent` (it has the pieces — `c.pricer`, `c.accFigure` — but `cost.source`/
-  `.provenance`/`.refused` need a design decision on which of Context Guru's own cost paths map to
-  which enum value, same shape of decision as C5's dialect mapping but for a less mechanical
-  field). `limit.*` needs the provider's rate-limit response headers read and kept on the capture;
-  context-guru reads some of them today for other purposes (`proxy/limitheaders.go`) — check
-  whether that's already the full set §6.6.1 wants before building a second reader.
-- **C8 — CG engine, components, plugins (§6.9.1-6.9.4), `acct.ops`'s H fields.** `cg.engine.*`
+- **C9 — cost and limits (§6.6.1, §6.7 H fields), and resp.bytes/resp.blk.* (§6.6).** `cost.*`
+  needs the host's own `Pricer` wired into `emitEvent` (it has the pieces — `c.pricer`,
+  `c.accFigure` — but `cost.source`/`.provenance`/`.refused` need a design decision on which of
+  Context Guru's own cost paths map to which enum value, same shape of decision as C5's dialect
+  mapping but for a less mechanical field). `limit.*` needs the provider's rate-limit response
+  headers read and kept on the capture; context-guru reads some of them today for other purposes
+  (`proxy/limitheaders.go`) — check whether that's already the full set §6.6.1 wants before
+  building a second reader. `resp.bytes`/`resp.blk.text`/`.thinking` (left absent by C8) need a
+  read of the full response body — today only a bounded head+tail sniff window for a streamed
+  response (`proxy/usage.go`'s `sniffer`) — so filling them accurately needs either a design
+  decision to accept the sniffer's own partial view (best-effort, like `ToolUseNames`) or a wider
+  capture, a bigger change than this sub-plan's own scope elsewhere suggests.
+- **C10 — CG engine, components, plugins (§6.9.1-6.9.4), `acct.ops`'s H fields.** `cg.engine.*`
   needs the engine config's canonical JSON (`HostFacts.ConfigJSON`) and the CG-specific counters
   §6.9.1-6.9.3 name; `plugins` needs each plugin's own fact in `PluginFact` shape; `acct.ops`'s H
   side (`marker_bytes`, and the whole `call` sub-map for a spend operation: `component`/`purpose`/
@@ -249,7 +269,7 @@ open-ended "later":
   free a slot sooner. Minor, not urgent.
 - **`predCampaign.prevThreadTiming`/`lastResolved`** (Sub-plan B) — still has no reader. events.md
   §6.4's gap fields are computed by a downstream view from stored records, never sent on the wire,
-  so Sub-plan C genuinely has no use for this seam. Decide once C6-C8 are done: keep it for a
+  so Sub-plan C genuinely has no use for this seam. Decide once C6-C10 are done: keep it for a
   future view-side consumer, or remove it.
 
 ## Sub-plan D — Names allowlist and extras
@@ -271,7 +291,7 @@ single hook.
 
 One PR per sub-plan item above. A is the smallest, self-contained scaffold with no behavior
 change; B is the largest and most invasive (touches the hot request path); C1-C5 are each a small,
-independently reviewable slice stacked on the previous one, and C6-C8 are expected to be the same
+independently reviewable slice stacked on the previous one, and C6-C10 are expected to be the same
 shape once scoped in detail; D can land any time after A, independently of B/C, and may be split
 further if the aggregation turns out large.
 

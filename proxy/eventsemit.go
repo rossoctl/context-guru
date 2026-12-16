@@ -47,8 +47,13 @@ import (
 // .parallel, keyed by the raw tool NAME its call_id resolves to — the events module's own
 // encodeTrigger resolves that name to the real tool key against Host.ToolDecls, so this host
 // never computes a tool key itself.
-// Per-section tokens/tokens_basis and Ops stay at their zero value — absent, unknown — until a later
-// sub-plan fills them.
+// (Sub-plan C7) fills StructureIn/StructureOut's remaining H-sourced fields, §6.5's per-section
+// tokens and tokens_basis: accrec.BuildTokenCounts parses c.accClient/c.accForwardedRaw a third
+// time (accountant.Body hashes bytes, never tokens; BuildMessageShape counts block types, never
+// token counts of a whole section), using accwire.For(raw).Sections so the SAME tools/system/
+// messages split as the A-sourced byte counts, not a second guess at the boundary. tokens_basis
+// is always "estimate": this host makes no provider token-count call on the request path.
+// Ops stays at its zero value — absent, unknown — until a later sub-plan fills it.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {
 		return
@@ -100,6 +105,8 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	}, timing)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
+	host.StructureIn.ToolsTokens, host.StructureIn.SystemTokens, host.StructureIn.MessagesTokens, host.StructureIn.TokensBasis = accrec.BuildTokenCounts(c.accClient)
+	host.StructureOut.ToolsTokens, host.StructureOut.SystemTokens, host.StructureOut.MessagesTokens, host.StructureOut.TokensBasis = accrec.BuildTokenCounts(c.accForwardedRaw)
 	triggerKey := accrec.ThreadTriggerKey(c.tenant, c.accMeta.Session, threadID)
 	var bodyHash uint64
 	hasBodyHash := len(c.accClientBody.Pos) > 0

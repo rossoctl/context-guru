@@ -104,6 +104,14 @@ func (sec sections) responsesSections() sections {
 	return sec
 }
 
+// Sections is Wire.Sections: the scan this package already runs to build Body, exported so a
+// caller that needs the same section split -- not the hashes -- does not duplicate scan's own
+// field-name and Responses-fallback rules.
+func (k kind) Sections(raw []byte) (tools, system, messages gjson.Result) {
+	sec := k.scan(raw)
+	return sec.tools, sec.system, sec.messages
+}
+
 // parseCounted is parse with the token count of each thinking block the proxy saw a model make
 // (thinkcount, accountant design D16). count is looked up by each signature's accountant.OpaqueKey; a nil
 // count gives the fixed price to every block, as parse does. The hashes and sizes do not depend on it.
