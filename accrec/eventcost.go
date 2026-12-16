@@ -2,6 +2,7 @@ package accrec
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/rossoctl/accountant"
@@ -16,6 +17,13 @@ import (
 // a gateway's own response (the way, say, a billing API might report one) — every cost anywhere
 // in context-guru, this one included, is computed from token counts against a rate table. There
 // is no "gateway" source to tell it apart from.
+//
+// cost.currency follows the answering Price's own unit (round-1 review, both reviewers): an
+// operator's own MODEL_PRICES file can name any currency (modelinfo.Table's own `currency` key,
+// e.g. "EUR"), and accountant.RequestCost multiplies that Price's rates as given, with no
+// conversion — so the figure really is in that unit, not always USD. "usd" only when the
+// answering Price's Unit() is USD; any other named unit maps to "other" (events.md §6.7's own
+// enum), never mislabeled "usd".
 //
 // cost.refused stays unfilled (E4: absent is unknown, not a guess). Nothing in this host refuses
 // a cost figure the way that field's enum describes (cost_implausible/usage_implausible/
@@ -34,18 +42,22 @@ func BuildCostFacts(pricer modelinfo.Pricer, model string, at time.Time, billed 
 	if pricer == nil || model == "" {
 		return events.CostFacts{}
 	}
-	_, provenance, found := modelinfo.PriceSourced(pricer, context.Background(), model)
+	price, provenance, found := modelinfo.PriceSourced(pricer, context.Background(), model)
 	if !found {
 		return events.CostFacts{}
 	}
-	usd, estimated := accountant.RequestCost(accountant.RequestCostInput{
+	amount, estimated := accountant.RequestCost(accountant.RequestCostInput{
 		Model: model, At: at, Billed: billed, Output: int(output),
 	}, modelinfo.ChainRates(pricer))
+	currency := "other"
+	if strings.EqualFold(price.Unit(), modelinfo.USD) {
+		currency = "usd"
+	}
 	return events.CostFacts{
-		Amount:     &usd,
+		Amount:     &amount,
 		Estimated:  &estimated,
 		Source:     "modelled",
 		Provenance: provenance,
-		Currency:   "usd",
+		Currency:   currency,
 	}
 }

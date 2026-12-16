@@ -46,6 +46,24 @@ func TestBuildCostFactsFillsAmountSourceProvenanceCurrency(t *testing.T) {
 	}
 }
 
+// TestBuildCostFactsCurrencyFollowsTheTablesOwnUnit is the round-1 review fix: cost.currency must
+// not be hardcoded "usd" when the operator's own price file names another unit. accountant.
+// RequestCost multiplies the table's rates as given, with no conversion, so the figure really is
+// in that unit — "other" (events.md §6.7's own enum), never a false "usd" label.
+func TestBuildCostFactsCurrencyFollowsTheTablesOwnUnit(t *testing.T) {
+	tb, err := modelinfo.ParseTable([]byte("currency: EUR\nmodels:\n  - {match: \"aws/claude-sonnet-5\", in: 1.52, out: 7.60}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := BuildCostFacts(tb, "aws/claude-sonnet-5", time.Now(), accountant.Usage{Input: 1_000_000}, 0)
+	if cf.Currency != "other" {
+		t.Errorf("Currency = %q, want \"other\" for a EUR-priced table, not a false \"usd\"", cf.Currency)
+	}
+	if cf.Amount == nil || *cf.Amount <= 0 {
+		t.Errorf("Amount = %v, want a positive figure (still computed, just in the table's own unit)", cf.Amount)
+	}
+}
+
 func TestBuildCostFactsAbsentForAnUnpricedModel(t *testing.T) {
 	cf := BuildCostFacts(costTable(t), "some-model-not-in-the-table", time.Now(), accountant.Usage{Input: 100}, 0)
 	if cf != (events.CostFacts{}) {
