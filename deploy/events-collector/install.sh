@@ -1,0 +1,486 @@
+#!/usr/bin/env bash
+# Install the events-collector stack on a server: an OpenTelemetry Collector and ClickHouse, in
+# containers. Idempotent: safe to re-run after a change to a config file. This is a DIFFERENT
+# stack from deploy/central/ (push-based metrics) -- it carries accountant#85 structural events
+# (one record per request/ping/signal/stats), stored for research queries, not dashboards.
+#
+#   sudo ./install.sh install                       write the config, make the state, start the stack
+#   sudo ./install.sh status                         containers, table row counts, who has a token
+#   sudo ./install.sh token add|revoke|list NAME     bearer tokens a host uses to export (AUTH IS ON, unlike central)
+#   sudo ./install.sh account add|remove|list NAME   per-researcher read-only ClickHouse accounts (events.md §9.1)
+#   sudo ./install.sh remove                         drop the containers, KEEP the data
+#   sudo EVENTS_HOST=events.example.com ./install.sh nginx
+#                                                     install the TLS front end (needs nginx and a certificate)
+#
+# Both hosts (Cortex and context-guru) export to this ONE collector, over OTLP/HTTP, each with
+# its own bearer token (`token add`). The collector speaks plain HTTP; a host refuses plain http
+# to a remote address, so put TLS in front (nginx.example.conf) for any remote host.
+#
+# NOTHING here is published except the collector's OTLP port. ClickHouse sits on a private
+# container network; its HTTP/native ports are not exposed beyond loopback (a researcher reaches
+# it through their own account's client, using an ssh tunnel or a VPN/SSO front end -- see
+# README.md, "Access").
+
+set -euo pipefail
+
+EC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ETC="${EVENTS_ETC:-/etc/events-collector}"
+STATE="${EVENTS_STATE:-/var/lib/events-collector}"
+NET=events-collector
+
+OTELCOL_IMAGE="${OTELCOL_IMAGE:-docker.io/otel/opentelemetry-collector-contrib:0.165.0}"
+# Must be >= 25.12: clickhouse/007's typed tables set `nullable_serialization_version =
+# 'allow_sparse'` (events.md §9.1), a setting that does not exist before that version.
+CLICKHOUSE_IMAGE="${CLICKHOUSE_IMAGE:-docker.io/clickhouse/clickhouse-server:25.12}"
+# The collector's one OTLP port on the host. Change it if something else holds it. 4320 is chosen
+# to not collide with deploy/central/'s 4318 (Cortex)/4319 (context-guru) on a shared machine.
+EVENTS_PORT="${EVENTS_PORT:-4320}"
+# Where the collector listens on the host. Loopback by default: a TLS front end on this host
+# forwards to it. Set to 0.0.0.0 only if the front end is on another machine.
+BIND="${BIND:-127.0.0.1}"
+# The user the collector image runs as. It must be able to read the token file.
+COLLECTOR_UID="${COLLECTOR_UID:-10001}"
+# Retention (days) for each typed table. otel_logs' own TTL is fixed at 7 days in the DDL itself
+# (events.md §9.1) and is never sed'd by this script.
+REQUEST_EVENTS_RETENTION_DAYS="${REQUEST_EVENTS_RETENTION_DAYS:-180}"
+PING_EVENTS_RETENTION_DAYS="${PING_EVENTS_RETENTION_DAYS:-180}"
+SIGNAL_EVENTS_RETENTION_DAYS="${SIGNAL_EVENTS_RETENTION_DAYS:-180}"
+STATS_EVENTS_RETENTION_DAYS="${STATS_EVENTS_RETENTION_DAYS:-180}"
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+ok()  { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+FAILS=0
+no()  { printf '  \033[31m✗\033[0m %s\n' "$*"; FAILS=$((FAILS+1)); }
+warn(){ printf '  \033[33m!\033[0m %s\n' "$*"; }
+return_fails() {
+  [ "$FAILS" -eq 0 ] && return 0
+  printf '\n\033[31m%d check(s) failed above.\033[0m\n' "$FAILS" >&2
+  return 1
+}
+
+need_root() { [ "$(id -u)" = 0 ] || { echo "run this with sudo" >&2; exit 1; }; }
+
+oci_runtime() {
+  if command -v podman >/dev/null 2>&1; then echo podman
+  elif command -v docker >/dev/null 2>&1; then echo docker
+  else return 1; fi
+}
+
+require_oci() {
+  if ! OCI=$(oci_runtime); then
+    no "no container runtime. Install one: sudo dnf -y install podman"
+    exit 1
+  fi
+}
+
+# A name is used in a file name, a ClickHouse identifier and a log line. Allow only what is safe
+# in all three.
+valid_name() { [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_]{0,62}$ ]]; }
+
+# replace_file SRC DEST MODE: put SRC at DEST so that DEST is always either the old file or the
+# whole new one (see deploy/central/install.sh for the full rationale -- same function here).
+replace_file() {
+  local src="$1" dest="$2" mode="$3" new
+  new=$(mktemp "$dest.XXXXXX") || return 1
+  if ! { cat "$src" > "$new" && chmod "$mode" "$new" && chown "$COLLECTOR_UID:$COLLECTOR_UID" "$new"; }; then
+    rm -f "$new"
+    echo "could not write $dest; the old file is unchanged" >&2
+    return 1
+  fi
+  mv -f "$new" "$dest"
+}
+
+tokens_file() { echo "$ETC/tokens/events.txt"; }
+
+# Render the per-table retention into a scratch copy of the DDL, the same sed-at-apply idiom
+# deploy/central/install.sh's cmd_nginx uses for the host/cert paths. The DDL ships with
+# `INTERVAL 180 DAY` as its literal default; this only changes it when the operator's setting
+# differs from that default.
+render_ddl() {
+  local dst="$1"
+  install -d -m0755 "$dst"
+  install -m0644 "$EC_DIR"/clickhouse/*.sql "$dst/"
+  sed -i "s/INTERVAL 180 DAY  -- REQUEST_EVENTS_RETENTION_DAYS.*/INTERVAL ${REQUEST_EVENTS_RETENTION_DAYS} DAY/" "$dst/002_request_events.sql"
+  sed -i "s/INTERVAL 180 DAY  -- PING_EVENTS_RETENTION_DAYS.*/INTERVAL ${PING_EVENTS_RETENTION_DAYS} DAY/" "$dst/003_ping_events.sql"
+  sed -i "s/INTERVAL 180 DAY  -- SIGNAL_EVENTS_RETENTION_DAYS.*/INTERVAL ${SIGNAL_EVENTS_RETENTION_DAYS} DAY/" "$dst/004_signal_events.sql"
+  sed -i "s/INTERVAL 180 DAY  -- STATS_EVENTS_RETENTION_DAYS.*/INTERVAL ${STATS_EVENTS_RETENTION_DAYS} DAY/" "$dst/005_stats_events.sql"
+}
+
+# --- install ---------------------------------------------------------------------------------
+
+cmd_install() {
+  need_root
+  require_oci
+  say "Container runtime"
+  ok "$OCI ($($OCI --version 2>/dev/null | head -1))"
+
+  say "Configuration"
+  install -d -m0755 "$ETC" "$ETC/tokens"
+  install -m0644 "$EC_DIR/otel-collector.yml" "$ETC/otel-collector.yml"
+  render_ddl "$ETC/clickhouse"
+  ok "$ETC"
+
+  say "Authentication"
+  if [ ! -s "$(tokens_file)" ]; then
+    warn "no bearer token exists yet. Add one for each exporting host: sudo $0 token add cortex / sudo $0 token add context-guru"
+    install -m0600 -o "$COLLECTOR_UID" -g "$COLLECTOR_UID" /dev/null "$(tokens_file)"
+  else
+    ok "token file exists ($(wc -l < "$(tokens_file)") token(s))"
+  fi
+
+  say "State"
+  install -d -m0755 "$STATE"
+  # The ClickHouse image's own entrypoint chowns its data dir; no fixed uid needed here, unlike
+  # central's prometheus/grafana (which never chown their own volumes).
+  install -d -m0755 "$STATE/clickhouse"
+  ok "$STATE/clickhouse"
+
+  say "Network"
+  $OCI network inspect "$NET" >/dev/null 2>&1 || $OCI network create "$NET" >/dev/null
+  ok "$NET (private)"
+
+  start_clickhouse
+  wait_for_clickhouse
+  apply_ddl
+  create_collector_account
+  start_collector
+
+  say "Next"
+  echo "  sudo $0 status"
+  echo "  sudo $0 token add cortex        # bearer token for the Cortex export"
+  echo "  sudo $0 token add context-guru  # bearer token for the context-guru export"
+  echo "  sudo $0 account add <researcher-name>"
+  echo "  Put TLS in front of $BIND:$EVENTS_PORT (nginx.example.conf)."
+  return_fails
+}
+
+start_clickhouse() {
+  say "ClickHouse"
+  $OCI rm -f ec-clickhouse >/dev/null 2>&1 || true
+  $OCI run -d --name ec-clickhouse --network "$NET" --network-alias clickhouse --restart=unless-stopped \
+    -e CLICKHOUSE_SKIP_USER_SETUP=1 \
+    -v "$STATE/clickhouse:/var/lib/clickhouse:Z" \
+    "$CLICKHOUSE_IMAGE" >/dev/null
+  ok "ec-clickhouse (private)"
+}
+
+wait_for_clickhouse() {
+  say "Waiting for ClickHouse"
+  local i=0
+  until $OCI exec ec-clickhouse clickhouse-client --query 'SELECT 1' >/dev/null 2>&1; do
+    i=$((i+1))
+    if [ "$i" -ge 60 ]; then no "ClickHouse did not become ready in 60s: $OCI logs ec-clickhouse"; exit 1; fi
+    sleep 1
+  done
+  ok "ClickHouse answers queries"
+}
+
+# The DDL's own CREATE TABLE/VIEW ... IF NOT EXISTS makes this safe to re-run: a re-install only
+# re-applies statements that already match, and a changed file applies its new definition (a
+# VIEW's CREATE OR REPLACE would be needed for a column-shape change to an existing MV target --
+# noted in README.md's "Not built yet", since a real migration tool is out of scope here).
+apply_ddl() {
+  say "Schema"
+  local f
+  for f in "$ETC"/clickhouse/*.sql; do
+    if $OCI exec -i ec-clickhouse clickhouse-client --multiquery < "$f" >/dev/null 2>/tmp/ec-ddl-err; then
+      ok "$(basename "$f")"
+    else
+      no "$(basename "$f") failed: $(tail -5 /tmp/ec-ddl-err)"
+    fi
+  done
+  rm -f /tmp/ec-ddl-err
+  return_fails
+}
+
+# The collector's own ClickHouse account: INSERT-only on otel_logs (clickhouse/007_access.sql),
+# never the all-privileged `default` user the image starts with (CLICKHOUSE_SKIP_USER_SETUP=1
+# above leaves `default` with an empty password and full rights). The password is generated ONCE
+# and persisted at $ETC/clickhouse-collector-credentials (0600, root-only): a reinstall re-reads
+# it rather than regenerating, so the collector's own container (started fresh every reinstall via
+# start_collector, further down) always gets a password that still matches the account ClickHouse
+# already has on disk.
+collector_credentials_file() { echo "$ETC/clickhouse-collector-credentials"; }
+
+create_collector_account() {
+  say "Collector's ClickHouse account"
+  local f; f=$(collector_credentials_file)
+  local pw
+  if [ -s "$f" ]; then
+    pw=$(cat "$f")
+    ok "reusing the existing password at $f"
+  else
+    pw=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
+    local new; new=$(mktemp "$f.XXXXXX")
+    printf '%s' "$pw" > "$new" && chmod 0600 "$new" && mv -f "$new" "$f"
+    ok "generated a new password, saved at $f"
+  fi
+  # The query goes in through stdin, not --query: a password in argv is visible in
+  # /proc/<pid>/cmdline to any local user while the exec runs (same rationale as the env-file
+  # password below). clickhouse-client reads one statement from stdin when run with no --query.
+  printf '%s' "CREATE USER IF NOT EXISTS events_collector IDENTIFIED WITH sha256_password BY '$pw'" \
+    | $OCI exec -i ec-clickhouse clickhouse-client
+  $OCI exec ec-clickhouse clickhouse-client --query "GRANT INSERT ON default.otel_logs TO events_collector"
+  # SELECT too, not INSERT-only: each of the 4 materialized views (002-005) pushes by running its
+  # own SELECT against the just-inserted block, AS THE INSERTING USER -- confirmed live (the
+  # collector's own INSERT failed with "Not enough privileges ... SELECT(...) ON default.otel_logs"
+  # until this was added). Still no SELECT anywhere else: not on the typed tables, not on the
+  # curated views, and no INSERT anywhere else either.
+  $OCI exec ec-clickhouse clickhouse-client --query "GRANT SELECT ON default.otel_logs TO events_collector"
+  ok "events_collector: INSERT + SELECT on otel_logs only (SELECT is required for the MVs' own push)"
+}
+
+# The collector reads its token file and its ClickHouse password once, at start. A change to
+# either needs a restart.
+start_collector() {
+  say "Collector"
+  $OCI rm -f ec-collector >/dev/null 2>&1 || true
+  # The password goes in through an env FILE on the /run tmpfs, not `-e`: `docker run -e` puts a
+  # value in /proc/<pid>/cmdline, which any local user can read (same rationale as deploy/central/
+  # install.sh's Grafana admin password).
+  local envfile; envfile=$(mktemp /run/ec-collector-env.XXXXXX)
+  chmod 0600 "$envfile"
+  printf 'CLICKHOUSE_COLLECTOR_PASSWORD=%s\n' "$(cat "$(collector_credentials_file)")" > "$envfile"
+  if ! $OCI run -d --name ec-collector --network "$NET" --network-alias otel-collector --restart=unless-stopped \
+    -p "$BIND:$EVENTS_PORT:4320" --env-file "$envfile" \
+    -v "$ETC/otel-collector.yml:/etc/otelcol/config.yml:ro,Z" \
+    -v "$ETC/tokens:/etc/otelcol/tokens:ro,Z" \
+    "$OTELCOL_IMAGE" --config=/etc/otelcol/config.yml >/dev/null; then
+    rm -f "$envfile"
+    no "ec-collector failed to start: $OCI logs ec-collector"
+    return_fails
+    exit 1
+  fi
+  rm -f "$envfile"
+  ok "ec-collector on $BIND:$EVENTS_PORT"
+}
+
+restart_collector_if_running() {
+  if $OCI inspect ec-collector >/dev/null 2>&1; then
+    start_collector
+    echo "  collector restarted to load the token list" >&2
+  fi
+}
+
+# --- token (bearer tokens a HOST uses to export; auth is ON here, unlike central's dormant copy) ---
+
+# One token list, one name side-file, same shape as central's dormant token code -- adapted to a
+# single namespace ("events") instead of one list per proxy, since this collector has one
+# receiver, not one per proxy.
+cmd_token() {
+  need_root
+  local action="${1:-}" name
+  local f; f=$(tokens_file)
+  local names="${f%.txt}.names"
+  case "$action" in
+    add)
+      name="${2:-}"
+      [ -n "$name" ] || { echo "usage: $0 token add NAME" >&2; exit 2; }
+      valid_name "$name" || { echo "NAME may hold letters, digits, underscore, starting with a letter" >&2; exit 2; }
+      [ -f "$f" ] || { echo "run install first" >&2; exit 1; }
+      if awk -v n="$name" '$1 == n {f=1} END {exit !f}' "$names" 2>/dev/null; then
+        echo "a token named '$name' exists; revoke it first" >&2; exit 1
+      fi
+      local tok; tok=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
+      printf '%s %s\n' "$name" "$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)" >> "$names"
+      if ! printf '%s\n' "$tok" >> "$f"; then
+        awk -v n="$name" '$1 != n' "$names" > "$names.new" && mv -f "$names.new" "$names"
+        echo "could not write the token; nothing was added" >&2; exit 1
+      fi
+      chown "$COLLECTOR_UID:$COLLECTOR_UID" "$f"; chmod 0600 "$f" "$names"
+      require_oci
+      restart_collector_if_running
+      echo "$tok"          # the ONLY time it is shown
+      echo "  token for export '$name'. Store it now; it is not shown again." >&2
+      ;;
+    revoke)
+      name="${2:-}"
+      [ -n "$name" ] || { echo "usage: $0 token revoke NAME" >&2; exit 2; }
+      local h; h=$(awk -v n="$name" '$1==n {print $2}' "$names" 2>/dev/null)
+      [ -n "$h" ] || { echo "no token named '$name'" >&2; exit 1; }
+      local tmp; tmp=$(mktemp)
+      while IFS= read -r line; do
+        [ "$(printf '%s' "$line" | sha256sum | cut -d' ' -f1)" = "$h" ] || printf '%s\n' "$line"
+      done < "$f" > "$tmp"
+      replace_file "$tmp" "$f" 0600 || { rm -f "$tmp"; exit 1; }
+      rm -f "$tmp"
+      awk -v n="$name" '$1 != n' "$names" > "$names.new"
+      mv -f "$names.new" "$names"; chmod 0600 "$names"
+      require_oci
+      restart_collector_if_running
+      echo "revoked '$name'"
+      ;;
+    list)
+      if [ -s "$names" ]; then awk '{print "  " $1}' "$names"; else echo "  (none)"; fi
+      ;;
+    *) echo "usage: $0 token add|revoke|list ..." >&2; exit 2 ;;
+  esac
+}
+
+# --- account (per-researcher read-only ClickHouse accounts, events.md §9.1) -------------------
+
+cmd_account() {
+  need_root
+  require_oci
+  local action="${1:-}" name
+  case "$action" in
+    add)
+      name="${2:-}"
+      [ -n "$name" ] || { echo "usage: $0 account add NAME" >&2; exit 2; }
+      valid_name "$name" || { echo "NAME may hold letters, digits, underscore, starting with a letter" >&2; exit 2; }
+      local pw; pw=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
+      # Stdin, not --query: see create_collector_account's comment above for why.
+      printf '%s' "CREATE USER \`$name\` IDENTIFIED WITH sha256_password BY '$pw' SETTINGS PROFILE events_researcher_profile" \
+        | $OCI exec -i ec-clickhouse clickhouse-client
+      $OCI exec ec-clickhouse clickhouse-client --query "GRANT events_researcher TO \`$name\`"
+      echo "$pw"   # the ONLY time it is shown
+      echo "  password for researcher account '$name'. Store it now; it is not shown again." >&2
+      echo "  reaches ClickHouse read-only, SELECT on the curated views only (007_access.sql)." >&2
+      ;;
+    remove)
+      name="${2:-}"
+      [ -n "$name" ] || { echo "usage: $0 account remove NAME" >&2; exit 2; }
+      $OCI exec ec-clickhouse clickhouse-client --query "DROP USER IF EXISTS \`$name\`"
+      echo "removed '$name'"
+      ;;
+    list)
+      $OCI exec ec-clickhouse clickhouse-client --query \
+        "SELECT name FROM system.users WHERE name != 'default' FORMAT TSV" | sed 's/^/  /'
+      ;;
+    *) echo "usage: $0 account add|remove|list NAME" >&2; exit 2 ;;
+  esac
+}
+
+# --- status ----------------------------------------------------------------------------------
+
+cmd_status() {
+  need_root
+  require_oci
+  say "Containers"
+  for c in ec-collector ec-clickhouse; do
+    if [ "$($OCI inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ]; then ok "$c running"; else no "$c is not running: $OCI logs $c"; fi
+  done
+
+  say "ClickHouse"
+  if $OCI exec ec-clickhouse clickhouse-client --query 'SELECT 1' >/dev/null 2>&1; then
+    ok "answers queries"
+    for t in otel_logs request_events ping_events signal_events stats_events; do
+      local n
+      n=$($OCI exec ec-clickhouse clickhouse-client --query "SELECT count() FROM $t" 2>/dev/null) || { no "table $t is missing"; continue; }
+      ok "$t: $n row(s)"
+    done
+  else
+    no "ClickHouse does not answer"
+  fi
+
+  say "Tokens"
+  local f; f=$(tokens_file)
+  if [ -s "$f" ]; then ok "$(wc -l < "$f") export token(s) configured"; else warn "no export tokens configured yet (see: $0 token add NAME)"; fi
+  return_fails
+}
+
+# --- nginx (the TLS front end) -----------------------------------------------------------------
+
+# Same validate-render-rollback idiom as deploy/central/install.sh's cmd_nginx. Settings:
+#   EVENTS_HOST   the name both hosts use in their export URL. Required.
+#   TLS_CERT      the certificate chain, leaf first. Default /etc/ssl/events-collector/fullchain.pem
+#   TLS_KEY       its private key.                    Default /etc/ssl/events-collector/privkey.pem
+cmd_nginx() {
+  need_root
+  local host="${EVENTS_HOST:-}" cert="${TLS_CERT:-/etc/ssl/events-collector/fullchain.pem}" key="${TLS_KEY:-/etc/ssl/events-collector/privkey.pem}"
+  local nx="${NGINX_ETC:-/etc/nginx}"
+  [ -n "$host" ] || { no "set EVENTS_HOST to the name both hosts will use, for example events.example.com"; exit 1; }
+  [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || { no "EVENTS_HOST '$host' is not a host name"; exit 1; }
+  if ! command -v nginx >/dev/null 2>&1; then
+    no "nginx is not installed: sudo dnf -y install nginx"
+    exit 1
+  fi
+
+  say "Certificate"
+  [ -r "$cert" ] && [ -r "$key" ] || { no "cannot read $cert and $key"; exit 1; }
+  if ! openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1; then
+    no "$cert is not a valid certificate, or it has expired"; exit 1
+  fi
+  local a b
+  a=$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null | openssl sha256)
+  b=$(openssl pkey -in "$key" -pubout 2>/dev/null | openssl sha256)
+  if [ -n "$a" ] && [ "$a" = "$b" ]; then ok "the certificate and the private key match"; else no "the certificate and the private key do NOT match"; exit 1; fi
+  if [ "$(grep -c 'BEGIN CERTIFICATE' "$cert")" -lt 2 ]; then
+    warn "$cert holds ONE certificate. If a CA signed it, the intermediate is missing."
+  else
+    ok "the chain holds the intermediate"
+  fi
+  if openssl x509 -in "$cert" -noout -checkend $((21*86400)) >/dev/null 2>&1; then
+    ok "valid for more than 21 days"
+  else
+    warn "expires within 21 days: $(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)"
+  fi
+  if ! openssl x509 -in "$cert" -noout -checkhost "$host" 2>/dev/null | grep -q "does match"; then
+    warn "the certificate does not name $host. A host that checks the name will refuse it."
+  fi
+
+  say "nginx"
+  install -d -m0755 "$nx/conf.d" "$nx/backups"
+  local live="$nx/conf.d/events-collector.conf" inc="$nx/events-proxy.inc" prev="" previnc=""
+  local new; new=$(mktemp)
+  sed -e "s#server_name events.example.com;#server_name $host;#" \
+      -e "s#ssl_certificate     /etc/ssl/events-collector/fullchain.pem;#ssl_certificate     $cert;#" \
+      -e "s#ssl_certificate_key /etc/ssl/events-collector/privkey.pem;#ssl_certificate_key $key;#" \
+      "$EC_DIR/nginx.example.conf" > "$new"
+  if ! grep -q "server_name $host;" "$new" || ! grep -q "ssl_certificate     $cert;" "$new"; then
+    rm -f "$new"; no "could not render nginx.example.conf (did its lines change?)"; exit 1
+  fi
+  if [ -f "$live" ]; then prev="$nx/backups/events-collector.conf.$(date +%Y%m%d-%H%M%S)"; cp -a "$live" "$prev"; fi
+  if [ -f "$inc" ]; then previnc="$nx/backups/events-proxy.inc.$(date +%Y%m%d-%H%M%S)"; cp -a "$inc" "$previnc"; fi
+  install -m0644 "$new" "$live"; rm -f "$new"
+  install -m0644 "$EC_DIR/events-proxy.inc" "$inc"
+  if ! nginx -t >/dev/null 2>&1; then
+    no "nginx -t refused the new configuration. The old files are put back:"
+    nginx -t 2>&1 | sed 's/^/    /' || true
+    if [ -n "$prev" ]; then cp -a "$prev" "$live"; else rm -f "$live"; fi
+    if [ -n "$previnc" ]; then cp -a "$previnc" "$inc"; else rm -f "$inc"; fi
+    exit 1
+  fi
+  ok "$live (valid)${prev:+, the old one is in $prev}"
+
+  if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" != Disabled ] && command -v setsebool >/dev/null 2>&1; then
+    setsebool -P httpd_can_network_connect on && ok "SELinux: httpd_can_network_connect is on"
+  fi
+  if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+    firewall-cmd --permanent --add-service=https >/dev/null && firewall-cmd --reload >/dev/null && ok "firewalld: https is open"
+  fi
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl enable --now nginx >/dev/null 2>&1 || true
+    systemctl reload nginx && ok "nginx reloaded"
+  else
+    warn "no systemd here: start or reload nginx yourself"
+  fi
+  if ss -ltn 2>/dev/null | grep -qE '(^|[^0-9.]):80\s'; then
+    warn "something listens on port 80. Comment out the default server in $nx/nginx.conf."
+  else
+    ok "nothing listens on port 80"
+  fi
+  say "Next"
+  printf '  curl -sS -o /dev/null -w "%%{http_code}\\n" -X POST -H "Authorization: Bearer <token>" -H "content-type: application/json" -d "{}" https://%s/v1/logs   # expect 200 (an empty export)\n' "$host"
+  return_fails
+}
+
+# --- remove ----------------------------------------------------------------------------------
+
+cmd_remove() {
+  need_root
+  require_oci
+  for c in ec-collector ec-clickhouse; do $OCI rm -f "$c" >/dev/null 2>&1 || true; done
+  $OCI network rm "$NET" >/dev/null 2>&1 || true
+  ok "containers dropped. The data in $STATE and the config in $ETC are kept."
+}
+
+case "${1:-}" in
+  install)  cmd_install ;;
+  status)   cmd_status ;;
+  token)    shift; cmd_token "$@" ;;
+  account)  shift; cmd_account "$@" ;;
+  nginx)    cmd_nginx ;;
+  remove)   cmd_remove ;;
+  *) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 2 ;;
+esac

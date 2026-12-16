@@ -1,0 +1,294 @@
+-- Curated views (events.md §9.1). Researchers query ONLY these -- never `otel_logs` or the 4
+-- typed tables directly (enforced in 007_access.sql). Every view here is read-only SQL over the
+-- typed tables; nothing here re-derives a value events.md §6.14 already says is NOT recorded.
+--
+-- events.md's derived-column formulas (§9.1, "Derived columns") are prose, not SQL. Where the
+-- prose leaves a real choice, it's marked `-- TODO` below rather than guessed silently; everything
+-- else follows the formula as literally as ClickHouse SQL allows.
+
+-- requests: one row per request, core columns + the view-only derived columns. `hash_key_id`
+-- (§6.1, the key's OWN id, never the key itself) is deliberately excluded: 007_access.sql grants
+-- every researcher SELECT on this view, and the key id has no research use here (see 007's header
+-- comment for the fuller access-design rationale).
+CREATE VIEW IF NOT EXISTS requests AS
+SELECT
+    r.* EXCEPT (hash_key_id),
+    -- gap_* (§6.4): time since the previous event on the same thread. "Previous" here means the
+    -- latest earlier `at` for the same session_hash+thread_id, which needs a window function
+    -- rather than a join (a request can be preceded by a ping OR a request). `maxOrNull`, not
+    -- `max`: ClickHouse's plain aggregates return the column's type default (1970-01-01) on an
+    -- empty input, not NULL, which would silently report a multi-decade gap for a thread's first
+    -- request instead of "no previous event" -- dateDiff propagates a NULL argument to a NULL
+    -- result.
+    dateDiff('millisecond',
+        (SELECT maxOrNull(at) FROM request_events p WHERE p.session_hash = r.session_hash AND p.thread_id = r.thread_id AND p.at < r.at),
+        r.at) AS gap_prev_start_ms,
+    -- TODO: events.md names "gap_prev_end_ms" as time since the previous event's OWN end (start +
+    -- time.total_ms), not since its start. Left as a correlated subquery on the same shape; a
+    -- window function (`lagInFrame`) would be cheaper at scale once a researcher's query pattern
+    -- is known.
+    dateDiff('millisecond',
+        (SELECT maxOrNull(p.at + INTERVAL p.time_total_ms MILLISECOND) FROM request_events p WHERE p.session_hash = r.session_hash AND p.thread_id = r.thread_id AND p.at < r.at),
+        r.at) AS gap_prev_end_ms,
+    dateDiff('millisecond',
+        (SELECT maxOrNull(at) FROM ping_events pg WHERE pg.session_hash = r.session_hash AND pg.thread_id = r.thread_id AND pg.at < r.at),
+        r.at) AS gap_last_ping_ms,
+    -- reliable: no failed check on this request was fatal.
+    arrayAll(x -> NOT x.fatal, r.acct_failed_checks) AS reliable,
+    -- pipeline_share: booked_preset / (cost.amount + booked_preset). booked_preset is a
+    -- context-guru extra (x_num['booked_preset']), §6.12.
+    r.x_num['booked_preset'] / nullIf(coalesce(r.cost_amount, 0) + r.x_num['booked_preset'], 0) AS pipeline_share
+FROM request_events r;
+
+-- request_shape: body.in/out + tools.decl_known + limit.* + the three derived shape columns.
+CREATE VIEW IF NOT EXISTS request_shape AS
+SELECT
+    r.event_id, r.at, r.session_hash, r.thread_id,
+    r.tools_in_count, r.tools_in_bytes, r.tools_in_media_bytes, r.tools_in_tokens, r.tools_in_max_bytes,
+    r.tools_out_count, r.tools_out_bytes, r.tools_out_media_bytes, r.tools_out_tokens, r.tools_out_max_bytes,
+    r.system_in_count, r.system_in_bytes, r.system_in_media_bytes, r.system_in_tokens, r.system_in_max_bytes,
+    r.system_out_count, r.system_out_bytes, r.system_out_media_bytes, r.system_out_tokens, r.system_out_max_bytes,
+    r.messages_in_count, r.messages_in_bytes, r.messages_in_media_bytes, r.messages_in_tokens, r.messages_in_max_bytes,
+    r.messages_out_count, r.messages_out_bytes, r.messages_out_media_bytes, r.messages_out_tokens, r.messages_out_max_bytes,
+    r.tools_decl_known,
+    r.limit_api_tokens_left_pct, r.limit_api_requests_left_pct,
+    r.limit_sub_5h_util_pct, r.limit_sub_5h_reset_at, r.limit_sub_5h_status,
+    r.limit_sub_7d_util_pct, r.limit_sub_7d_reset_at, r.limit_sub_7d_status,
+    r.limit_budget_used_pct,
+    -- search_tools_sent: declared tool entries with search=true and state in (sent, added). >1 is
+    -- a breach per the spec text (a provider only tolerates one search tool).
+    arrayCount(x -> x.search AND x.state IN ('sent', 'added'), r.tools_decl) AS search_tools_sent,
+    -- TODO: defer_rebuild's exact state-machine ("none/proven/unproven based on tools.decl state
+    -- change vs previous request + cache.phase") needs the PREVIOUS request's tools_decl, which
+    -- this single-row view can't see without a self-join on thread_id ordered by at. Left as a
+    -- window-function placeholder; wire it once there's a real previous-request join pattern
+    -- agreed for this view (same gap as requests.gap_prev_start_ms's self-join, but across an
+    -- array column rather than a scalar).
+    CAST(NULL AS Nullable(String)) AS defer_rebuild,
+    -- defer_turned_off: cg.defer.retries_400 > 0 and no deferred tool later in the thread. The
+    -- "later in the thread" half needs the same cross-request lookahead as defer_rebuild above.
+    -- TODO: same lookahead gap as defer_rebuild.
+    CAST(NULL AS Nullable(Bool)) AS defer_turned_off
+FROM request_events r;
+
+-- cg_requests: every cg.* column, including cg.ka.*.
+CREATE VIEW IF NOT EXISTS cg_requests AS
+SELECT
+    r.event_id, r.at, r.session_hash, r.thread_id,
+    r.cg_mode, r.cg_applied, r.cg_fallback_reason, r.cg_cache_aware, r.cg_preset,
+    r.cg_tokens_before, r.cg_tokens_after, r.cg_frozen_tokens, r.cg_prefix_rewritten,
+    r.cg_saved_gross, r.cg_saved_unique, r.cg_attempted_tokens, r.cg_restored_tokens,
+    r.cg_compaction_point, r.cg_compaction_point_source,
+    r.cg_components,
+    r.cg_sweep_applied_cold, r.cg_sweep_applied_warm, r.cg_sweep_referenced_later,
+    r.cg_sweep_false_ref, r.cg_sweep_false_warm, r.cg_sweep_reapplied, r.cg_sweep_warm_gate,
+    r.cg_sweep_warm_rewrite_tokens,
+    r.cg_expand_calls, r.cg_expand_tokens, r.cg_expand_reverts, r.cg_expand_mismatches, r.cg_expand_by_origin,
+    r.cg_defer_list_tokens, r.cg_defer_loads, r.cg_defer_wrong_guesses, r.cg_defer_searches,
+    r.cg_defer_dropped_searches, r.cg_defer_direct_calls, r.cg_defer_retries_400,
+    r.cg_defer_client_search_disabled, r.cg_defer_probe,
+    r.cg_split_stable_tokens, r.cg_split_tail_hash,
+    r.cg_summary_gate_basis, r.cg_summary_gate_tokens, r.cg_summary_reserve_written,
+    r.cg_summary_reserve_used, r.cg_summary_reserve_age_s, r.cg_summary_refresh,
+    r.cg_ka_wait_cause, r.cg_ka_wait_timeout_ms, r.cg_ka_wake_due_ms, r.cg_ka_open_background,
+    r.cg_ka_open_teammate, r.cg_ka_strategy, r.cg_ka_granted_ttl_s, r.cg_ka_planned_pings,
+    r.cg_ka_planned_offsets_ms, r.cg_ka_held, r.cg_ka_skip_reason,
+    r.cg_ka_cfg_min_prefix_tokens, r.cg_ka_cfg_max_pings, r.cg_ka_cfg_max_body_bytes
+FROM request_events r;
+
+-- List-entry views: one row per list entry, `at`/identity/thread_id joined in via ARRAY JOIN so a
+-- researcher never has to write one themselves.
+
+CREATE VIEW IF NOT EXISTS ops AS
+SELECT r.event_id, r.at, r.session_hash, r.thread_id, o.*
+FROM request_events r ARRAY JOIN acct_ops AS o;
+
+CREATE VIEW IF NOT EXISTS failed_checks AS
+SELECT r.event_id, r.at, r.session_hash, r.thread_id, f.*
+FROM request_events r ARRAY JOIN acct_failed_checks AS f;
+
+CREATE VIEW IF NOT EXISTS cache_effects AS
+SELECT r.event_id, r.at, r.session_hash, r.thread_id, e.*
+FROM request_events r ARRAY JOIN cache_effects AS e;
+
+CREATE VIEW IF NOT EXISTS components AS
+SELECT r.event_id, r.at, r.session_hash, r.thread_id, c.*
+FROM request_events r ARRAY JOIN cg_components AS c;
+
+CREATE VIEW IF NOT EXISTS plugin_calls AS
+SELECT r.event_id, r.at, r.session_hash, r.thread_id, p.*
+FROM request_events r ARRAY JOIN plugins AS p;
+
+CREATE VIEW IF NOT EXISTS tool_decls AS
+SELECT r.event_id, r.at, r.session_hash, r.thread_id, t.*
+FROM request_events r ARRAY JOIN tools_decl AS t;
+
+-- pings: one ping decision + idle_ms + the opening request's model/route.
+--
+-- TODO: "the request that opened its window" is identified by cg.ping.window (a request-side
+-- change id), but request_events carries no cg_ping_window column -- a window is opened by an
+-- ENGINE OPERATION (one of acct_ops/cg_components), not a top-level request field. The two
+-- correlated subqueries below only find the NEAREST earlier request on the same thread, not
+-- necessarily the exact opener -- a placeholder until a real op-level lookup is added; see
+-- ping_windows below for the join that DOES work (keyed off cg.ping.window = the op's own
+-- `change`).
+CREATE VIEW IF NOT EXISTS pings AS
+SELECT
+    p.* EXCEPT (hash_key_id),
+    -- idle_ms: time since the previous ping OR the window-opening request on the same thread,
+    -- whichever is later -- same correlated-subquery shape as requests.gap_last_ping_ms.
+    -- `maxOrNull`, not `max`: an empty match must not fall through as 1970-01-01 (see requests.gap_*
+    -- above for why). The `coalesce(..., epoch)` fallback below is now reached only in the
+    -- pathological case where a ping has NEITHER a previous ping NOR any earlier request at all on
+    -- its thread -- which should never happen for a real keep-alive window (a window is always
+    -- opened by a request) -- kept as a visible sentinel rather than NULL so that impossible case
+    -- is obvious to a researcher instead of silently dropped.
+    dateDiff('millisecond',
+        greatest(
+            coalesce((SELECT maxOrNull(at) FROM ping_events p2 WHERE p2.session_hash = p.session_hash AND p2.thread_id = p.thread_id AND p2.at < p.at), toDateTime64(0, 3)),
+            coalesce((SELECT maxOrNull(at) FROM request_events r WHERE r.session_hash = p.session_hash AND r.thread_id = p.thread_id AND r.at < p.at), toDateTime64(0, 3))
+        ),
+        p.at) AS idle_ms,
+    -- ClickHouse's correlated-subquery support rejects ORDER BY/LIMIT inside one (NOT_IMPLEMENTED,
+    -- confirmed against 25.12); argMax is the aggregate-only equivalent of "latest earlier row".
+    -- nullIf, not the bare argMax: an empty match set returns the column type's default ('', not
+    -- NULL), the same class of bug maxOrNull/minOrNull fix for `idle_ms` above. A real model name
+    -- or provider is never '', so this cannot mask a genuine value.
+    nullIf((SELECT argMax(ra.model_sent, ra.at) FROM request_events ra WHERE ra.session_hash = p.session_hash AND ra.thread_id = p.thread_id AND ra.at < p.at), '') AS opening_model_sent,
+    nullIf((SELECT argMax(rb.route_provider, rb.at) FROM request_events rb WHERE rb.session_hash = p.session_hash AND rb.thread_id = p.thread_id AND rb.at < p.at), '') AS opening_route_provider
+FROM ping_events p;
+
+-- ping_windows: one keep-alive window. Pings are grouped by cg_ping_window FIRST, in the `win`
+-- CTE below, into exactly one row per window -- then that single row is joined to the opening
+-- request and the rescuing request. Joining before aggregating (the earlier shape of this view)
+-- double-counted `sent`/`refused`/`failed`/`total_cost`: the opening-request join matches every
+-- request on the thread, not just the opener, so each ping row joined once per thread-request and
+-- the per-window sums were multiplied by however many requests shared that thread.
+CREATE VIEW IF NOT EXISTS ping_windows AS
+WITH win AS (
+    SELECT
+        cg_ping_window AS window,
+        session_hash, thread_id,
+        countIf(cg_ping_outcome = 'sent') AS sent,
+        countIf(cg_ping_outcome = 'refused') AS refused,
+        countIf(cg_ping_outcome = 'failed') AS failed,
+        sum(cg_ping_cost) AS total_cost,
+        any(cg_ping_currency) AS currency,
+        max(at) AS last_ping_at,
+        maxIf(1, cg_ping_kind = 'manual') > 0 AS manual
+    FROM ping_events
+    GROUP BY cg_ping_window, session_hash, thread_id
+)
+SELECT
+    win.window, win.session_hash, win.thread_id,
+    any(win.sent) AS sent,
+    any(win.refused) AS refused,
+    any(win.failed) AS failed,
+    any(win.total_cost) AS total_cost,
+    any(win.currency) AS currency,
+    any(win.last_ping_at) AS last_ping_at,
+    any(win.manual) AS manual,
+    -- held_bytes: the OPENING request's shape.
+    anyIf(req_open.messages_out_bytes + req_open.tools_out_bytes + req_open.system_out_bytes, req_open.event_id != '') AS held_bytes,
+    -- rescued / rescued tokens: a later request whose acct_ops.change references this window.
+    -- `rescue.change != ''`, not `rescue.at IS NOT NULL`: ClickHouse's default
+    -- `join_use_nulls = 0` fills an unmatched LEFT JOIN's right-side columns with the type
+    -- default, not NULL, so a non-Nullable `DateTime64` column (`rescue.at`) reads as
+    -- 1970-01-01 -- never NULL -- on a genuinely unmatched row, which made `rescued` true for
+    -- every window. `change` is a non-empty id for every real op, so its empty-string default is
+    -- an unambiguous "no match" sentinel.
+    any(rescue.change) != '' AS rescued,
+    if(any(rescue.change) != '', any(rescue.tokens_input), NULL) AS rescued_tokens_input
+FROM win
+LEFT JOIN request_events req_open
+    ON req_open.session_hash = win.session_hash AND req_open.thread_id = win.thread_id
+    -- TODO: "the request that opened its window" needs the op whose `change` == this window id;
+    -- without a materialized `window_opened_by` column, this join cannot select exactly one row.
+    -- Left as a placeholder join (matches on session/thread only, not window) -- a researcher must
+    -- currently resolve this via a manual `ARRAY JOIN acct_ops` on request_events filtered to
+    -- `change = window`.
+LEFT JOIN (
+    SELECT session_hash, thread_id, at, tokens_input, arrayJoin(acct_ops).change AS change
+    FROM request_events
+) rescue ON rescue.change = win.window AND rescue.session_hash = win.session_hash AND rescue.thread_id = win.thread_id
+GROUP BY win.window, win.session_hash, win.thread_id;
+
+-- threads: one row per (session_hash, thread_id): request count, time span, tokens by tier,
+-- cache hit ratio, trigger counts.
+CREATE VIEW IF NOT EXISTS threads AS
+SELECT
+    session_hash, thread_id,
+    count() AS request_count,
+    min(at) AS first_at,
+    max(at) AS last_at,
+    sum(tokens_input) AS tokens_input_total,
+    sum(tokens_cache_read) AS tokens_cache_read_total,
+    sum(tokens_cache_write_5m) AS tokens_cache_write_5m_total,
+    sum(tokens_cache_write_1h) AS tokens_cache_write_1h_total,
+    sum(tokens_output) AS tokens_output_total,
+    sum(tokens_cache_read) / nullIf(sum(tokens_input) + sum(tokens_cache_read), 0) AS cache_hit_ratio,
+    groupArray(trigger_kind) AS trigger_kinds,
+    -- TODO: "trigger counts" is ambiguous between a map (kind -> count) and the raw array above;
+    -- a kind -> count breakdown is more useful for a researcher, left as a separate computed
+    -- column. `sumMap` returns a Tuple(Array, Array) (keys, values), not an actual Map -- wrapped
+    -- with `mapFromArrays` so a researcher gets a real `{'kind': count}` map, not a tuple of
+    -- parallel arrays.
+    mapFromArrays(sumMap([trigger_kind], [toUInt64(1)]).1, sumMap([trigger_kind], [toUInt64(1)]).2) AS trigger_kind_counts
+FROM request_events
+GROUP BY session_hash, thread_id;
+
+-- signals: one client signal + the session's next request, if any. A correlated subquery inside
+-- a JOIN ON is not supported by ClickHouse (confirmed against 25.12, NOT_IMPLEMENTED) -- these are
+-- scalar subqueries in the SELECT list instead, same argMin/argMax-aggregate shape as `pings`.
+CREATE VIEW IF NOT EXISTS signals AS
+SELECT
+    s.* EXCEPT (hash_key_id),
+    -- nullIf: argMin over an empty match set returns '' (the column default), not NULL.
+    nullIf((SELECT argMin(r.event_id, r.at) FROM request_events r WHERE r.session_hash = s.session_hash AND r.at > s.at), '') AS next_request_event_id,
+    -- `minOrNull`, not `min`: no next request must read as NULL, not as 1970-01-01 (see
+    -- requests.gap_* above for the same ClickHouse empty-aggregate default behavior).
+    (SELECT minOrNull(r.at) FROM request_events r WHERE r.session_hash = s.session_hash AND r.at > s.at) AS next_request_at
+FROM signal_events s;
+
+-- gaps: one row per gap in producer.seq, per producer run.
+CREATE VIEW IF NOT EXISTS gaps AS
+WITH ordered AS (
+    SELECT producer_id, producer_run_id, producer_seq,
+           lagInFrame(producer_seq) OVER (PARTITION BY producer_id, producer_run_id ORDER BY producer_seq) AS prev_seq
+    FROM (
+        SELECT producer_id, producer_run_id, producer_seq FROM request_events
+        UNION ALL SELECT producer_id, producer_run_id, producer_seq FROM ping_events
+        UNION ALL SELECT producer_id, producer_run_id, producer_seq FROM signal_events
+        UNION ALL SELECT producer_id, producer_run_id, producer_seq FROM stats_events
+    )
+)
+SELECT
+    producer_id, producer_run_id,
+    prev_seq + 1 AS first_missing_seq,
+    producer_seq - prev_seq - 1 AS missing
+FROM ordered
+WHERE prev_seq IS NOT NULL AND producer_seq - prev_seq > 1;
+
+-- savings: per producer_id/day/currency. Formula (events.md §9.1): total saving =
+-- (booked_preset − call.cost of spend ops) + (booked_keepalive − cg.ping.cost of sent
+-- non-manual pings) + booked_manual + booked_defer.
+--
+-- TODO: this view computes each term it safely can over a single GROUP BY and leaves the rest as
+-- separate named columns rather than silently guessing a combined total:
+--   - `spend_call_cost` sums acct_ops[].call.cost for kind="spend" ops, via arrayFilter/arraySum
+--     over the tuple array (ClickHouse can address a named tuple member inside arraySum without
+--     an unsafe positional index -- `x.call_cost`, `x.kind`).
+--   - `saving_keepalive` needs ping_events (a separate table) joined by session/thread/day; left
+--     out of this single-table aggregate rather than approximated.
+CREATE VIEW IF NOT EXISTS savings AS
+SELECT
+    producer_id,
+    toDate(at) AS day,
+    coalesce(cost_currency, 'USD') AS currency,
+    sum(x_num['booked_preset']) AS booked_preset,
+    sum(arraySum(arrayMap(x -> if(x.kind = 'spend', coalesce(x.call_cost, 0.0), 0.0), acct_ops))) AS spend_call_cost,
+    sum(x_num['booked_preset']) - sum(arraySum(arrayMap(x -> if(x.kind = 'spend', coalesce(x.call_cost, 0.0), 0.0), acct_ops))) AS saving_preset,
+    sum(x_num['booked_manual']) AS saving_manual,
+    sum(x_num['booked_defer']) AS saving_defer
+FROM request_events
+GROUP BY producer_id, day, currency;
