@@ -106,6 +106,11 @@ archcheck-update: ## Rewrite the c1, h1, h3, h6 and m1 indexes and the archcheck
 	go run ./internal/archcheck/cmd/m1index
 	$(MAKE) archcheck-build
 	$(ARCHCHECK) update
+	$(MAKE) archcheck-docs
+
+.PHONY: archcheck-docs
+archcheck-docs: ## Rewrite the table of checks in CONTRIBUTING.md from the check registry
+	go run ./internal/archcheck/cmd/archdocs
 
 .PHONY: lint
 lint: archcheck ## Run go vet, the architecture checks and the gofmt check

@@ -236,6 +236,9 @@ Tier 2 is lean and local. Tier 3 is heavy CI on a schedule. There is no lock.
   without `-race` on the packages the PR changes and on every package that imports them
   (`scripts/ci/affected-packages.sh`). It tests every package when `go.mod`, `go.sum`, a Makefile,
   `ci.yaml` or `internal/testutil` changes. It tests nothing when no Go file changes.
+  `lint-build` reports on every PR. On a docs-only PR it passes in seconds and runs no Go work, and
+  `purego` and `trivy` do not run. The docs-only list is the `paths-ignore` of the `push` trigger in
+  `.github/workflows/ci.yaml`.
 - **Tier 2: the PR owner, on the laptop, once per head.** `scripts/dev/local-tests.sh` runs
   `scripts/dev/tier2-steps.sh`. It runs:
   - the static steps (`vet`, builds, `depguard`), always;
