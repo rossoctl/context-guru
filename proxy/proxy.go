@@ -32,11 +32,13 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/events"
 	acmetrics "github.com/rossoctl/accountant/metrics"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/agent/bob"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
@@ -307,8 +309,8 @@ type Handler struct {
 	staticCheapModel components.Model
 	// sent holds the last body forwarded upstream per session, so a component can put a question to
 	// the request's own model with the bytes the provider's cache was populated from. See
-	// prefixask.go for the bounds and for what happens when one is hit.
-	sent *sentStash
+	// prefixask.go for the askers, and bodystash for the bounds and what happens when one is hit.
+	sent *bodystash.Stash
 	// tracker owns the per-session cached-prefix boundary. Always present: every mode
 	// benefits from reading and recording it in one locked step (the previous
 	// read-then-deferred-write raced between concurrent turns of a session).
@@ -384,6 +386,12 @@ type Handler struct {
 	// writer writes the tracker. See waitcause,
 	// noteWaitBody/finish in dashcapture.go, and dash/capture.go's write().
 	waits *waitcause.Tracker
+	// triggers (Sub-plan C6c) is the structural event stream's own small per-thread history:
+	// trigger.kind's retry/side_call/continuation rules (events.md §6.5.1) need the previous
+	// request's client-body hash, whether the thread ever had tools, and the previous response's
+	// stop_reason — none of which a single body alone can supply. Unrelated to waits above
+	// (different package, different purpose), even though both key on a thread triple.
+	triggers *accrec.TriggerState
 	// scan counts the early wait-cause scan's outcomes (earlyscan.go); scanGate is a test hook that holds
 	// the scan goroutine before it starts, and scanDone one that tells it has finished. Neither affects behaviour.
 	scan     scanStats
@@ -475,7 +483,7 @@ func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opt
 	}
 	h := &Handler{agentFor: agent.ForPath, pipe: pipe, store: st, agg: agg, opts: opts, client: c,
 		tracker: tr, rec: opts.Dashboard, recorder: opts.Record,
-		sent: newSentStash()}
+		sent: bodystash.New()}
 	// The accountant runs on every request, with or without a dashboard (#1451): the dashboard only stores and
 	// shows the Result. The state file is saved only when AccountantState is set, which needs a dashboard database.
 	h.savings = newSavingsTracker()
@@ -530,6 +538,7 @@ func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opt
 	h.startToolDefer()
 	h.threads = thread.New()
 	h.waits = waitcause.New()
+	h.triggers = accrec.NewTriggerState()
 	h.regLim = newAnonLimiter(Limits{RequestsPerMinute: registrationsPerMinute})
 	h.authLim = newAnonLimiter(Limits{RequestsPerMinute: authFailuresPerMinute})
 	h.pwLim = newAnonLimiter(Limits{RequestsPerMinute: passwordAttemptsPerMinute})
@@ -1546,6 +1555,11 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			// The original goes upstream, so no operation of the savings record is on the wire: drop
 			// the record, and the event books no saving.
 			ac.accDrop()
+			// The original IS the forwarded body here (the line above's own comment): accEnd never
+			// ran, so accForwardedRaw would otherwise stay empty and emitEvent's body.out fallback
+			// parse (Sub-plan C6a's known-gap fix) would have nothing to parse. accClient already
+			// holds exactly these bytes (accBegin), so this is not a guess.
+			ac.accForwardedRaw = ac.accClient
 		}
 		body = prep.Body
 		preBody, anchor, tr, added, threadID, threadOf := prep.PreBody, prep.Anchor, prep.Trace, prep.Added, prep.ThreadID, prep.ThreadOf
@@ -2044,33 +2058,46 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 		upStart := time.Now()
 		lastUpStart = upStart
 		resp, err := h.doUpstream(r, up, body)
-		// The upstream refused the effort marker (or its beta): the client must never see that 400.
-		// Send the request without the marker, once, with the client's own headers, and remember it
-		// for the thread. Round 0 only. This runs before deferral's retry: its original has no marker.
-		if round == 0 && eff != nil {
-			var retried bool
-			if resp, err, body, retried = eff.retryRefused(h, r, up, tn.Store, resp, err, body); retried {
-				r.Header, eff = eff.hdr, nil // a keep-alive ping of this thread then sends no beta either
-			}
-		}
-		// Tool deferral changed this request and the provider refused it: the client must never see
-		// that 400 (Claude Code would turn its own search off for the session). Send the request
-		// without deferral, once, before answering. Round 0 only: a later round is the proxy's own.
-		if round == 0 && di != nil {
-			var retried bool
-			resp, err, body, retried = inband.RetryRefused(resp, err, body, inband.Refused{
-				Orig: di.Orig, Search: di.Search,
-				Do:   func(b []byte) (*http.Response, error) { return h.doUpstream(r, up, b) },
-				Book: func(status int, errBody []byte, ok bool) { h.deferRetry(di, status, errBody, ok) },
-			})
-			if retried {
-				// The original declares no search tool of ours: nothing to hold or answer from here on.
-				di, searchOn, respSplice = nil, false, false
-				if eff != nil {
-					// The original is the body from before the marker too, so the marker is gone.
-					eff.retract()
-					r.Header, eff = eff.hdr, nil
+		// The upstream refused the request: the client must never see that 400. lifecycle.Retries
+		// decides which resend comes next (effort marker first, then tool deferral) and this loop
+		// only sends it. Round 0 only: a later round is the proxy's own.
+		//   - Effort: send the body from before the marker, with the client's own headers (no beta),
+		//     and remember the refusal for the thread. A keep-alive ping of this thread then sends
+		//     no beta either.
+		//   - Deferral: Claude Code would turn its own search off for the session on that 400. Send
+		//     the request without deferral, once. Its original has no marker either.
+		if round == 0 && (eff != nil || di != nil) {
+			rs := lifecycle.Retries{Marker: eff != nil, Deferral: di != nil}
+			for {
+				st := 0
+				if err == nil && resp != nil {
+					st = resp.StatusCode
 				}
+				step := rs.Next(st)
+				if step == lifecycle.RetryNone {
+					break
+				}
+				var retried bool
+				switch step {
+				case lifecycle.RetryEffort:
+					if resp, err, body, retried = eff.retryRefused(h, r, up, tn.Store, resp, err, body); retried {
+						r.Header, eff = eff.hdr, nil
+					}
+				case lifecycle.RetryDeferral:
+					resp, err, body, retried = inband.RetryRefused(resp, err, body, inband.Refused{
+						Orig: di.Orig, Search: di.Search,
+						Do:   func(b []byte) (*http.Response, error) { return h.doUpstream(r, up, b) },
+						Book: func(status int, errBody []byte, ok bool) { h.deferRetry(di, status, errBody, ok) },
+					})
+					if retried {
+						// The original declares no search tool of ours: nothing to hold or answer from here on.
+						di, searchOn, respSplice = nil, false, false
+					}
+				}
+				if !retried {
+					break
+				}
+				rs = rs.After(step)
 			}
 		}
 		if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
@@ -2083,7 +2110,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// Ask miss while the mechanism looked switched on.
 			// Per THREAD (#423): a prefix ask reads the last body of ITS thread's conversation.
 			// Both bodies (#414/#431): preBody for CoversSpan, body for Ask's own append.
-			h.sent.put(thread.Key(session, threadID), provider, preBody, body)
+			h.sent.Put(thread.Key(session, threadID), provider, preBody, body)
 		}
 		if err != nil {
 			// LOG it, and record it on the captured row. An upstream failure used to be
@@ -2274,6 +2301,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// it off mid-message.
 		}
 		u, why, ok := responseUsageWhy(cl, resp.Header.Get("Content-Type"), respBody, false)
+		u.Bytes = int64(len(respBody)) // resp.bytes (events.md §6.6): the buffered body's own size
 		if h.savings != nil {
 			u.Thinking = thinkcount.FromBody(resp.Header.Get("Content-Type"), respBody) // issue #1187
 		}
@@ -2579,6 +2607,10 @@ func (h *Handler) streamRecOn(w http.ResponseWriter, resp *http.Response, tee *r
 	// block that was present but rejected stays a dialect finding, whatever the window did.
 	win := sn.bytes()
 	u, why, ok = responseUsageWhy(cl, resp.Header.Get("Content-Type"), win, sn.spliced())
+	// resp.bytes (events.md §6.6): the sniffer's own running total, not the bounded window — it
+	// counts every byte written (sn.write), so this is accurate even when the response is far
+	// larger than sniffMax and win itself holds only the head+tail.
+	u.Bytes = int64(sn.total)
 	{
 		// The request's context carries its logger. A test's hand-built response has no request.
 		ctx := context.Background()
@@ -2734,7 +2766,7 @@ func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
 	caStarted, caCommitted, _, _ := offload.CacheAwareAsyncStats()
 	snap.CacheAwareSummarizerAsyncStarted, snap.CacheAwareSummarizerAsyncCommitted = caStarted, caCommitted
 	snap.CacheAwareSummarizerNoPrefix = offload.CacheAwareSummarizerNoPrefix()
-	snap.PrefixStashOversized = PrefixStashOversized()
+	snap.PrefixStashOversized = bodystash.PrefixStashOversized()
 	snap.CompactionLearnedDisagree = compactionpoint.LearnedDisagreements()
 	snap.CacheAnchorWritten, snap.CacheAnchorNoSlot, snap.CacheAnchorNotFound = apply.CacheAnchorStats()
 	snap.CacheInBandBPMoved, snap.CacheInBandBPNoMark, snap.CacheInBandBPNotFound, snap.CacheInBandBPTooFar =
@@ -2950,7 +2982,7 @@ func copyHeaders(dst, src http.Header) {
 		case "Connection", "Keep-Alive", "Transfer-Encoding", "Content-Length", "Host":
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(k), "x-context-guru-") {
+		if agent.IsOwnHeader(k) {
 			continue
 		}
 		dst[k] = append([]string(nil), vs...)

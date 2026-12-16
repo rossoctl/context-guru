@@ -228,6 +228,11 @@ func TestRecordGivesTheLibraryTheStubbedBodyOfADeferral(t *testing.T) {
 	if !reflect.DeepEqual(rec.Forwarded, stubbed) || reflect.DeepEqual(rec.Forwarded, plain) {
 		t.Error("End must get the body the provider bills (the stub), not the bytes sent")
 	}
+	// events.md §6.5: body.out is the body that went upstream, the full definition, not the
+	// accountant's own billed stub (Sub-plan C6a round-1 review finding).
+	if !reflect.DeepEqual(out.Forwarded, plain) || reflect.DeepEqual(out.Forwarded, stubbed) {
+		t.Error("RecordOut.Forwarded (the events copy) must be the body sent upstream, not the billed stub")
+	}
 	found := false
 	for _, o := range res.Ops {
 		found = found || o.Operator == "context-guru.tooldefer"
@@ -247,6 +252,50 @@ func TestRecordNamesAnUnplacedDeferralAndKeepsTheForwardedBody(t *testing.T) {
 	}
 	if !reflect.DeepEqual(rec.Forwarded, plain) {
 		t.Error("End must get the forwarded body as it was")
+	}
+	if !reflect.DeepEqual(out.Forwarded, plain) {
+		t.Error("RecordOut.Forwarded must be the body as it was too, when nothing was billed differently")
+	}
+}
+
+// Sub-plan C6a (docs/accountant/events-integration-plan.md): Record's caller needs the client's and the
+// forwarded body's own breakpoints kept apart, since a component can add or move a cache mark on the way
+// upstream. The client here marks message 0; the forwarded body strips that mark and marks message 1
+// instead, so ClientBP and ForwardBP must each report a different position, and RecordOut must carry
+// EndRecord's own Client/Forwarded/ClientBP/ForwardBP through unchanged.
+func TestRecordKeepsClientAndForwardBreakpointsApart(t *testing.T) {
+	client := []byte(`{"messages":[` +
+		`{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]},` +
+		`{"role":"user","content":"bye"}]}`)
+	fwd := []byte(`{"messages":[` +
+		`{"role":"user","content":"hi"},` +
+		`{"role":"user","content":[{"type":"text","text":"bye","cache_control":{"type":"ephemeral"}}]}]}`)
+	out, rec, _ := recordWith(t, client, nil, fwd)
+	if len(out.ClientBP) != 1 || out.ClientBP[0].Pos.Index != 0 {
+		t.Fatalf("ClientBP = %+v, want one breakpoint at message 0", out.ClientBP)
+	}
+	if len(out.ForwardBP) != 1 || out.ForwardBP[0].Pos.Index != 1 {
+		t.Fatalf("ForwardBP = %+v, want one breakpoint at message 1", out.ForwardBP)
+	}
+	// billed == forwarded here, so the library's own breakpoints are the forwarded ones.
+	if !reflect.DeepEqual(out.ForwardBP, rec.Breakpoints) {
+		t.Errorf("ForwardBP %+v must match EndRecord's Breakpoints %+v", out.ForwardBP, rec.Breakpoints)
+	}
+	if !reflect.DeepEqual(out.Client, rec.Client) || !reflect.DeepEqual(out.Forwarded, rec.Forwarded) {
+		t.Error("RecordOut's Client/Forwarded must match EndRecord's")
+	}
+}
+
+// When the forwarded bytes equal the client's (the common case, no component changed the body), ClientBP
+// and ForwardBP must be the same list: there is only one parse, so there is only one set of breakpoints.
+func TestRecordGivesTheSameBreakpointsBothWaysWhenForwardedIsUnchanged(t *testing.T) {
+	body := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]}`)
+	out, _, _ := recordWith(t, body, nil, body)
+	if len(out.ClientBP) != 1 || len(out.ForwardBP) != 1 {
+		t.Fatalf("ClientBP = %+v, ForwardBP = %+v, want one breakpoint each", out.ClientBP, out.ForwardBP)
+	}
+	if !reflect.DeepEqual(out.ClientBP, out.ForwardBP) {
+		t.Errorf("ClientBP %+v and ForwardBP %+v must be equal when the body was not changed", out.ClientBP, out.ForwardBP)
 	}
 }
 
@@ -293,7 +342,6 @@ func TestARewriteFromANewSweepCutIsNotChargedToARepeatedFold(t *testing.T) {
 		})
 	}
 }
-
 
 // A panic in the library books no figure, so the ping facts the request read stay for the next request (the
 // library's rule since accountant v0.21.0; the copy dropped them).

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	acmetrics "github.com/rossoctl/accountant/metrics"
+	"github.com/rossoctl/context-guru/agent/claudecode"
 	"github.com/rossoctl/context-guru/components"
 	_ "github.com/rossoctl/context-guru/components/all"
 	"github.com/rossoctl/context-guru/config"
@@ -775,6 +776,12 @@ func Main(hooks Hooks) {
 		InstanceID:  eventsInstanceIDValue,
 		Kind:        "context-guru",
 		Version:     buildinfo.Version,
+		// The Emitter's own Names.BuiltinTools (Sub-plan C6d): decides whether tools.decl[].name
+		// may leave in clear at all. accrec.BuildToolDecls's separate Kind="builtin" check reads
+		// the same underlying list through agent.Client.IsBuiltinTool (agent/rules.go), not this
+		// Config field -- the two decisions share one source (claudecode.BuiltinTools, the only
+		// such list this codebase has today) without sharing a passed-in value.
+		BuiltinTools: claudecode.BuiltinTools,
 	})
 	if err != nil {
 		// Fail open: the event stream is an observability extra, never on the request path, so a

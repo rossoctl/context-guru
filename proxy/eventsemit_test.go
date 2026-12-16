@@ -2,8 +2,11 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +19,7 @@ import (
 	acevents "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/agent/claudecode"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
@@ -69,6 +73,29 @@ func newTestEmitter(t *testing.T) (*acevents.Emitter, *capturingLogger) {
 		t.Fatal(err)
 	}
 	em, err := acevents.New(logger, hasher, producer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em.Close)
+	return em, logger
+}
+
+// newTestEmitterWithBuiltinTools is newTestEmitter plus events.WithNames(Names{BuiltinTools:...}),
+// for a test that needs tools.decl[].name to actually leave in clear the way a real Emitter wired
+// with claudecode.BuiltinTools (eventsexport.go's own WithNames call, via proxyapp/main_run.go's
+// Config.BuiltinTools) would.
+func newTestEmitterWithBuiltinTools(t *testing.T, builtinTools []string) (*acevents.Emitter, *capturingLogger) {
+	t.Helper()
+	logger := &capturingLogger{}
+	hasher, err := acevents.NewHasher(make([]byte, 32), "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	em, err := acevents.New(logger, hasher, producer, acevents.WithNames(acevents.Names{BuiltinTools: builtinTools}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +319,57 @@ func TestEmitEventErrorKind(t *testing.T) {
 	}
 }
 
+// TestEmitEventStopReason (Sub-plan C5): the response's own dialect decides the mapping, and an
+// empty raw stays absent (E4), never guessed as end_turn.
+func TestEmitEventStopReason(t *testing.T) {
+	cases := []struct {
+		name       string
+		provider   string
+		route      string
+		stopReason string
+		want       string // "" = absent
+	}{
+		{"anthropic passthrough", "anthropic", "", "end_turn", "end_turn"},
+		{"openai chat mapped", "openai", "", "stop", "end_turn"},
+		{"openai chat tool_calls", "openai", "", "tool_calls", "tool_use"},
+		{"responses mapped", "openai", "responses", "max_output_tokens", "max_tokens"},
+		{"no terminal reason read", "anthropic", "", "", ""},
+	}
+	for _, tc := range cases {
+		em, logger := newTestEmitter(t)
+		c := openedCapture(em)
+		c.provider, c.route = tc.provider, tc.route
+		c.emitEvent(Usage{StopReason: tc.stopReason}, false)
+		v, ok := attr(onlyRecord(t, logger), "resp.stop_reason")
+		switch {
+		case tc.want == "" && ok:
+			t.Errorf("%s: resp.stop_reason = %q, want absent", tc.name, v.AsString())
+		case tc.want != "" && (!ok || v.AsString() != tc.want):
+			t.Errorf("%s: resp.stop_reason = %v (present %v), want %q", tc.name, v, ok, tc.want)
+		}
+	}
+}
+
+// TestEmitEventSSEBuffered (Sub-plan C5): absent when the request was never streamed
+// (observeSSE never ran), present and accurate once it has.
+func TestEmitEventSSEBuffered(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.emitEvent(Usage{}, false)
+	if _, ok := attr(onlyRecord(t, logger), "resp.sse_buffered"); ok {
+		t.Error("resp.sse_buffered is present, want absent: observeSSE never ran")
+	}
+
+	em2, logger2 := newTestEmitter(t)
+	c2 := openedCapture(em2)
+	c2.observeSSE(12.5, true)
+	c2.emitEvent(Usage{}, false)
+	v, ok := attr(onlyRecord(t, logger2), "resp.sse_buffered")
+	if !ok || !v.AsBool() {
+		t.Errorf("resp.sse_buffered = %v (present %v), want true", v, ok)
+	}
+}
+
 // TestEmitEventOnLeanCaptureCarriesTenantProjectAndClient is the regression test for round-1
 // review findings (both reviewers, independently): with the dashboard off, accCapture built a
 // lean capture that never set tenant/agent/project, so emitEvent silently sent a record missing
@@ -354,6 +432,167 @@ func TestEmitEventUpstreamErrorStatusDashboardOn(t *testing.T) {
 	}
 }
 
+// TestEmitEventStopReasonEndToEnd (Sub-plan C5): a real Anthropic-shaped response's stop_reason
+// reaches the record through the full request path, not only the unit-level emitEvent call.
+func TestEmitEventStopReasonEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"max_tokens",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-stop-reason")
+
+	v, ok := attr(waitOneRecord(t, logger), "resp.stop_reason")
+	if !ok || v.AsString() != "max_tokens" {
+		t.Errorf("resp.stop_reason = %v (present %v), want max_tokens", v, ok)
+	}
+}
+
+// TestEmitEventBodyStructureEndToEnd (Sub-plan C6a): the record's body.in/body.out counts reach the
+// wire from the real client and forwarded bodies accEndNow's Record call already parses, not a
+// second parse in emitEvent. anthropicRequest has 3 messages and no tools or system block.
+func TestEmitEventBodyStructureEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-body-structure")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "body.in.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.in.messages.count = %v (present %v), want 3", v, ok)
+	}
+	if v, ok := attr(r, "body.in.tools.count"); !ok || v.AsInt64() != 0 {
+		t.Errorf("body.in.tools.count = %v (present %v), want 0", v, ok)
+	}
+	if _, ok := attr(r, "body.out.messages.count"); !ok {
+		t.Error(`"body.out.messages.count" is missing: Forwarded must reach the record too`)
+	}
+}
+
+// TestEmitEventMessageShapeEndToEnd (Sub-plan C6b): the H-sourced message-shape breakdown reaches
+// the wire from a real request through the full path, not only the unit-level BuildMessageShape
+// call. anthropicRequest has 2 user messages (one plain text, one tool_result) and one assistant
+// message with one tool_use.
+func TestEmitEventMessageShapeEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-message-shape")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "body.in.msg.user"); !ok || v.AsInt64() != 2 {
+		t.Errorf("body.in.msg.user = %v (present %v), want 2", v, ok)
+	}
+	if v, ok := attr(r, "body.in.msg.assistant"); !ok || v.AsInt64() != 1 {
+		t.Errorf("body.in.msg.assistant = %v (present %v), want 1", v, ok)
+	}
+	if v, ok := attr(r, "body.in.blk.tool_use"); !ok || v.AsInt64() != 1 {
+		t.Errorf("body.in.blk.tool_use = %v (present %v), want 1", v, ok)
+	}
+	if v, ok := attr(r, "body.in.blk.tool_result"); !ok || v.AsInt64() != 1 {
+		t.Errorf("body.in.blk.tool_result = %v (present %v), want 1", v, ok)
+	}
+	if v, ok := attr(r, "body.in.tool_result.bytes"); !ok || v.AsInt64() != int64(len(bigToolOutput())) {
+		t.Errorf("body.in.tool_result.bytes = %v (present %v), want %d", v, ok, len(bigToolOutput()))
+	}
+	if _, ok := attr(r, "body.out.msg.user"); !ok {
+		t.Error(`"body.out.msg.user" is missing: the forwarded body's own shape must reach the record too`)
+	}
+}
+
+// TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded (Sub-plan C6b, round-1
+// review fix) isolates the Shape group's own absence rule from the A-sourced count fix below: with
+// accForwardedRaw left nil (its state right after accBegin, before anything sets it) and accReq
+// still non-nil (so the known-gap fallback below does not fire), StructureOut.Shape is genuinely
+// absent (Parsed=false, which the events module encodes as nothing at all). A real drop no longer
+// reaches emitEvent in quite this shape — proxy.go/accountant_wire.go now always set
+// accForwardedRaw and nil accReq together — see
+// TestEmitEventBodyCountsOnADroppedRecordAreNotAFalseZero for that case.
+func TestEmitEventMessageShapeDroppedRecordKeepsClientShapeButNotForwarded(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.accClient = anthropicRequest("claude-3") // accBegin's own precondition: set whenever accMeta is
+	// accForwardedRaw left nil: accEndNow never ran, as on a drop
+
+	c.emitEvent(Usage{}, false)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "body.in.msg.user"); !ok || v.AsInt64() != 2 {
+		t.Errorf("body.in.msg.user = %v (present %v), want 2 (accClient is always set once accMeta is)", v, ok)
+	}
+	if _, ok := attr(r, "body.out.msg.user"); ok {
+		t.Error(`"body.out.msg.user" is present with no forwarded body captured, want absent`)
+	}
+}
+
+// TestEmitEventBodyCountsOnADroppedRecordAreNotAFalseZero is the fix for the known gap C6a/C6d
+// left documented in docs/data-dependence/features/events-stream.md: a record dropped before
+// accEndNow completed (accReq back to nil via accDrop) used to send body.in/body.out.*.count as a
+// false 0 (accClientBody/accForwardedBody never left the zero value), reading as "the body was
+// empty" rather than "never captured". emitEvent now falls back to re-parsing accClient/
+// accForwardedRaw itself (accrec.FallbackBody) whenever accReq is nil, giving the real counts
+// instead.
+func TestEmitEventBodyCountsOnADroppedRecordAreNotAFalseZero(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.savings = newSavingsTracker()
+	c.accClient = anthropicRequest("claude-3") // 3 messages, no tools (TestEmitEventBodyStructureEndToEnd)
+	c.accForwardedRaw = c.accClient            // the fail-open guarantee: the original went upstream unchanged
+	c.accDrop()                                // the real drop path: nils accReq, leaves accClientBody/accForwardedBody zero
+
+	c.emitEvent(Usage{}, false)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "body.in.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.in.messages.count = %v (present %v), want 3, not a false 0", v, ok)
+	}
+	if v, ok := attr(r, "body.out.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.out.messages.count = %v (present %v), want 3, not a false 0", v, ok)
+	}
+}
+
+// TestEmitEventBodyCountsOnADroppedRecordWithNoForwardedRawStayZero: a drop where accForwardedRaw
+// itself was never captured either (accBegin ran, but neither known drop site's fix applies — a
+// defensive case, not one this host's own call sites reach today) gives body.out's real zero value,
+// not a panic: accrec.FallbackBody of a nil/empty raw returns the zero Body, same as the caller
+// already had.
+func TestEmitEventBodyCountsOnADroppedRecordWithNoForwardedRawStayZero(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	c := openedCapture(em)
+	c.savings = newSavingsTracker()
+	c.accClient = anthropicRequest("claude-3")
+	c.accDrop()
+
+	c.emitEvent(Usage{}, false)
+
+	r := onlyRecord(t, logger)
+	if v, ok := attr(r, "body.in.messages.count"); !ok || v.AsInt64() != 3 {
+		t.Errorf("body.in.messages.count = %v (present %v), want 3, not a false 0", v, ok)
+	}
+	if v, ok := attr(r, "body.out.messages.count"); !ok || v.AsInt64() != 0 {
+		t.Errorf("body.out.messages.count = %v (present %v), want a real 0 (no forwarded raw captured at all)", v, ok)
+	}
+}
+
 // TestEmitEventRateLimitedDashboardOff: an upstream 429 on the dashboard-off path
 // (finishAccountant) sends a record with resp.error_kind rate_limited.
 func TestEmitEventRateLimitedDashboardOff(t *testing.T) {
@@ -389,5 +628,378 @@ func TestEmitEventUpstreamRefusedDashboardOff(t *testing.T) {
 	}
 	if v, ok := attr(r, "resp.error_kind"); !ok || v.AsString() != "upstream_refused" {
 		t.Errorf("resp.error_kind = %v (present %v), want upstream_refused", v, ok)
+	}
+}
+
+// TestEmitEventTriggerToolResultEndToEnd (Sub-plan C6c): a real request through the full
+// pipeline, whose body's own last message is a pure tool_result (anthropicRequest's own shape:
+// an assistant tool_use followed by a user message holding only that call's tool_result), reaches
+// the record as trigger.kind=tool_result/trigger.basis=structure.
+func TestEmitEventTriggerToolResultEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-trigger")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "trigger.kind"); !ok || v.AsString() != "tool_result" {
+		t.Errorf("trigger.kind = %v (present %v), want tool_result", v, ok)
+	}
+	if v, ok := attr(r, "trigger.basis"); !ok || v.AsString() != "structure" {
+		t.Errorf("trigger.basis = %v (present %v), want structure", v, ok)
+	}
+}
+
+// TestEmitEventTriggerRetryOnIdenticalBody (Sub-plan C6c): the exact same body sent twice on the
+// same thread is a retry on the second request (events.md §6.5.1's structural retry clause: "the
+// client body hash equals the previous request's in the thread").
+func TestEmitEventTriggerRetryOnIdenticalBody(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-trigger-retry")
+	testutil.WaitForState(t, "first accountant.request record",
+		func() bool { return len(logger.all()) >= 1 },
+		func() string { return "waiting for emitEvent" })
+	accPost(t, h, "sess-events-trigger-retry")
+	testutil.WaitForState(t, "second accountant.request record",
+		func() bool { return len(logger.all()) >= 2 },
+		func() string { return "waiting for emitEvent" })
+
+	recs := logger.all()
+	if len(recs) != 2 {
+		t.Fatalf("got %d emitted records, want 2", len(recs))
+	}
+	if v, ok := attr(recs[0], "trigger.kind"); !ok || v.AsString() == "retry" {
+		t.Errorf("first request trigger.kind = %v, want anything but retry (no previous request yet)", v)
+	}
+	if v, ok := attr(recs[1], "trigger.kind"); !ok || v.AsString() != "retry" {
+		t.Errorf("second request trigger.kind = %v (present %v), want retry (identical body, same thread)", v, ok)
+	}
+	if v, ok := attr(recs[1], "trigger.basis"); !ok || v.AsString() != "structure" {
+		t.Errorf("second request trigger.basis = %v (present %v), want structure", v, ok)
+	}
+}
+
+// TestEmitEventToolDeclsEndToEnd (Sub-plan C6d): a real request whose client body declares a
+// builtin tool (Bash, allowlisted via claudecode.BuiltinTools) and a custom one reaches the
+// record with tools.decl_known=true and a tools.decl list naming the builtin tool in clear.
+func TestEmitEventToolDeclsEndToEnd(t *testing.T) {
+	em, logger := newTestEmitterWithBuiltinTools(t, claudecode.BuiltinTools)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	body := `{"model":"claude-3","max_tokens":64,"tools":[
+		{"name":"Bash","input_schema":{"type":"object"}},
+		{"name":"my_custom_tool","input_schema":{"type":"object"}}
+	],"messages":[{"role":"user","content":"please run the tests"}]}`
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/anthropic/v1/messages", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-context-guru-session", "sess-events-tooldecl")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "tools.decl_known"); !ok || !v.AsBool() {
+		t.Errorf("tools.decl_known = %v (present %v), want true", v, ok)
+	}
+	v, ok := attr(r, "tools.decl")
+	if !ok {
+		t.Fatal(`"tools.decl" is missing`)
+	}
+	var decls []map[string]any
+	if err := json.Unmarshal([]byte(v.AsString()), &decls); err != nil {
+		t.Fatalf("tools.decl is not valid JSON: %v (%s)", err, v.AsString())
+	}
+	var sawBash bool
+	for _, d := range decls {
+		if d["name"] == "Bash" {
+			sawBash = true
+			if d["kind"] != "builtin" || d["state"] != "sent" {
+				t.Errorf("Bash decl = %+v, want kind=builtin state=sent", d)
+			}
+		}
+		if _, hasName := d["name"]; hasName && d["name"] == "my_custom_tool" {
+			t.Error("my_custom_tool's name leaked in clear: a non-allowlisted name must stay absent")
+		}
+	}
+	if !sawBash {
+		t.Errorf("tools.decl = %+v, want an entry named Bash", decls)
+	}
+}
+
+// TestEmitEventTokenCountsEndToEnd (Sub-plan C7): a real request's record carries an estimate of
+// each §6.5 section's tokens on both bodies, plus tokens_basis="estimate" on each.
+func TestEmitEventTokenCountsEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	body := `{"model":"claude-3","max_tokens":64,"tools":[{"name":"Bash","input_schema":{"type":"object"}}],
+		"system":"be helpful","messages":[{"role":"user","content":"please run the tests"}]}`
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/anthropic/v1/messages", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-context-guru-session", "sess-events-tokens")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "body.in.tokens_basis"); !ok || v.AsString() != "estimate" {
+		t.Errorf("body.in.tokens_basis = %v (present %v), want estimate", v, ok)
+	}
+	if v, ok := attr(r, "body.out.tokens_basis"); !ok || v.AsString() != "estimate" {
+		t.Errorf("body.out.tokens_basis = %v (present %v), want estimate", v, ok)
+	}
+	if v, ok := attr(r, "body.in.tools.tokens"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("body.in.tools.tokens = %v (present %v), want a positive count", v, ok)
+	}
+	if v, ok := attr(r, "body.in.system.tokens"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("body.in.system.tokens = %v (present %v), want a positive count", v, ok)
+	}
+	if v, ok := attr(r, "body.in.messages.tokens"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("body.in.messages.tokens = %v (present %v), want a positive count", v, ok)
+	}
+	if v, ok := attr(r, "body.out.messages.tokens"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("body.out.messages.tokens = %v (present %v), want a positive count", v, ok)
+	}
+}
+
+// TestEmitEventToolUseByEndToEnd (Sub-plan C8): a response that calls two tools, one of them
+// twice, reaches the record with resp.tool_use_by counting each by name.
+func TestEmitEventToolUseByEndToEnd(t *testing.T) {
+	em, logger := newTestEmitterWithBuiltinTools(t, claudecode.BuiltinTools)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant","content":[
+		  {"type":"tool_use","id":"tu_1","name":"Read","input":{}},
+		  {"type":"tool_use","id":"tu_2","name":"Bash","input":{}},
+		  {"type":"tool_use","id":"tu_3","name":"Bash","input":{}}
+		],"stop_reason":"tool_use",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-tool-use-by")
+
+	r := waitOneRecord(t, logger)
+	v, ok := attr(r, "resp.tool_use_by")
+	if !ok {
+		t.Fatal(`"resp.tool_use_by" is missing`)
+	}
+	var by map[string]int
+	if err := json.Unmarshal([]byte(v.AsString()), &by); err != nil {
+		t.Fatalf("resp.tool_use_by is not valid JSON: %v (%s)", err, v.AsString())
+	}
+	if by["Read"] != 1 || by["Bash"] != 2 {
+		t.Errorf("resp.tool_use_by = %+v, want Read=1 Bash=2", by)
+	}
+}
+
+// TestEmitEventTokensCostEndToEnd (Sub-plan C9): a real request's record carries tokens.output
+// always, and tokens.reasoning only when the provider reported a thinking-token count.
+func TestEmitEventTokensCostEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant","content":[
+		  {"type":"thinking","thinking":"...","signature":"sig-1"},
+		  {"type":"text","text":"ok"}
+		],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":56,
+		    "output_tokens_details":{"thinking_tokens":21}}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-tokens-cost")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "tokens.output"); !ok || v.AsInt64() != 56 {
+		t.Errorf("tokens.output = %v (present %v), want 56", v, ok)
+	}
+	if v, ok := attr(r, "tokens.reasoning"); !ok || v.AsInt64() != 21 {
+		t.Errorf("tokens.reasoning = %v (present %v), want 21", v, ok)
+	}
+}
+
+// TestEmitEventTokensCostReasoningAbsentWithoutThinking (Sub-plan C9): tokens.reasoning stays
+// absent, not a guessed 0, when the provider reports no thinking-token count at all.
+func TestEmitEventTokensCostReasoningAbsentWithoutThinking(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-tokens-cost-no-thinking")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "tokens.output"); !ok || v.AsInt64() != 34 {
+		t.Errorf("tokens.output = %v (present %v), want 34", v, ok)
+	}
+	if v, ok := attr(r, "tokens.reasoning"); ok {
+		t.Errorf("tokens.reasoning = %v, want absent when the provider reports no thinking tokens", v)
+	}
+}
+
+// TestEmitEventCostEndToEnd (Sub-plan C10): a real priced request's record carries cost.amount,
+// cost.estimated, cost.source and cost.currency. accHandlerOpts' fixedPricer has no SourcedPricer
+// capability, so cost.provenance is honestly absent here (see
+// TestEmitEventCostProvenanceFromPriceSource for a Pricer that does have one).
+func TestEmitEventCostEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-cost")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "cost.amount"); !ok || v.AsFloat64() <= 0 {
+		t.Errorf("cost.amount = %v (present %v), want a positive figure", v, ok)
+	}
+	if _, ok := attr(r, "cost.estimated"); !ok {
+		t.Error(`"cost.estimated" is missing, want a real bool once a price was found`)
+	}
+	if v, ok := attr(r, "cost.source"); !ok || v.AsString() != "modelled" {
+		t.Errorf("cost.source = %v (present %v), want \"modelled\"", v, ok)
+	}
+	if v, ok := attr(r, "cost.currency"); !ok || v.AsString() != "usd" {
+		t.Errorf("cost.currency = %v (present %v), want \"usd\"", v, ok)
+	}
+	if v, ok := attr(r, "cost.provenance"); ok {
+		t.Errorf("cost.provenance = %v, want absent: fixedPricer has no SourcedPricer capability", v)
+	}
+	if v, ok := attr(r, "cost.refused"); ok {
+		t.Errorf("cost.refused = %v, want absent: nothing here refuses a cost figure", v)
+	}
+}
+
+// sourcedFixedPricer is fixedPricer plus a fixed SourcedPricer answer, so a test can assert
+// cost.provenance actually reaches the wire from a Pricer that has an opinion.
+type sourcedFixedPricer struct{ fixedPricer }
+
+func (sourcedFixedPricer) PriceProvenance() string { return "configured" }
+
+// TestEmitEventCostProvenanceFromPriceSource (Sub-plan C10): cost.provenance reaches the wire
+// when the configured Pricer implements modelinfo.SourcedPricer.
+func TestEmitEventCostProvenanceFromPriceSource(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) {
+		o.Events = em
+		o.Prices = sourcedFixedPricer{}
+	})
+
+	accPost(t, h, "sess-events-cost-provenance")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "cost.provenance"); !ok || v.AsString() != "configured" {
+		t.Errorf("cost.provenance = %v (present %v), want \"configured\"", v, ok)
+	}
+}
+
+// TestEmitEventResponseBlocksEndToEnd (gap 3 fix): a real buffered response with a thinking block
+// carries resp.bytes (the body's own size) and resp.blk.thinking (one, the thinking block) on the
+// wire.
+func TestEmitEventResponseBlocksEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	body := `{"id":"msg_1","type":"message","role":"assistant","content":[
+	  {"type":"thinking","thinking":"...","signature":"sig-1"},
+	  {"type":"text","text":"ok"}
+	],"stop_reason":"end_turn",
+	  "usage":{"input_tokens":12,"output_tokens":56,
+	    "output_tokens_details":{"thinking_tokens":21}}}`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-response-blocks")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "resp.bytes"); !ok || v.AsInt64() != int64(len(body)) {
+		t.Errorf("resp.bytes = %v (present %v), want %d", v, ok, len(body))
+	}
+	if v, ok := attr(r, "resp.blk.thinking"); !ok || v.AsInt64() != 1 {
+		t.Errorf("resp.blk.thinking = %v (present %v), want 1", v, ok)
+	}
+}
+
+// TestEmitEventResponseBlocksThinkingRealZeroWithoutThinkingBlock: a plain response with no
+// thinking block carries resp.blk.thinking = 0, a real zero, not absent.
+func TestEmitEventResponseBlocksThinkingRealZeroWithoutThinkingBlock(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-response-blocks-no-thinking")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "resp.blk.thinking"); !ok || v.AsInt64() != 0 {
+		t.Errorf("resp.blk.thinking = %v (present %v), want a real 0", v, ok)
+	}
+	if v, ok := attr(r, "resp.bytes"); !ok || v.AsInt64() <= 0 {
+		t.Errorf("resp.bytes = %v (present %v), want a positive byte count", v, ok)
 	}
 }

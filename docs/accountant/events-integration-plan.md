@@ -3,7 +3,8 @@
 Plan for wiring `accountant/events` (see accountant's `docs/events/events.md`, and
 `docs/events/implementation-plan.md`, Phase 3) into context-guru. `go.mod` pins
 `github.com/rossoctl/accountant v0.19.0`, which carries the `events` module. Sub-plans A and B are
-merged; Sub-plan C is underway, split into stacked PRs (C1-C4); Sub-plan D has not started.
+merged; Sub-plan C is underway, split into stacked PRs (C1-C10 built, C11-C12 scoped below but not
+started); Sub-plan D has not started.
 
 ## Pre-existing assets this plan reuses
 
@@ -57,7 +58,8 @@ decision (keep for a future view-side consumer, or remove) once C is done.
 
 ## Sub-plan C — HostFacts fill, Ping, Signal
 
-Split into 4 stacked PRs rather than one, to keep each review small:
+Split into stacked PRs rather than one, to keep each review small (C1-C10 built, C11-C12 scoped
+below but not started):
 
 - [x] **C1 — wiring** (rossoctl/context-guru#1707, approved round 1, zero findings, no behavior
       change). Threads `events.Emitter` through `proxy.Options`/`capture`/the lean
@@ -90,10 +92,218 @@ Split into 4 stacked PRs rather than one, to keep each review small:
         no value that fits it (not in scope; left out deliberately, not an oversight).
   - [ ] No ping is ever sent with `outcome: refused`: no call site reports a refusal decision yet.
   - [ ] `Client`/`Forwarded` body fingerprints, `ClientBP`/`ForwardBP`, `Ops`, request structure,
-        trigger, tool declarations, `resp.stop_reason`/blocks, cost, cache-host, ops-host, the CG
+        trigger, tool declarations, response blocks, cost, cache-host, ops-host, the CG
         engine group and plugins are still unfilled on `HostFacts` — left for a later sub-plan.
+        (`resp.stop_reason` was filled by C5, below.)
   - [ ] `Emitter.ForgetThread` is never called; the emitter's own per-thread LRU cap bounds memory,
         so this is a minor, not urgent, follow-up.
+
+- [x] **C5 — `resp.stop_reason`/`resp.sse_buffered`** (rossoctl/context-guru#1718). Two more §6.6
+      fields, both already sitting on data the request path tracks for other reasons:
+      `usage.StopReason` (the provider's own raw terminal-reason text, already read for the
+      dashboard row and `waitcause`) and `capture.sseBuffered` (already read for the dashboard
+      row, `observeSSE`). New `accrec.StopReasonKind(wire, raw)` (`accrec/eventresponse.go`) maps
+      each dialect's own vocabulary onto §6.6's enum: Anthropic Messages (and Bedrock/Vertex,
+      which relay an Anthropic-shaped body) already speaks it, so it passes through unmapped;
+      OpenAI Chat Completions' `finish_reason` and Responses' `incomplete_details.reason` each get
+      a small lookup table. `wire` is `schema.WireFor(c.provider, c.route)`, the same dialect call
+      every other reader on the request path makes. `resp.sse_buffered` needed a new `sseObserved`
+      flag on `capture`, since `observeSSE` runs only on the dashboard capture and the field's
+      own zero value (`false`) would otherwise read as "sent unbuffered" rather than "never
+      streamed" (E4) when the dashboard is off.
+
+- [x] **C6a — body structure, A-sourced (§6.5 count/bytes/media_bytes/max_bytes, breakpoints,
+      prefix_at_breakpoints, common_prefix)** (rossoctl/context-guru#1720). The one real blocker
+      checked before scoping C6 ("can `accountant.Body` be read back out of `accrec.Recorder`, or
+      does it need a second parse?") resolved in the easy direction: `Recorder.Record` already
+      calls `End`, which already builds `Client`/`Forwarded accountant.Body` and each body's own
+      breakpoints (`accwire.For(...).Parse`) to do the envelope diff and the cache facts — it just
+      threw the result away after using it. Widened `EndRecord` (`ClientBP`/`ForwardBP`, kept apart
+      from each other since a component can add or strip a cache mark on the way upstream) and
+      `RecordOut` to carry it through; `accEndNow` stores it on `capture`; `emitEvent` passes it
+      straight into `events.Request.Client`/`Forwarded`/`ClientBP`/`ForwardBP`. No new parsing: the
+      module itself derives every A and A→M field (count/bytes/media_bytes/max_bytes per section,
+      the breakpoint list, `prefix_at_breakpoints`, `common_prefix` from its own per-thread memory)
+      from these four values alone (`events/structure.go`). The H-sourced pieces below are not
+      touched by this PR.
+
+      Round-1 review (both reviewers) caught a real bug: `Record` passes `End` the body the
+      accountant **bills**, not the body that was **sent** — under tool deferral these differ (the
+      billed copy is a stub of the deferred definition), so `body.out` would have reported the
+      stub's size, contrary to events.md §6.5's own definition. Fixed: `Record` now parses the real
+      sent bytes separately for the events copy, only on the (rare) path where billed and sent
+      differ; the common case still reuses `End`'s one parse, no second cost. One reviewer also
+      flagged, as a real but accepted gap: a record dropped before `accEndNow` ran (a pipeline
+      panic) still sends `body.in`/`body.out` counts of 0, which should read as "unknown," not
+      "empty" — the events module has no presence flag a host can set for this (unlike
+      `UsagePresent`), so a real fix needs an accountant module change. Named in the data-dependence
+      row rather than fixed here; this was already true of every record before this PR (Client/
+      Forwarded were always the zero value), so C6a narrows the gap to one path instead of closing
+      it.
+
+- [x] **C6b — message shape, H-sourced (§6.5 `StructureIn`/`StructureOut.Shape`: `msg.user`/
+      `.assistant`, `blk.text`/`.tool_use`/`.tool_result`/`.thinking`, `blk.image.*`/`.document.*`,
+      `tool_result.bytes`/`.max_bytes`, `opaque_bytes`)** (rossoctl/context-guru#1724). A real new
+      parse of the client/forwarded body: `respfacts`/`schema` had no existing block-shape counter
+      for a *request* body (only for a response body), and it is provider-shaped, so
+      `accrec.BuildMessageShape(wire, raw)` (`accrec/eventshape.go`) dispatches on `schema.WireFor`'s
+      own three values — Anthropic Messages (default case, also Bedrock/Vertex/gateway/other, which
+      relay an Anthropic-shaped body) walks typed content blocks; Chat Completions walks content
+      parts plus the sibling `tool_calls` array and `role:"tool"` messages; Responses walks input
+      items (a message item's own parts, or a flat `function_call`/`function_call_output`/
+      `reasoning` item). `events.MessageShape.Parsed` gates each side of this group off independently
+      when that side's body has no transcript array to walk (E4): `accBegin` sets `accClient` in the
+      same statement as `accMeta` (the field `emitEvent`'s own guard requires), so `body.in`'s shape
+      is present and real on every record the stream sends, including one dropped before
+      `accEndNow` ran; `body.out`'s shape, built from `accForwardedRaw`, alone comes out genuinely
+      absent on such a drop, not a false zero, since `BuildMessageShape` on a nil/empty body never
+      sets `Parsed`. Needed one new field on `capture`, `accForwardedRaw` (the raw bytes
+      sent upstream, since the body-shape parse needs the real JSON text, not the hashed
+      `accountant.Body` C6a already carries) alongside the existing `accClient`. Per-section
+      `tokens`/`tokens_basis` are not in this PR: context-guru keeps no per-section token count
+      today (only the response's billed usage), so filling them would mean a byte-based estimate,
+      a separate design decision — left absent (E4) rather than guessed.
+
+- [x] **C6c — trigger, kind and basis only (§6.5.1 `trigger.kind`/`trigger.basis`)**
+      (rossoctl/context-guru#1727, stacked on C6b). Applies events.md's first-match-wins rule table.
+      `retry`/`subagent_start`/`compaction` reuse host-known facts with zero new parsing
+      (`c.hasInherit`, `c.accMeta.Compaction`, and `accountant.Body.Pos`'s own last cumulative hash,
+      already built by C6a's `Record` call — no new hash). `background`/`teammate` reuse
+      `waitcause`'s own marker regexes, exported as `waitcause.TeammateMarker`/
+      `BackgroundFinishMarker` rather than duplicated: `classifyWake`'s own coarser
+      WakeTeammate/WakeBackground classification folds in a "last substantive entry" and a
+      tool_result/text priority order trigger.kind's own table does not share, so this reads only
+      the two pure text matches, not classifyWake's own verdict. `tool_result`/`user_prompt`/
+      `mixed`/`side_call`/`continuation`'s prefill clause are read straight off the raw body
+      (`accrec.BuildTriggerInput`'s own `lastEntryShape`, reusing C6b's per-dialect block
+      functions against a throwaway `MessageShape` for one entry instead of the whole transcript).
+      `side_call`'s "a thread that had tools" clause and `continuation`'s "previous response
+      stopped with pause_turn/max_tokens" clause need the small per-thread history C6c adds:
+      `accrec.TriggerState`, a new tracker (same prune policy as `waitcause.Tracker`, unrelated to
+      it otherwise) holding, per thread, the previous client-body hash, whether the thread ever
+      carried a tool declaration, and the previous response's own stop_reason. `trigger.basis` for
+      `compaction` encodes as `other` (events.md's own Basis column says "as the host knows it,"
+      which fits none of `structure`/`header`/`heuristic`). The client's own retry-count header is
+      never read today (no such header exists in this codebase); the retry rule's OR clause still
+      holds through the body-hash clause alone. `trigger.tool_results_by`/`.tool_errors`/
+      `.tool_result_bytes`/`.parallel` need a tool KEY (§6.5.2: the allowlisted name, else
+      `id_hash` of the full declaration) to key the map by — that needs `tools.decl`, C6d below —
+      so this PR leaves all four absent rather than build a map keyed by raw, unresolved names.
+      Two round-1 review notes worth stating in plain words, not fixed in code (both named by
+      the PR as accepted, since fixing either needs a bigger change than this sub-plan's scope):
+      `subagent_start`/`side_call` mean "the first request of a thread `c.hasInherit` marked
+      inherited" on this host, which is broader than a literal subagent — a Claude Code title or
+      summary call (a side thread whose content mass inherits the main thread) reads
+      `subagent_start`, not `side_call`, since `side_call` only ever fires on the SAME thread that
+      earlier had tools, and a fresh side thread never has. And `TriggerState`'s history updates
+      (the body hash, `hadTools`, `stop_reason`) run in `emitEvent`, at request END, not start;
+      two requests of one thread can arrive out of order (`accEnd`'s own comment: "usual, not
+      guaranteed"), so under that overlap a retry label or a continuation stop-reason can rarely
+      attach to the wrong request. The field is a heuristic enum on a stream that is off by
+      default; accepted.
+
+- [x] **C6d — tool declarations (§6.5.2), and trigger's tool-keyed fields**
+      (rossoctl/context-guru#1730, stacked on C6c). `accrec.BuildToolDecls` reads the client body's
+      own `tools` array, in order, then the forwarded body's for any entry the client did not name
+      (state `added`); `kind`/`search` go through `agent.Client.IsBuiltinTool`/`IsToolSearch`
+      (the latter new, agent/rules.go) and `tooldefer`'s own search-tool names, never a guessed
+      string. `BuildTriggerInput` now also fills `trigger.tool_results_by`/`.tool_errors`/
+      `.tool_result_bytes`/`.parallel` (left absent by C6c), walking the trailing RUN of result
+      entries ending at the last one (several consecutive entries on Chat/Responses, one per
+      call_id; one entry on Anthropic) rather than a single fixed index, since a parallel turn's
+      results span more than one transcript entry on two of the three wires.
+- [x] **C7 — per-section tokens and tokens_basis (§6.5)** (rossoctl/context-guru#1744, stacked on
+      C6d). `accrec.BuildTokenCounts` estimates each body's tools/system/messages tokens with this
+      repo's own tokenizer (`internal/tokens.Count`), over the SAME section split the A-sourced
+      byte counts use (a new exported `accwire.Wire.Sections`, reusing `scan` rather than a second
+      guess at the boundary). `tokens_basis` is always `estimate`; this host makes no provider
+      token-count call on the request path.
+- [x] **C8 — `resp.tool_use_by` (§6.6)** (rossoctl/context-guru#1745, stacked on C7).
+      `accrec.BuildToolUseBy` counts `Usage.ToolUseNames`, the response's own tool-call names
+      already read off the same (possibly sniffed, not exhaustive) response bytes `resp.stop_reason`
+      comes from — computed independently by the keep-alive wait-cause tracker
+      (`waitcause.ClassifyWaitingFor`), not by `emitEvent` itself. `resp.bytes`/`resp.blk.text`/
+      `.thinking` stay absent: they need a read of the full response body, which this host does not
+      keep (a streamed response is never fully buffered) — left for a later sub-plan.
+- [x] **C9 — `tokens.output`/`tokens.reasoning` (§6.7 H fields, the token half only)**
+      (rossoctl/context-guru#1746, stacked on C8). `accrec.BuildTokensCost` fills
+      `tokens.output` always from `Usage.Output`, and `tokens.reasoning` only when the provider
+      itself reported a thinking-token count (`Usage.Thinking.HasTokens`, the same table
+      `thinkcount` already keeps to price a returned thinking block at its own count). Both are
+      filled only when `usageOK`, matching `req.Usage`/`req.UsagePresent`'s own gate. `cost.*` (the
+      money figures) is explicitly out of scope here — see C10 below.
+- [x] **C10 — `cost.amount`/`.estimated`/`.source`/`.provenance`/`.currency` (§6.7's money fields)**
+      (rossoctl/context-guru#1747, stacked on C9). The mapping decision (discussed before any
+      code): `cost.source` is always `"modelled"` — nothing anywhere in context-guru ever reads a
+      literal dollar figure off a gateway's own response, every cost everywhere is computed from
+      token counts against a rate table, so there is no `"gateway"` source to tell apart from it.
+      `cost.provenance` maps onto the three real `modelinfo.Pricer` sources `modelWindows()`
+      (`proxyapp/main_run.go`) already checks, in order: an operator's own price file
+      (`MODEL_PRICES`, `modelinfo.Table`) is `"configured"`; an operator-named `MODEL_INFO_URL` is
+      `"authoritative"` (that function's own comment already calls it "an authority the operator
+      chose"); the default public LiteLLM catalog, no override, is `"discovered"`; `"bundled"` has
+      no real source today (`DefaultStatic` only resolves windows, never prices), so it is simply
+      never produced. Implemented as a new optional capability, `modelinfo.SourcedPricer`
+      (`PriceProvenance() string`), the same shape as the existing `ExactResolver`/
+      `CompactionPoint` capabilities, with `Table` always answering `"configured"` and
+      `litellm.LiteLLM` answering `"authoritative"`/`"discovered"` by comparing its own URL against
+      the public `LiteLLMPricesURL` constant. `accrec.BuildCostFacts` calls
+      `modelinfo.PriceSourced` for provenance and `accountant.RequestCost` (the same formula
+      `accFigure`'s own pricing already reads) for `cost.amount`/`.estimated`. `cost.refused` stays
+      unfilled: `accountant.Withhold`'s own gates decide whether a SAVINGS figure is booked, a
+      different question from whether this absolute request cost is trustworthy, and nothing else
+      in context-guru refuses a cost figure the way that field's enum describes — an unpriced
+      model already leaves every field here absent, which is the honest "unknown", not "refused".
+
+## Sub-plan C, remaining — a closer look at what is left
+
+C1-C10 cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered/
+tool_use_by, tokens.output/.reasoning, the money half of cost.* bar cost.refused, the full
+ping/signal records, the full request/forwarded body structure (A-sourced counts, H-sourced
+message shape, and per-section tokens), trigger.kind/trigger.basis and its tool-keyed fields, and
+tool declarations. Everything else `HostFacts` has a slot for needs real new host logic, not a
+thin wrapper over data the request path already tracks for another reason — each is its own
+sub-plan, scoped here so the gap is a concrete plan, not an open-ended "later":
+
+- **C11 — limits (§6.6.1), cost.refused (§6.7), and resp.bytes/resp.blk.* (§6.6).** `limit.*`
+  needs the provider's rate-limit response headers read and kept on the capture; context-guru
+  reads some of them today for other purposes (`proxy/limitheaders.go`) — check whether that's
+  already the full set §6.6.1 wants before building a second reader. `cost.refused` needs a real
+  notion, in this host, of refusing an absolute cost figure (not a savings figure, which
+  `accountant.Withhold` already covers and which means something different) — left unfilled by
+  C10 for exactly that reason; revisit only if such a notion turns out to be worth building, not
+  by force-mapping `Withhold`'s reasons onto it. `resp.bytes`/`resp.blk.text`/`.thinking` (left
+  absent by C8) need a read of the full response body — today only a bounded head+tail sniff
+  window for a streamed response (`proxy/usage.go`'s `sniffer`) — so filling them accurately needs
+  either a design decision to accept the sniffer's own partial view (best-effort, like
+  `ToolUseNames`) or a wider capture, a bigger change than this sub-plan's own scope elsewhere
+  suggests.
+- **C12 — CG engine, components, plugins (§6.9.1-6.9.4), `acct.ops`'s H fields.** `cg.engine.*`
+  needs the engine config's canonical JSON (`HostFacts.ConfigJSON`) and the CG-specific counters
+  §6.9.1-6.9.3 name; `plugins` needs each plugin's own fact in `PluginFact` shape; `acct.ops`'s H
+  side (`marker_bytes`, and the whole `call` sub-map for a spend operation: `component`/`purpose`/
+  `cold`/`escalated`/etc.) needs `HostFacts.Calls` keyed by operation ID, which nothing on the
+  request path builds today. **Note:** `cache.*`/`acct.*` (§6.8, apart from `cache.host_*`/
+  `acct.estimate_held`) and `acct.ops`'s A-sourced fields are **not** a gap — `emitEvent` already
+  passes `Result`/`Facts` (since C2), and the events module reads §6.8/§6.9's A-sourced fields
+  straight off them. Confirm this with a real test once C6 supplies `r.Ops`
+  (`events.Request.Ops`, needed for `acct.ops`'s `size_before`/`size_after`/`at`) — today that
+  field is unset, so those three sub-fields are silently absent even though the rest of each
+  `acct.ops` entry already is not.
+- **Ping `outcome: refused` — a product decision, not a wiring gap.** Checked keepalive's own
+  refuse gates (`keeper.go`'s `refuse` closure and the route-breaker/dead-credential paths): they
+  fire at hold-decision time, deciding whether to keep a thread's body warm for a *future* ping,
+  and never produce a `components.KeepAliveReport` at all. Adding one there would conflate "we
+  decided not to hold this thread" with "a scheduled ping fired and failed" — the two concepts
+  `cg.ping.outcome` groups into one enum today. Needs a design decision (a new, distinct report
+  shape, or redefine what `refused` means) before any code, not a missed call site.
+- **`Emitter.ForgetThread`** — still never called. The emitter's own per-thread cap (`maxThreads`,
+  default 1024, LRU-style) already bounds memory without it; calling it on session end would only
+  free a slot sooner. Minor, not urgent.
+- **`predCampaign.prevThreadTiming`/`lastResolved`** (Sub-plan B) — still has no reader. events.md
+  §6.4's gap fields are computed by a downstream view from stored records, never sent on the wire,
+  so Sub-plan C genuinely has no use for this seam. Decide once C6-C12 are done: keep it for a
+  future view-side consumer, or remove it.
 
 ## Sub-plan D — Names allowlist and extras
 
@@ -113,9 +323,10 @@ single hook.
 ## PR split and review
 
 One PR per sub-plan item above. A is the smallest, self-contained scaffold with no behavior
-change; B is the largest and most invasive (touches the hot request path); C1-C4 are each a small,
-independently reviewable slice stacked on the previous one; D can land any time after A,
-independently of B/C, and may be split further if the aggregation turns out large.
+change; B is the largest and most invasive (touches the hot request path); C1-C5 are each a small,
+independently reviewable slice stacked on the previous one, and C6-C12 are expected to be the same
+shape once scoped in detail; D can land any time after A, independently of B/C, and may be split
+further if the aggregation turns out large.
 
 Every C/D PR sends new facts off-host (identity hashes, model ids, component names, reasons,
 booked dollars). Each one adds or edits its row under `docs/data-dependence/` and runs

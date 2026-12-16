@@ -69,6 +69,9 @@ func (c *capture) accWait() {
 	c.accJob = nil
 	c.accReq, c.accThread, c.accPingWindow, c.accFacts = job.w.accReq, job.w.accThread, job.w.accPingWindow, job.w.accFacts
 	c.inherits, c.hasInherit = job.w.inherits, job.w.hasInherit
+	c.accClientBody, c.accForwardedBody = job.w.accClientBody, job.w.accForwardedBody
+	c.accClientBP, c.accForwardedBP = job.w.accClientBP, job.w.accForwardedBP
+	c.accForwardedRaw = job.w.accForwardedRaw
 	if job.w.accNoResult != "" {
 		c.accNoResult = job.w.accNoResult
 	}
@@ -105,12 +108,20 @@ func (c *capture) accEndNow(th thread.Result, forwarded []byte, ops []accountant
 	c.accThread = accrec.ThreadID(th.ID)
 	parent, hasParent := th.InheritsFrom()
 	c.inherits, c.hasInherit = parent, hasParent // copied back by accWait for events.Request.Thread (Sub-plan C2)
+	// Set before Record runs too (same reason as accThread, two lines up): a panic inside Record
+	// (accDrop's other call site, a hostile body) still leaves the real forwarded bytes on this
+	// capture, so emitEvent's own fallback parse (Sub-plan C6a's known-gap fix) reads the body that
+	// actually went upstream, not the empty value a panic partway through Record would otherwise
+	// leave behind.
+	c.accForwardedRaw = forwarded
 	out := c.savings.Record(c.accReq, accrec.RecordIn{
 		Meta: c.accMeta, Client: c.accClient, PreDefer: c.accPreDefer, Forwarded: forwarded, Ops: ops,
 		ThreadID: th.ID, Parent: parent, HasParent: hasParent,
 		Provider: bschemas.ModelProvider(c.provider), Route: c.route, Pings: c.pings,
 	})
 	c.accThread, c.accPingWindow, c.accFacts = out.Thread, out.Facts.PingWindow, out.Facts
+	c.accClientBody, c.accForwardedBody = out.Client, out.Forwarded
+	c.accClientBP, c.accForwardedBP = out.ClientBP, out.ForwardBP
 	if out.NoResult != "" {
 		c.accNoResult = out.NoResult
 	}
@@ -177,7 +188,8 @@ func (h *Handler) accCapture(cp *capture, start time.Time, provider, route strin
 	}
 	return &capture{pricer: h.opts.Prices, route: route, provider: provider, start: start, savings: h.savings, accMu: new(sync.Mutex),
 		pings: h.opts.Pings, metrics: h.opts.MetricsSink, observe: tn.Mode == components.ModeObserve, timing: &reqTiming{}, events: h.opts.Events,
-		tenant: tn.ID, agent: cl, project: project}
+		triggers: h.triggers,
+		tenant:   tn.ID, agent: cl, project: project}
 }
 
 // accCompute joins the accountant's job and prices the request once, then books the metrics. It is idempotent: the

@@ -1,9 +1,12 @@
 package accrec
 
 import (
+	"bytes"
+
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/host/record"
+	"github.com/rossoctl/accountant/host/wire"
 	"github.com/rossoctl/context-guru/thinkcount"
 )
 
@@ -117,11 +120,15 @@ type RecordIn struct {
 }
 
 // RecordOut is what Record decided. NoResult is set only when the request books no figure (a deferral that
-// could not be placed).
+// could not be placed). Client/Forwarded and ClientBP/ForwardBP are End's own EndRecord, carried through
+// for the accountant.request record's body.in/body.out (docs/events/events.md §6.5, Sub-plan C6).
 type RecordOut struct {
 	Thread   string
 	Facts    accountant.EntryFacts
 	NoResult string
+
+	Client, Forwarded   accountant.Body
+	ClientBP, ForwardBP []accountant.Breakpoint
 }
 
 // Record records the thread, the forwarded body and the operations of an open request. A thread that continues
@@ -141,6 +148,25 @@ func (s *Recorder) Record(req *accountant.Request, in RecordIn) RecordOut {
 	ops := append(append([]accountant.Operation(nil), in.Ops...), EnvelopeOpsFor(in.Client, billed, in.PreDefer)...)
 	facts := EntryFacts(in.Provider, in.Meta.Model, in.Forwarded, in.Pings, in.Meta.Session, t)
 	out.Facts = facts
-	s.End(req, t, billed, ops, facts)
+	rec := s.End(req, t, billed, ops, facts)
+	// The library's EndRecord holds the forwarded (billed) breakpoints only. When the client body is the billed body
+	// they are the client's too; else parse the client body for its own list (a component changed the body).
+	out.Client = rec.Client
+	if bytes.Equal(in.Client, billed) {
+		out.ClientBP = rec.Breakpoints
+	} else {
+		_, out.ClientBP, _ = wire.ParseCounted(in.Client, s.Thinking.Lookup)
+	}
+	// events.md §6.5: body.out is the body that went upstream. billed is what the accountant prices
+	// (accrec/billed.go: under tool deferral it is a stub of the forwarded definition, smaller than
+	// what was actually sent), not the sent bytes — End's own parse of it is right for the accountant,
+	// wrong for the events copy. The common case (no deferral, or nothing to defer) has billed ==
+	// in.Forwarded byte for byte, so End's parse already is the sent body's parse: reuse it, no second
+	// parse. Only a placed deferral needs its own parse of the real sent bytes.
+	if bytes.Equal(billed, in.Forwarded) {
+		out.Forwarded, out.ForwardBP = rec.Forwarded, rec.Breakpoints
+	} else {
+		out.Forwarded, out.ForwardBP, _ = wire.ParseCounted(in.Forwarded, s.Thinking.Lookup)
+	}
 	return out
 }

@@ -53,6 +53,16 @@ type Config struct {
 	// stream, which Start reports and then runs without it.
 	Version string
 
+	// BuiltinTools is events.Names.BuiltinTools (§6.5.2, §8): every tool name the host may send
+	// in clear on tools.decl[].name. accrec.BuildToolDecls's separate Kind="builtin" check reads
+	// the same underlying list, but through agent.Client.IsBuiltinTool (agent/rules.go), not this
+	// field -- the two decisions ("is this a builtin" and "may this name leave in clear") share
+	// one source (today, claudecode.BuiltinTools) rather than one passed value, so they cannot
+	// drift apart as long as both keep reading that source. Nil means no tool name is ever
+	// allowlisted: every tools.decl[].name stays absent (safe, not wrong), only less informative
+	// than once this is wired.
+	BuiltinTools []string
+
 	// Logger receives the one start line and any setup failure. Nil means slog.Default().
 	Logger *slog.Logger
 }
@@ -113,7 +123,7 @@ func Start(ctx context.Context, cfg Config) (*events.Emitter, Shutdown, error) {
 	)
 	logger := provider.Logger(loggerScope)
 
-	emitter, err := events.New(logger, hasher, producer)
+	emitter, err := events.New(logger, hasher, producer, events.WithNames(events.Names{BuiltinTools: cfg.BuiltinTools}))
 	if err != nil {
 		// Give the exporter back before returning: it holds a goroutine and a connection.
 		_ = provider.Shutdown(ctx)

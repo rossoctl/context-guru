@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"github.com/rossoctl/context-guru/adjudicate"
+	"strings"
 	"testing"
 	"time"
 
@@ -581,5 +582,57 @@ func TestPrepareEffortOfferStopsAfterARefusal(t *testing.T) {
 				t.Fatal("the body must stay byte-identical, with no BeforeEffort")
 			}
 		})
+	}
+}
+
+// Each host gate vetoes the effort step. A nil gate keeps today's behavior. The gate for the body
+// write runs after Done, so a host can note there whether its write took effect.
+func TestPrepareEffortOfferHostGates(t *testing.T) {
+	yes, no := func() bool { return true }, func() bool { return false }
+	for _, tc := range []struct {
+		name            string
+		canResend, done func() bool
+		want            int
+	}{
+		{"no gates", nil, nil, 1},
+		{"both say yes", yes, yes, 1},
+		{"cannot resend", no, yes, 0},
+		{"body write not applied", yes, no, 0},
+		{"both veto", no, no, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log []string
+			p := preFor(components.ModeSync, false, &log)
+			p.Orig = []byte(offerBody)
+			p.InjectExpand = expand.InjectNever
+			p.Pipe = components.NewPipeline(nil, nil)
+			p.Pipe.SetEffortOffer(true)
+			p.EffortCanResend, p.EffortBodyApplied = tc.canResend, tc.done
+			out := Prepare(p)
+			if out.EffortOffer.Applied != tc.want {
+				t.Fatalf("applied = %d, want %d", out.EffortOffer.Applied, tc.want)
+			}
+			if tc.want == 0 && (out.BeforeEffort != nil || string(out.Body) != offerBody) {
+				t.Fatal("a veto must leave the body byte-identical, with no BeforeEffort")
+			}
+		})
+	}
+}
+
+// The body-applied gate runs after Done, and the can-resend gate before any content is read.
+func TestPrepareEffortOfferGateOrder(t *testing.T) {
+	var order []string
+	var log []string
+	p := preFor(components.ModeSync, false, &log)
+	p.Orig = []byte(offerBody)
+	p.InjectExpand = expand.InjectNever
+	p.Pipe = components.NewPipeline(nil, nil)
+	p.Pipe.SetEffortOffer(true)
+	p.Done = func(thread.Result, []byte, apply.Trace) { order = append(order, "done") }
+	p.EffortCanResend = func() bool { order = append(order, "resend"); return true }
+	p.EffortBodyApplied = func() bool { order = append(order, "applied"); return true }
+	Prepare(p)
+	if got := strings.Join(order, ","); got != "done,resend,applied" {
+		t.Fatalf("order = %s", got)
 	}
 }

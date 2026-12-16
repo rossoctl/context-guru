@@ -132,6 +132,44 @@ func TestCanKeepAliveReadsToolSeenOnlyWithThePlan(t *testing.T) {
 	}
 }
 
+func TestCanSweepAtPing(t *testing.T) {
+	on := Policy{KeepAlive: true, Idle: time.Minute, MaxPings: 1}
+	seen := func() bool { return true }
+
+	if !CanSweepAtPing(SweepAtPingInput{Policy: on, Session: "s", ToolSeen: seen}) {
+		t.Error("kill switch off, Anthropic, session, policy on: want true")
+	}
+	// The kill switch gates the sweep off. This is the check the Cortex plugin is missing today.
+	if CanSweepAtPing(SweepAtPingInput{KillSwitchOn: true, Policy: on, Session: "s", ToolSeen: seen}) {
+		t.Error("kill switch on: want false")
+	}
+	// The sweep's question is Anthropic-only, so OpenAI is always false even though the keeper pings it.
+	if CanSweepAtPing(SweepAtPingInput{OpenAI: true, Policy: on, Session: "s", ToolSeen: seen}) {
+		t.Error("OpenAI: want false")
+	}
+	if CanSweepAtPing(SweepAtPingInput{Policy: on, Session: "", ToolSeen: seen}) {
+		t.Error("empty session: want false")
+	}
+	if CanSweepAtPing(SweepAtPingInput{Policy: Policy{}, Session: "s", ToolSeen: seen}) {
+		t.Error("policy off: want false")
+	}
+
+	// A cheap gate short-circuits before ToolSeen is read.
+	panicSeen := func() bool { t.Fatal("ToolSeen read after a cheap gate already decided false"); return false }
+	if CanSweepAtPing(SweepAtPingInput{KillSwitchOn: true, Policy: on, Session: "s", ToolSeen: panicSeen}) {
+		t.Error("kill switch on with a panicking ToolSeen: want false without reading it")
+	}
+
+	// The per-wait plan still gates on ToolSeen, exactly as CanKeepAlive.
+	plan := Policy{KeepAlive: true, Idle: time.Minute, MaxPings: 1, WaitPlan: true}
+	if CanSweepAtPing(SweepAtPingInput{Policy: plan, Session: "s", ToolSeen: func() bool { return false }}) {
+		t.Error("plan on, no tool call yet: want false")
+	}
+	if !CanSweepAtPing(SweepAtPingInput{Policy: plan, Session: "s", ToolSeen: func() bool { return true }}) {
+		t.Error("plan on, tool call seen: want true")
+	}
+}
+
 func TestOneHourFirstForGatesBeforeResolving(t *testing.T) {
 	k := newTestKeeper()
 	resolve := func() Policy { t.Fatal("policy resolved for a request that is never relabelled"); return Policy{} }

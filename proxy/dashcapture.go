@@ -103,6 +103,10 @@ type capture struct {
 	// The response-side streaming facts, set by observeSSE from proxy.go's terminal defer.
 	sseTTFBMs   float64
 	sseBuffered bool
+	// sseObserved is true once observeSSE has run: resp.sse_buffered (Sub-plan C5) only applies to a
+	// streamed response, so a request that was never SSE must not read sseBuffered's zero value as
+	// "sent unbuffered" (E4: absent is unknown).
+	sseObserved bool
 	trace       apply.Trace
 	// llm is THIS request's own cheap-model usage, accumulated by the compaction
 	// clients running under the request's context (see llmCtx). It replaces a delta of
@@ -228,6 +232,25 @@ type capture struct {
 	// newer ping that arrived while the request was in flight.
 	accPingWindow string
 	accDone       bool
+	// accClientBody/accForwardedBody are the accountant.Body values accEndNow's Record call built for
+	// the client body and the body sent upstream (body.in/body.out, events.md §6.5). accClientBP/
+	// accForwardedBP are their own breakpoints, which can differ when a component added or removed a
+	// cache mark on the way upstream. Kept for emitEvent (Sub-plan C6a); zero-value when accEndNow
+	// never completed (a drop) -- emitEvent falls back to re-parsing accClient/accForwardedRaw
+	// itself then (accrec.FallbackBody), rather than send the zero value as a false "body was
+	// empty".
+	accClientBody, accForwardedBody accountant.Body
+	accClientBP, accForwardedBP     []accountant.Breakpoint
+	// accForwardedRaw is the raw bytes sent upstream (the same value Record's own events copy
+	// parses, since the round-1 fix on Sub-plan C6a). Kept so emitEvent can run its own, separate
+	// message-shape parse (accrec.BuildMessageShape, Sub-plan C6b) on the real sent bytes, and (the
+	// known-gap fix above) as the fallback source for accForwardedBody on a drop; accClient already
+	// holds the client's own raw bytes for the same purposes. Set before accEndNow's Record call
+	// runs, not after, so a panic inside Record still leaves it; the fail-open panic-before-forward
+	// path, where accEndNow never ran at all, sets it explicitly to accClient's own bytes (the
+	// fail-open guarantee is that the original goes upstream unchanged). Nil only when accBegin
+	// itself never ran.
+	accForwardedRaw []byte
 	// rounds is the number of upstream rounds of the expand loop (noteRounds). The usage is the
 	// LAST round's, billed on a body the expand loop grew, while the savings record holds the
 	// first round's body: with rounds > 1 the library's bytes-to-tokens ratio would be wrong, so
@@ -243,6 +266,11 @@ type capture struct {
 	// request-path capture by newCapture and on the lean accountant-only capture by accCapture.
 	// emitEvent sends one accountant.request record on it when the request ends.
 	events *events.Emitter
+	// triggers is the Handler's own accrec.TriggerState (Sub-plan C6c), the small per-thread
+	// history trigger.kind's retry/side_call/continuation rules need. Set from h.triggers by both
+	// newCapture and accCapture, same as events; emitEvent's own call is nil-safe when it is nil
+	// (a test capture that does not set it, or a Handler built before h.start ran).
+	triggers *accrec.TriggerState
 	// evSent is true once emitEvent sent this request's record, so a second end path sends none.
 	evSent bool
 	// upErrKind is resp.error_kind for an upstream call that got no response (noteUpstreamErr); "" when
@@ -273,11 +301,12 @@ func (h *Handler) newCapture(r *http.Request, cl agent.Client, provider, route s
 		waits:    h.waits,
 		terminal: h.opts.TerminalTools,
 		savings:  h.savings, pings: h.opts.Pings, metrics: h.opts.MetricsSink, inference: h.opts.InferenceMetrics,
-		observe: tn.Mode == components.ModeObserve,
-		authSub: provider == string(bschemas.Anthropic) && callerIsSubscription(r),
-		hosted:  h.opts.Tenants != nil,
-		timing:  &reqTiming{},
-		events:  h.opts.Events,
+		observe:  tn.Mode == components.ModeObserve,
+		authSub:  provider == string(bschemas.Anthropic) && callerIsSubscription(r),
+		hosted:   h.opts.Tenants != nil,
+		timing:   &reqTiming{},
+		events:   h.opts.Events,
+		triggers: h.triggers,
 	}
 }
 
@@ -570,7 +599,7 @@ func (c *capture) observeSSE(ttfbMs float64, buffered bool) {
 	if c == nil {
 		return
 	}
-	c.sseTTFBMs, c.sseBuffered = ttfbMs, buffered
+	c.sseTTFBMs, c.sseBuffered, c.sseObserved = ttfbMs, buffered, true
 }
 
 func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, contentCap, contentMax int) {

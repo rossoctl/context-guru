@@ -73,6 +73,13 @@ type Usage struct {
 	// Thinking is the signature of each thinking block the response made and its thinking_tokens. finish
 	// records it in the accountant's count table (issue #1187). Empty when the response made no block.
 	Thinking thinkcount.Response
+	// Bytes is the response body's own size, counted as the bytes arrive (the sniffer's own running
+	// total on a streamed response, so it is never limited to the bounded head+tail window that
+	// best-effort block/tool-call reading is; len(respBody) on a buffered one) — resp.bytes
+	// (events.md §6.6). It is set alongside StopReason/ToolUseNames/Thinking on every response-
+	// reading path this host has, so it carries the same "filled even when the token tiers are
+	// absent" rule those already follow.
+	Bytes int64
 }
 
 // sniffMax bounds each half of the sniffer's window. Usage blocks are a few

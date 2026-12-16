@@ -49,6 +49,13 @@ type Wire interface {
 	// "input.3.content.1.text", to the wire position it sits in. ok is false when the path names
 	// no position of this wire.
 	WireIndex(slotPath string) (index int, ok bool)
+	// Sections returns the raw tools/system/messages values of raw, split exactly the way Body
+	// does (the same scan): one caller is the events stream's own H-sourced token counts (docs/
+	// events/events.md §6.5), which need the SAME section boundaries Body's A-sourced byte/count
+	// facts use, not a second guess at them. Each result's Exists() is false when raw has no such
+	// section (Body then gives that section zero positions too); messages.IsArray() is false for
+	// a body with no conversation at all, Body's own signal for "nothing to hash".
+	Sections(raw []byte) (tools, system, messages gjson.Result)
 }
 
 // kind is the one implementation of Wire. The wires differ only in how they cut a body into

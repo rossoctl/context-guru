@@ -77,3 +77,30 @@ func TestRetractZeroResultChangesNothing(t *testing.T) {
 		t.Fatal("totals moved")
 	}
 }
+
+func TestSettle(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marker bool
+		status int
+		want   bool
+	}{
+		{"marker-free resend accepted", true, 200, true},
+		{"accepted with 399", true, 399, true},
+		{"resend failed with 400", true, 400, false},
+		{"resend failed with 500", true, 500, false},
+		{"transport error", true, 0, false},
+		{"last resend was not the marker's", false, 200, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := memKV{}
+			if got := Settle(kv, "s", tc.marker, tc.status); got != tc.want {
+				t.Fatalf("Settle = %v, want %v", got, tc.want)
+			}
+			if Refused(kv, "s") != tc.want || Refused(kv, "other") {
+				t.Fatalf("flag = %v", Refused(kv, "s"))
+			}
+		})
+	}
+	Settle(nil, "s", true, 200) // a nil store must not panic
+}

@@ -45,6 +45,7 @@ agent	ClientClaude	2	untyped string	"claude"
 agent	ClientCodex	2	untyped string	"codex"
 agent	ClientOpenCode	2	untyped string	"opencode"
 agent	ClientPi	2	untyped string	"pi"
+agent	HeaderPrefix	2	untyped string	"x-context-guru-"
 agent	HeaderRequestKind	2	untyped string	"x-context-guru-request-kind"
 agent	RequestKindCompaction	2	untyped string	"compaction"
 agent	TaskIDHeader	2	untyped string	"x-task-id"
@@ -77,6 +78,9 @@ apply	SessionHeader	2	untyped string	"x-context-guru-session"
 apply	TTLEphemeral1h	2	untyped string	"ephemeral_1h"
 apply	TTLEphemeral5m	2	untyped string	"ephemeral_5m"
 apply	TraceTextCap	3	untyped int	4000
+bodystash	DefaultMaxBody	3	untyped int	8000000
+bodystash	DefaultMaxBytes	3	untyped int	320000000
+bodystash	DefaultMaxSessions	3	untyped int	256
 campaign	AutoK	3	untyped int	6
 campaign	AutoX	3	untyped int	240
 campaign	BenefitScale	4	untyped float	0.948
@@ -448,6 +452,9 @@ kvcache	TTLSourceUnknown	2	untyped string	"unknown"
 lifecycle	GateDetected	2	untyped string	"detected"
 lifecycle	GateOversizeBypass	2	untyped string	"oversize_bypass"
 lifecycle	OversizeCompactionLimit	3	int64	33554432
+lifecycle	RetryDeferral	3	github.com/rossoctl/context-guru/lifecycle.RetryStep	2
+lifecycle	RetryEffort	3	github.com/rossoctl/context-guru/lifecycle.RetryStep	1
+lifecycle	RetryNone	3	github.com/rossoctl/context-guru/lifecycle.RetryStep	0
 modes	DefaultMaxKeys	3	untyped int	4096
 modes	DefaultMaxQueue	3	untyped int	256
 modes	DefaultWorkers	3	untyped int	1
