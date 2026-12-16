@@ -38,8 +38,15 @@ import (
 // RequestMeta.Compaction, accClientBody's own cumulative hash), and c.triggers.Classify applies
 // events.md §6.5.1's ordered rule table, consulting and updating the thread's own small stored
 // history (the previous client-body hash, whether the thread ever had tools, the previous
-// response's stop_reason) along the way. trigger.tool_results_by/.tool_errors/.tool_result_bytes/
-// .parallel need a tool key (§6.5.2, tools.decl — a later sub-plan) and stay absent here.
+// response's stop_reason) along the way. (Sub-plan C6d) fills tools.decl/tools.decl_known
+// (Host.ToolDecls/ToolDeclsKnown): accrec.BuildToolDecls reads the client body's own "tools"
+// array, in order, then the forwarded body's for any entry the client did not name (state
+// "added"); its Kind="builtin" and Search checks go through agent.Client and tooldefer's own
+// search-tool names, never a second list of this host's own.
+// BuildTriggerInput now also fills trigger.tool_results_by/.tool_errors/.tool_result_bytes/
+// .parallel, keyed by the raw tool NAME its call_id resolves to — the events module's own
+// encodeTrigger resolves that name to the real tool key against Host.ToolDecls, so this host
+// never computes a tool key itself.
 // Per-section tokens/tokens_basis and Ops stay at their zero value — absent, unknown — until a later
 // sub-plan fills them.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
@@ -102,6 +109,7 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	triggerIn := accrec.BuildTriggerInput(wire, c.accClient, c.hasInherit, c.accMeta.Compaction != "", 0, bodyHash, hasBodyHash, c.agent)
 	host.Trigger = c.triggers.Classify(triggerKey, triggerIn)
 	c.triggers.RecordStopReason(triggerKey, stopReason)
+	host.ToolDecls, host.ToolDeclsKnown = accrec.BuildToolDecls(wire, c.accClient, c.accForwardedRaw)
 	req := events.Request{
 		Meta:      c.accMeta,
 		Thread:    accountant.Thread{ID: threadID, Parent: parent},

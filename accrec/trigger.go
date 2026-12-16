@@ -127,6 +127,20 @@ type TriggerInput struct {
 	AnyToolResult, AllToolResult, AnyTextOrMedia bool
 	// Teammate / BackgroundFinished are the last entry's own two textual markers.
 	Teammate, BackgroundFinished bool
+	// ToolResultsBy/ToolErrors/ToolResultBytes/Parallel are §6.5.2's tool-keyed trigger fields
+	// (Sub-plan C6d), read off the WHOLE transcript (not just the last entry): ToolResultsBy
+	// counts the trailing RUN of result entries ending at the last one (one entry on Anthropic,
+	// which puts every result of a turn in one message; several consecutive entries on Chat/
+	// Responses, one per call_id) by the raw tool NAME each result's call_id resolves to (the
+	// events module's own toolKeyMap, given tools.decl, turns that into the real tool key -- this
+	// package never does). ToolErrors/ToolResultBytes stay nil unless at least one result in the
+	// run resolves to a name. Parallel is never nil once this method runs, but true only when BOTH
+	// halves of events.md §6.5.1's rule hold: the assistant turn before the run asked for more
+	// than one tool call, AND this request resolves more than one result together in the run.
+	ToolResultsBy   map[string]int
+	ToolErrors      *int
+	ToolResultBytes *int
+	Parallel        *bool
 }
 
 // Classify applies trigger.kind's ordered rule table (events.md §6.5.1, first match wins) to one
@@ -160,36 +174,41 @@ func (t *TriggerState) Classify(key string, in TriggerInput) events.TriggerFacts
 	}
 	retry = retry || in.RetryCount > 0
 
+	var kind, basis string
 	switch {
 	case retry:
-		basis := "structure"
+		kind, basis = "retry", "structure"
 		if in.RetryCount > 0 {
 			basis = "header"
 		}
-		return events.TriggerFacts{Kind: "retry", Basis: basis}
 	case in.Compaction:
 		// "as the host knows it" (events.md's own Basis column for this row): not a body read of
 		// any kind, so none of structure/header/heuristic fit; the module's own allowlist leaves
 		// "other" as the closest encode of that.
-		return events.TriggerFacts{Kind: "compaction", Basis: "other"}
+		kind, basis = "compaction", "other"
 	case in.HasParent:
-		return events.TriggerFacts{Kind: "subagent_start", Basis: "structure"}
+		kind, basis = "subagent_start", "structure"
 	case !in.HasTools && in.MsgCount <= 2 && hadTools:
-		return events.TriggerFacts{Kind: "side_call", Basis: "heuristic"}
+		kind, basis = "side_call", "heuristic"
 	case in.BackgroundFinished:
-		return events.TriggerFacts{Kind: "background", Basis: "structure"}
+		kind, basis = "background", "structure"
 	case in.Teammate:
-		return events.TriggerFacts{Kind: "teammate", Basis: "structure"}
+		kind, basis = "teammate", "structure"
 	case in.AllToolResult:
-		return events.TriggerFacts{Kind: "tool_result", Basis: "structure"}
+		kind, basis = "tool_result", "structure"
 	case in.AnyTextOrMedia && !in.AnyToolResult:
-		return events.TriggerFacts{Kind: "user_prompt", Basis: "structure"}
+		kind, basis = "user_prompt", "structure"
 	case in.AnyToolResult && in.AnyTextOrMedia:
-		return events.TriggerFacts{Kind: "mixed", Basis: "structure"}
+		kind, basis = "mixed", "structure"
 	case in.LastEntryIsAssistant, prevStopReason == "pause_turn", prevStopReason == "max_tokens":
-		return events.TriggerFacts{Kind: "continuation", Basis: "structure"}
+		kind, basis = "continuation", "structure"
 	default:
-		return events.TriggerFacts{Kind: "other", Basis: "other"}
+		kind, basis = "other", "other"
+	}
+	return events.TriggerFacts{
+		Kind: kind, Basis: basis,
+		ToolResultsBy: in.ToolResultsBy, ToolErrors: in.ToolErrors,
+		ToolResultBytes: in.ToolResultBytes, Parallel: in.Parallel,
 	}
 }
 
@@ -228,7 +247,112 @@ func BuildTriggerInput(wire string, raw []byte, hasParent, compaction bool, retr
 			in.BackgroundFinished = true
 		}
 	}
+	if in.AnyToolResult {
+		buildToolResultTrigger(&in, wire, raw, in.MsgCount-1)
+	}
 	return in
+}
+
+// buildToolResultTrigger fills §6.5.2's tool-keyed trigger fields from the trailing RUN of
+// result entries ending at lastIdx -- not lastIdx alone. On Anthropic every result of one turn
+// shares a single message (one index: lastIdx), so the run is trivially that one entry, same as
+// before. On Chat Completions and the Responses API each result is its OWN transcript entry (one
+// `role:"tool"` message per call_id, one `function_call_output` item per call), so a parallel
+// turn's results span several consecutive indices; stopping at lastIdx alone undercounted
+// tool_results_by/.tool_result_bytes and always read prevCalls off a result entry, never the
+// assistant turn that issued the calls (round-1 review, both reviewers).
+//
+// The run is the maximal suffix of indices, walking back from lastIdx, at which
+// schema.EachRequestResult reports at least one result. The calls that asked for these results are
+// found the same way, walking back from just before the run starts: on Anthropic and Chat
+// Completions one assistant turn's whole call set shares one transcript index, so this is just
+// that one entry (not lastIdx-1, which a run's own trailing entries all equal); on the Responses
+// API each function_call is its own item, so a turn's calls can span several consecutive indices.
+// Parallel is true only when both halves of events.md §6.5.1's rule hold: that run of calls holds
+// more than one, AND this request resolves more than one result together in the result run.
+//
+// Every result whose call this body does not also carry is left out of the map and the byte/error
+// counts (a call several turns back a compacted body no longer holds, or a genuinely orphaned
+// result) rather than keyed by a guessed name. names comes from schema.EachRequestCall over the
+// WHOLE body, not just the preceding turn: a dialect that resends the whole transcript keeps every
+// earlier call available, and a call several turns back is still the real source of a result that
+// answers it.
+func buildToolResultTrigger(in *TriggerInput, wire string, raw []byte, lastIdx int) {
+	names := make(map[string]string, 4) // call id -> name
+	callsAt := map[int]int{}            // transcript index -> number of calls at it
+	schema.EachRequestCall(wire, raw, func(c schema.RequestCall) {
+		names[c.ID] = c.Name
+		callsAt[c.At]++
+	})
+
+	resultsAt := map[int][]schema.RequestResult{}
+	schema.EachRequestResult(wire, raw, func(r schema.RequestResult) {
+		resultsAt[r.At] = append(resultsAt[r.At], r)
+	})
+
+	runStart := lastIdx
+	for runStart > 0 && len(resultsAt[runStart-1]) > 0 {
+		runStart--
+	}
+
+	by := map[string]int{}
+	var errs, bytes, resolved int
+	for idx := runStart; idx <= lastIdx; idx++ {
+		for _, r := range resultsAt[idx] {
+			name, ok := names[r.CallID]
+			if !ok || name == "" {
+				continue
+			}
+			resolved++
+			by[name]++
+			bytes += resultBytes(wire, r.Raw)
+			if r.Raw.Get("is_error").Bool() {
+				errs++
+			}
+		}
+	}
+
+	// The calls that asked for this run's results: on Anthropic and Chat Completions one assistant
+	// turn's whole tool_calls/tool_use set shares one transcript index, so this loop runs once; on
+	// the Responses API each function_call is its own item/index, so the calls of one turn can span
+	// several consecutive indices just before the run starts.
+	var prevCalls int
+	for idx := runStart - 1; idx >= 0 && callsAt[idx] > 0; idx-- {
+		prevCalls += callsAt[idx]
+	}
+	p := prevCalls > 1 && resolved > 1
+	in.Parallel = &p
+
+	if resolved == 0 {
+		return
+	}
+	in.ToolResultsBy = by
+	bytesCopy := bytes
+	in.ToolResultBytes = &bytesCopy
+	if wire != schema.WireOpenAI && !schema.IsResponses(wire) {
+		// Anthropic's tool_result blocks are the only shape with an is_error field at all (§6.5.1's
+		// own example). Chat Completions' tool messages and Responses' function_call_output items
+		// have no error signal in the body, so ToolErrors would read as a false "zero errors"
+		// rather than "unknown" -- left nil (E4) on those two wires.
+		errsCopy := errs
+		in.ToolErrors = &errsCopy
+	}
+}
+
+// resultBytes is one tool result's own byte size, the same rule eventshape.go's
+// countToolResultBytes uses (a string payload's own length, or the raw JSON of a structured one),
+// read from whichever field holds a result's payload on each dialect: Anthropic/Chat's "content",
+// Responses' "output".
+func resultBytes(wire string, raw gjson.Result) int {
+	field := "content"
+	if schema.IsResponses(wire) {
+		field = "output"
+	}
+	content := raw.Get(field)
+	if content.Type == gjson.String {
+		return len(content.Str)
+	}
+	return len(content.Raw)
 }
 
 // lastEntryShape classifies ONE transcript entry -- the literal last one, not "last substantive":

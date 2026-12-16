@@ -53,6 +53,13 @@ func (c Client) IsBuiltinSubagentType(t string) bool { return claudeBuiltinTypes
 // breaking the agent. Claude Code's list includes its own ToolSearch.
 func (c Client) IsBuiltinTool(tool string) bool { return claudeBuiltinTools[tool] }
 
+// IsToolSearch reports whether tool is the client's own client-side tool search, the tool the
+// client itself calls to load a declaration it deferred (Claude Code: ToolSearch). Same fallback
+// as IsBuiltinTool: a client with no rule of its own gets Claude Code's name, not false, since no
+// source shows another client needs a different one yet (CLAUDE.md, Client-specific code) -- so a
+// non-Claude-Code client whose own tool happens to be named ToolSearch would also match.
+func (c Client) IsToolSearch(tool string) bool { return tool == claudecode.ToolSearch }
+
 // AsksHuman reports whether a call to tool waits on a person, not on the tool. Claude Code:
 // AskUserQuestion and ExitPlanMode. Codex: request_user_input. A request whose client is not named
 // (no User-Agent, a zero Client) takes both lists. The fallback for any other named client is the

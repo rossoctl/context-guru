@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	acevents "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/agent/claudecode"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
@@ -70,6 +73,29 @@ func newTestEmitter(t *testing.T) (*acevents.Emitter, *capturingLogger) {
 		t.Fatal(err)
 	}
 	em, err := acevents.New(logger, hasher, producer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em.Close)
+	return em, logger
+}
+
+// newTestEmitterWithBuiltinTools is newTestEmitter plus events.WithNames(Names{BuiltinTools:...}),
+// for a test that needs tools.decl[].name to actually leave in clear the way a real Emitter wired
+// with claudecode.BuiltinTools (eventsexport.go's own WithNames call, via proxyapp/main_run.go's
+// Config.BuiltinTools) would.
+func newTestEmitterWithBuiltinTools(t *testing.T, builtinTools []string) (*acevents.Emitter, *capturingLogger) {
+	t.Helper()
+	logger := &capturingLogger{}
+	hasher, err := acevents.NewHasher(make([]byte, 32), "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	em, err := acevents.New(logger, hasher, producer, acevents.WithNames(acevents.Names{BuiltinTools: builtinTools}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,5 +643,63 @@ func TestEmitEventTriggerRetryOnIdenticalBody(t *testing.T) {
 	}
 	if v, ok := attr(recs[1], "trigger.basis"); !ok || v.AsString() != "structure" {
 		t.Errorf("second request trigger.basis = %v (present %v), want structure", v, ok)
+	}
+}
+
+// TestEmitEventToolDeclsEndToEnd (Sub-plan C6d): a real request whose client body declares a
+// builtin tool (Bash, allowlisted via claudecode.BuiltinTools) and a custom one reaches the
+// record with tools.decl_known=true and a tools.decl list naming the builtin tool in clear.
+func TestEmitEventToolDeclsEndToEnd(t *testing.T) {
+	em, logger := newTestEmitterWithBuiltinTools(t, claudecode.BuiltinTools)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	body := `{"model":"claude-3","max_tokens":64,"tools":[
+		{"name":"Bash","input_schema":{"type":"object"}},
+		{"name":"my_custom_tool","input_schema":{"type":"object"}}
+	],"messages":[{"role":"user","content":"please run the tests"}]}`
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/anthropic/v1/messages", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-context-guru-session", "sess-events-tooldecl")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "tools.decl_known"); !ok || !v.AsBool() {
+		t.Errorf("tools.decl_known = %v (present %v), want true", v, ok)
+	}
+	v, ok := attr(r, "tools.decl")
+	if !ok {
+		t.Fatal(`"tools.decl" is missing`)
+	}
+	var decls []map[string]any
+	if err := json.Unmarshal([]byte(v.AsString()), &decls); err != nil {
+		t.Fatalf("tools.decl is not valid JSON: %v (%s)", err, v.AsString())
+	}
+	var sawBash bool
+	for _, d := range decls {
+		if d["name"] == "Bash" {
+			sawBash = true
+			if d["kind"] != "builtin" || d["state"] != "sent" {
+				t.Errorf("Bash decl = %+v, want kind=builtin state=sent", d)
+			}
+		}
+		if _, hasName := d["name"]; hasName && d["name"] == "my_custom_tool" {
+			t.Error("my_custom_tool's name leaked in clear: a non-allowlisted name must stay absent")
+		}
+	}
+	if !sawBash {
+		t.Errorf("tools.decl = %+v, want an entry named Bash", decls)
 	}
 }
