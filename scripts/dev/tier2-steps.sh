@@ -11,7 +11,7 @@
 #        full     go.mod or go.sum changed. Run the whole of part-a.sh.
 #        changed  anything else.
 #   3. Non-race tests, once, for the packages the tier-1 CI job "purego" does not run
-#      (TIER1_RE below must match the "go test" line of that job in .github/workflows/ci.yaml).
+#      (TIER1_RE below lists the trees that the job tests by default).
 #      bob-plugin (on hold, #1221) runs only when the PR changes it.
 #   4. "-race" on the changed packages only. proxy and its neighbours run with "-tags cg_record"
 #      too, only when the PR changes a file with that build tag, or internal/record.
@@ -40,8 +40,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(git rev-parse --show-toplevel) || { echo "ERROR: not in a git checkout" >&2; exit 2; }
 cd "$root" || exit 2
 
-# Packages that the CI job "purego" already tests without -race (ci.yaml): config, components,
-# apply, proxy, store. A drift test in local-tests_test.sh keeps this in step with the workflow.
+# Trees that tier 2 leaves to the CI job "purego" for the non-race run: config, components, apply,
+# proxy, store. "purego" tests the packages that the PR changes and the packages that import them
+# (scripts/ci/affected-packages.sh), so these trees are covered when a PR touches them or what they
+# import. Tier 2 still runs "-race" on every changed package. Tier 3 runs the rest.
 TIER1_RE='^\./(config|components|apply|proxy|store)(/|$)'
 # -race time limits per package. They match scripts/release/part-a.sh (race-dash 40m, race-plugin 30m,
 # race-record 40m): on a loaded laptop dash took 1507-1514 s and hit 25m twice (#1381). The limit

@@ -307,10 +307,9 @@ for c in "none README.md docs/x.md" "changed a/b.go" "changed dash/ui/app.js" "c
   set -- $c; w=$1; shift; g=$(cl "$@")
   if [ "$g" = "$w" ]; then echo "ok   classify $*"; else echo "FAIL classify $* = $g, want $w"; fails=1; fi
 done
-# The tier-1 package list in tier2-steps.sh must equal the list the CI job "purego" tests.
-ci=$(grep -oE 'go test [^|]*\./config/\.\.\.[^|]*$' .github/workflows/ci.yaml | grep -oE '\./[a-z]+/\.\.\.' | sed -E 's|\./([a-z]+)/\.\.\.|\1|' | sort | tr '\n' ' ')
-me=$(sed -n "s/^TIER1_RE='\^\\\\.\/(\(.*\))(\/|\$)'/\1/p" scripts/dev/tier2-steps.sh | tr '|' '\n' | sort | tr '\n' ' ')
-if [ -n "$ci" ] && [ "$ci" = "$me" ]; then echo "ok   tier1-list-matches-ci ($ci)"; else echo "FAIL tier1-list-matches-ci (ci='$ci' script='$me')"; fails=1; fi
+# The CI job "purego" picks its packages with scripts/ci/affected-packages.sh, not a fixed list.
+if grep -q 'scripts/ci/affected-packages.sh' .github/workflows/ci.yaml && ! grep -qE 'go test [^|]*\./config/\.\.\.' .github/workflows/ci.yaml; then
+  echo "ok   purego-uses-affected-packages"; else echo "FAIL purego-uses-affected-packages"; fails=1; fi
 
 # ---- scope full: part-a.sh runs without the tier-2 load limits ---------------------------------------
 fa=$d/fake-part-a.sh

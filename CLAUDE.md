@@ -233,7 +233,9 @@ The rest of this section, about `local-tests.sh`, applies after the interim rule
 Tier 2 is lean and local. Tier 3 is heavy CI on a schedule. There is no lock.
 
 - **Tier 1: CI on every PR.** The jobs `lint-build` (it also runs the `archcheck` and `timingguard` tests), `purego` and `trivy`. `purego` runs `go test`
-  without `-race` on `config`, `components`, `apply`, `proxy` and `store`.
+  without `-race` on the packages the PR changes and on every package that imports them
+  (`scripts/ci/affected-packages.sh`). It tests every package when `go.mod`, `go.sum`, a Makefile,
+  `ci.yaml` or `internal/testutil` changes. It tests nothing when no Go file changes.
 - **Tier 2: the PR owner, on the laptop, once per head.** `scripts/dev/local-tests.sh` runs
   `scripts/dev/tier2-steps.sh`. It runs:
   - the static steps (`vet`, builds, `depguard`), always;
