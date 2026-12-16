@@ -445,6 +445,11 @@ func fingerprintOps(ops []accountant.Operation, in, out func(i int) ([]byte, boo
 		if o.DryRun || o.MessageSplice != nil {
 			continue
 		}
+		// in and out give MESSAGE bytes, and the key is a message index. Every op that reaches here is a messages op
+		// (opsFromRun, the Responses input items); a tools or system op would share a key with a message of the same index.
+		if o.At.Section != accountant.SectionMessages {
+			continue
+		}
 		key := o.At.Index
 		if spAt >= 0 && k > spAt {
 			key = inIdx(key)

@@ -177,3 +177,52 @@ func TestFingerprintOfAChainOfTwoSlots(t *testing.T) {
 		t.Errorf("chain %x -> %x, %x -> %x (client %x, forwarded %x)", a.BeforeHash, a.AfterHash, b.BeforeHash, b.AfterHash, itemOf(body, 2), itemOf(res.Body, 2))
 	}
 }
+
+// midSummarizer2 is a second count-changing component, for a pipeline with two of them.
+type midSummarizer2 struct{ midSummarizer }
+
+func (midSummarizer2) Name() string { return "midsum2" }
+
+func init() {
+	components.Register("midsum2", func([]byte) (components.Component, error) { return midSummarizer2{}, nil })
+}
+
+// Two count-changing components: the first splice's lists are the first component's, correct or absent. The second
+// component reads the input after the first splice, and its data must never reach the first splice's lists.
+func TestTwoCountChangingComponentsNeverCorruptTheFirstSplicesLists(t *testing.T) {
+	var msgs []string
+	for i := 0; i < 7; i++ {
+		role := []string{"user", "assistant"}[i%2]
+		msgs = append(msgs, `{"role":"`+role+`","content":"`+strings.Repeat("m"+string(rune('a'+i))+" ", 30)+`"}`)
+	}
+	body := []byte(`{"model":"claude-x","messages":[` + strings.Join(msgs, ",") + `]}`)
+	res := traceOf(t, "midsum, midsum2", bschemas.Anthropic, string(body))
+	for _, o := range res.Trace.Ops {
+		s := o.MessageSplice
+		if s == nil || o.RemovedHashes == nil {
+			continue
+		}
+		for i := 0; i < s.Removed; i++ {
+			if o.RemovedHashes[i] != itemOf(body, s.At+i) {
+				t.Errorf("removed %d: %x is not the client's message %x", i, o.RemovedHashes[i], itemOf(body, s.At+i))
+			}
+		}
+	}
+	t.Logf("ops %d, dropped %d", len(res.Trace.Ops), res.Trace.OpsDropped)
+}
+
+// The counters move as the lists and the chains go out.
+func TestFingerprintStatsCount(t *testing.T) {
+	s := &accwire.FingerprintStats
+	l0, c0 := s.SpliceListed.Load(), s.ChainHashed.Load()
+	body := []byte(`{"model":"claude-x","messages":[{"role":"user","content":"a"},{"role":"assistant","content":"` + strings.Repeat("b ", 40) +
+		`"},{"role":"user","content":"` + strings.Repeat("c ", 40) + `"},{"role":"assistant","content":"d"},{"role":"user","content":"e"}]}`)
+	traceOf(t, "midsum", bschemas.Anthropic, string(body))
+	if s.SpliceListed.Load() != l0+1 {
+		t.Errorf("SpliceListed moved by %d, want 1", s.SpliceListed.Load()-l0)
+	}
+	TestFingerprintOfAChainOfTwoSlots(t)
+	if s.ChainHashed.Load() != c0+1 {
+		t.Errorf("ChainHashed moved by %d, want 1", s.ChainHashed.Load()-c0)
+	}
+}

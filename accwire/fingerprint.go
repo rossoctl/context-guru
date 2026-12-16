@@ -27,33 +27,37 @@ func SetFingerprints(on bool) { fingerprints.Store(on) }
 // FingerprintsOn says whether the fingerprint fields are on.
 func FingerprintsOn() bool { return fingerprints.Load() }
 
-// stripMarks is THE stripper: the accountant's host/wire.WithoutCacheMarks, the one its Parse uses. Parse reads a
-// message with isMessage set, where a cachePoint key on the message itself is data. host/wire exports only the form
-// for a tool or a system entry. The two differ only for a message that holds a top-level cachePoint object, which no
-// wire this package reads sends. The body parse (body.go) and every fingerprint here use this one function, so they
-// always agree with each other.
-func stripMarks(body []byte, v gjson.Result, _ bool) []byte {
+// stripMarks is the stripper of every HASH here and of the body parse (body.go): the accountant's
+// host/wire.WithoutCacheMarks, the one its Parse uses. Parse reads a message with isMessage set, where a cachePoint key
+// on the message itself is data. host/wire exports only the form for a tool or a system entry, so the two differ only
+// for a message that holds a top-level cachePoint object, which no wire this package reads sends. The body parse and
+// every fingerprint use this one function, so they always agree with each other.
+//
+// ChangeIDs keep their own, older stripper (accwire.WithoutCacheMarks, used by ContentChangeID in changeid.go). Changing it
+// would change the ChangeID of a message that has a cachePoint block or an escaped cache_control key, and a ChangeID
+// that moves between two requests breaks the carry of a change (#1138, #1595). The two never feed one comparison.
+func stripMarks(body []byte, v gjson.Result) []byte {
 	return hostwire.WithoutCacheMarks(body, v)
 }
 
 // ItemHashOf is the hash of one tool or system entry as the accountant keeps it in PosHash.Item: the entry's bytes
 // without its cache marks, hashed with accountant.ItemHash. v is the entry inside body.
 func ItemHashOf(body []byte, v gjson.Result) uint64 {
-	return accountant.ItemHash(stripMarks(body, v, false))
+	return accountant.ItemHash(stripMarks(body, v))
 }
 
 // MessageHashOf is ItemHashOf for one message (or one Responses input item).
 func MessageHashOf(body []byte, v gjson.Result) uint64 {
-	return accountant.ItemHash(stripMarks(body, v, true))
+	return accountant.ItemHash(stripMarks(body, v))
 }
 
-func hashEl(el []byte, isMsg bool) uint64 {
-	return accountant.ItemHash(stripMarks(el, gjson.ParseBytes(el), isMsg))
+func hashEl(el []byte) uint64 {
+	return accountant.ItemHash(stripMarks(el, gjson.ParseBytes(el)))
 }
 
-// ItemHash is the hash of one wire element (a tool, a system block, a message or a Responses input item)
-// as the accountant keeps it in PosHash.Item: the marks are left out. It reads the element as a message.
-func ItemHash(el []byte) uint64 { return hashEl(el, true) }
+// ItemHash is the hash of one wire element (a tool, a system block, a message or a Responses input item), given as
+// its own bytes, as the accountant keeps it in PosHash.Item: the marks are left out.
+func ItemHash(el []byte) uint64 { return hashEl(el) }
 
 // SetFingerprint sets BeforeHash and AfterHash of an in-place change of one whole item. before and after are
 // the item's wire bytes, as the change read them and made them. A nil side sets nothing: both or neither.
@@ -62,8 +66,7 @@ func SetFingerprint(op *accountant.Operation, before, after []byte) {
 	if !fingerprints.Load() || len(before) == 0 || len(after) == 0 {
 		return
 	}
-	msg := op.At.Section == accountant.SectionMessages
-	op.BeforeHash, op.AfterHash = hashEl(before, msg), hashEl(after, msg)
+	op.BeforeHash, op.AfterHash = hashEl(before), hashEl(after)
 }
 
 // SetRelabel marks op as the relabel of its item's cache mark to ttl: it sets SetsTTL, and the hashes of the
@@ -105,13 +108,13 @@ func SetSpliceLists(op *accountant.Operation, removed, inserted [][]byte) bool {
 	}
 	var ins []uint64
 	for _, el := range inserted {
-		ins = append(ins, hashEl(el, true))
+		ins = append(ins, hashEl(el))
 	}
 	var rem []uint64
 	var sizes []int32
 	sum := 0
 	for _, el := range removed {
-		rem = append(rem, hashEl(el, true))
+		rem = append(rem, hashEl(el))
 		sizes = append(sizes, int32(len(el)))
 		sum += len(el)
 	}

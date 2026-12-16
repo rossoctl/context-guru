@@ -1,6 +1,9 @@
 package apply
 
 import (
+	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/schema"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -92,3 +95,31 @@ func TestSpliceListsLeftOutWhenAnEarlierOpTouchedARemovedMessage(t *testing.T) {
 }
 
 func init() { accwire.SetFingerprints(true) }
+
+// A second count-changing component calls the hook again, with indexes in the space after the first splice. The hook
+// keeps the first call only: the first splice's lists come from it, and the second call's data is misaligned.
+func TestSpliceReadHookKeepsOnlyTheFirstCall(t *testing.T) {
+	raw := func(s string) string { return `{"role":"user","content":"` + s + `"}` }
+	msgs := gjson.ParseBytes([]byte(`[` + raw("a") + `,` + raw("bb") + `,` + raw("ccc") + `,` + raw("dddd") + `]`)).Array()
+	slots := make([]slot, len(msgs))
+	for i := range msgs {
+		slots[i] = slot{kind: wholeMessage, path: "messages." + strconv.Itoa(i), raw: msgs[i].Raw, pre: []byte(msgs[i].Raw)}
+	}
+	chat := func(s string) bschemas.ChatMessage {
+		m := bschemas.ChatMessage{Role: bschemas.ChatMessageRoleUser}
+		schema.SetMessageText(&m, s)
+		return m
+	}
+	x := &fpExtra{}
+	hook := spliceReadHook(msgs, slots, x)
+	hook(1, []bschemas.ChatMessage{chat("bb2"), chat("ccc")})
+	first := string(x.spliceRead[1])
+	if first == "" {
+		t.Fatalf("the first call rebuilt nothing: %v", x.spliceRead)
+	}
+	// The second component read the post-splice input: its index 1 is not the client's slot 1.
+	hook(1, []bschemas.ChatMessage{chat("zzzz")})
+	if got := string(x.spliceRead[1]); got != first || len(x.spliceRead) != 2 {
+		t.Errorf("the second call changed the first splice's bytes: %q, want %q (map %v)", got, first, x.spliceRead)
+	}
+}

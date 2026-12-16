@@ -48,6 +48,13 @@ type fpExtra struct {
 // the splice then gets no lists.
 func spliceReadHook(msgs []gjson.Result, slots []slot, x *fpExtra) func(at int, removed []bschemas.ChatMessage) {
 	return func(at int, removed []bschemas.ChatMessage) {
+		// Only the FIRST splice is read. opsFromRun reports only the first splice of a run and drops a second one, and a
+		// second count-changing component reads the input AFTER the first splice: its indexes are not the client's
+		// slots, so the rebuild below would map them to the wrong messages. (Today a second splice also fails wireSizes
+		// and gives up every operation, but the lists must not depend on that.)
+		if x.spliceRead != nil {
+			return
+		}
 		x.spliceRead = map[int][]byte{}
 		inRange := func(j int) bool { return j >= at && j < at+len(removed) }
 		byWire := map[int][]int{}
