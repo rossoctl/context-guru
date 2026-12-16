@@ -26,7 +26,10 @@ func IsOwnHeader(name string) bool {
 func StripOwnHeaders(h http.Header) {
 	for name := range h {
 		if IsOwnHeader(name) {
-			h.Del(name)
+			// delete(h, name), not h.Del(name): Del re-canonicalizes name first, so it misses a
+			// key that is not already in canonical form. h is a plain map; range gives the exact
+			// stored key, and delete on that exact key removes it regardless of its case.
+			delete(h, name)
 		}
 	}
 }

@@ -58,3 +58,22 @@ func TestStripOwnHeaders(t *testing.T) {
 func TestStripOwnHeadersNil(t *testing.T) {
 	StripOwnHeaders(nil) // must not panic
 }
+
+// A map literal is a legal http.Header, and its key need not be in canonical form. Del
+// re-canonicalizes its argument before deleting, so it misses a key stored uncanonicalized; a
+// plain delete on the exact key h ranges over does not.
+func TestStripOwnHeadersANonCanonicalKey(t *testing.T) {
+	h := http.Header{
+		"x-context-guru-token": {"secret"},
+		"authorization":        {"Bearer k"},
+	}
+
+	StripOwnHeaders(h)
+
+	if _, ok := h["x-context-guru-token"]; ok {
+		t.Errorf("a non-canonical own-header key survived the strip: %v", h)
+	}
+	if got := h["authorization"]; len(got) != 1 || got[0] != "Bearer k" {
+		t.Errorf("authorization changed: %v", got)
+	}
+}
