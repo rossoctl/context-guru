@@ -234,6 +234,9 @@ Tier 2 is lean and local. Tier 3 is heavy CI on a schedule. There is no lock.
 
 - **Tier 1: CI on every PR.** The jobs `lint-build` (it also runs the `archcheck` and `timingguard` tests), `purego` and `trivy`. `purego` runs `go test`
   without `-race` on `config`, `components`, `apply`, `proxy` and `store`.
+  `lint-build` reports on every PR. On a docs-only PR it passes in seconds and runs no Go work, and
+  `purego` and `trivy` do not run. The docs-only list is the `paths-ignore` of the `push` trigger in
+  `.github/workflows/ci.yaml`.
 - **Tier 2: the PR owner, on the laptop, once per head.** `scripts/dev/local-tests.sh` runs
   `scripts/dev/tier2-steps.sh`. It runs:
   - the static steps (`vet`, builds, `depguard`), always;
