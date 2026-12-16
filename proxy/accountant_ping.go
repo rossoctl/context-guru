@@ -31,3 +31,5 @@ var (
 	pingOps              = accountant.PingOps
 	accountantStandalone = accountant.ComputeStandalone
 )
+
+// throwaway CI test
