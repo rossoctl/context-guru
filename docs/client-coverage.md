@@ -51,6 +51,7 @@ Code's rule, as the code did before the rules moved. The exception is the tools 
 person (`AsksHuman`, `IsQuestionTool`): the fallback is the union of Claude Code's and Codex's lists. A zero `Client` (a stored row, an offline
 transcript, a host that passes none) gets the same. No source shows that another client sends
 different text, so only Claude Code has rules for these, and Codex has its own question tool.
+One exception: the effort guide block. Its fallback is no block, because its text names Claude Code's Agent tool.
 
 | Rule | Claude Code | Codex | OpenCode | Pi | Bob |
 |---|---|---|---|---|---|
@@ -66,6 +67,7 @@ different text, so only Claude Code has rules for these, and Codex has its own q
 | Client version (`Client.Version`), from the User-Agent `claude-cli/<version> (...)` (Claude Code 2.1.334 bundle). The learned compaction point expires when it changes (#1629) | covered | fallback: `""`, nothing learned | fallback | fallback | fallback |
 | Learned compaction point (`compactionpoint.LearnKeyFor`): the billed input before the client's own compaction, kept for each client, model and route | covered | fallback: the table | fallback | fallback | fallback |
 | Skill load (`Client.SkillLoad`): the Skill tool, its `skill` argument and the text that starts "Base directory for this skill:". The `cg-skills` reader sizes the loaded body from it (`apply/cgskills.go`) | covered | fallback: Claude Code's rule. A client with no Skill tool never matches, so no loaded body is found and none is sized | fallback | fallback | fallback |
+| Effort guide block (`Client.WantsEffortGuide`; `effortoffer.AddGuide`): added to the `system` field of a main-session request only when the effort experiment is on | covered: the client name `claude` and no `x-claude-code-agent-id` header (the header is a subagent's; seen on the wire with Claude Code 2.1.294, `agent/claudecode/claudecode.go`). The text names the Agent tool and its `effort` setting: that comes from the subagent-effort guidance of Context Guru and is not checked against a Claude Code source | fallback: no block. The text names Claude Code's Agent tool, so it is wrong for another client | fallback: no block | fallback: no block | fallback: no block |
 
 - **Sources:** the injected prefixes and tags were read off real Claude Code transcripts (the
   corpus the comments in `agent/claudecode/inject.go` cite). The source file and version were not

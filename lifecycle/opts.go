@@ -45,5 +45,8 @@ func (q Request) Opts() apply.Opts {
 		CompactionPoint: q.CompactionPoint, CompactionPointSource: q.CompactionPointSource,
 		CompactionPointKind: q.CompactionPointKind,
 		Tracker:             q.Tracker,
+		// Prepare places the effort markers itself, last (Pre.EffortStore and the vetoes). apply must not
+		// place them as well.
+		EffortByHost: true,
 	}
 }

@@ -44,7 +44,7 @@ func TestEffortMarkerAndDeferralRefusedTwice(t *testing.T) {
 		w.Write([]byte(`{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`))
 	}))
 	t.Cleanup(upstream.Close)
-	h := tdHandler(t, "ultrahigh", upstream.URL)
+	h := tdHandler(t, "ultrahigh\neffort_experiment:\n  enabled: true", upstream.URL)
 	srv := httptest.NewServer(h.Mux())
 	t.Cleanup(srv.Close)
 	// A first request lets deferral start (it is not refused: nothing defers yet).

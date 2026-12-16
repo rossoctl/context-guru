@@ -41,6 +41,7 @@ import (
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/cgskills"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/internal/logging"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
@@ -293,6 +294,16 @@ type Trace struct {
 	// FilteredDecls or FilteredDeclTokens, because it is no saving. The zero value says the request
 	// carries none, or the wire is not the chat wire.
 	CGSkills cgskills.Row
+	// EffortGuide is what the effort guide block (effortoffer.Guide) adds to this request: its
+	// bytes, for the host that prices the request, and the model id. Sizes only. The zero value says
+	// the request got no block. The block is no saving and no operation reports it; the client body
+	// the accountant reads gets the same block (AccountantClient), so the two bodies tie.
+	EffortGuide effortoffer.GuideRow
+	// Effort is what the host does for a request that carries effort markers (effortoffer.Run), or nil
+	// when it carries none. apply sets it only when it placed the markers itself (Opts.EffortByHost is
+	// false). The host adds Effort.BetaHeader to the upstream request, resends Effort.Without(body)
+	// on a 400 or 422, and prices Effort.Without(body); see effortoffer.Run.
+	Effort *effortoffer.Run
 	// HeadTTL1h says this request asked for the provider's ONE-HOUR cache tier on its head
 	// breakpoints (`tools`, `system`) while leaving the trailing message breakpoint at five
 	// minutes. False on every request unless the account opted in.
@@ -479,6 +490,25 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	// prevent, reproduced in the logs. cg.cache_boundary used to pass mode as an attr of
 	// its own; it does not any more, because that would now render the key twice.
 	ctx = logging.With(ctx, logging.From(ctx).With("mode", string(mode)))
+	// The effort markers (package effortoffer), on the FINAL body of every return below. This defer is
+	// registered before the 1-hour relabel and the tail mark, so it runs after both: the marker goes in
+	// last, as it did when lifecycle.Prepare placed it, and every operation above reports positions in the
+	// body without it. Only when the host did not take the step (Opts.EffortByHost), in an enforcing mode
+	// and not on a bypassed request.
+	if mode != components.ModeObserve && !bypass && !o.EffortByHost && pipe.EffortOffer() {
+		defer func() {
+			if res.Body == nil || res.Trace.Session == "" {
+				return
+			}
+			th := res.Trace.Thread.ID
+			if !res.Trace.ThreadResolved || th == "" {
+				th = thread.Primary
+			}
+			if out, run := effortoffer.Place(schema.WireFor(string(provider), o.API), o.Client, st, thread.Key(res.Trace.Session, th), res.Body); run != nil {
+				res.Body, res.Changed, res.Trace.Effort = out, true, run
+			}
+		}()
+	}
 	// The 1-hour-first relabel (#1261), on the FINAL body of every return below, after the tail mark has run
 	// (this defer is registered BEFORE the tail-mark one, so it runs AFTER it): it relabels every breakpoint, the
 	// tail mark included, whatever value markTail gave it. Here and not
@@ -572,7 +602,15 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	// What Context Guru's own skills add to this request, for the host that prices it. Read-only: counts and
 	// sizes. See cgskills.Row.
 	tr.CGSkills = measureCGSkills(body, pipe, o.Client, chatEnvelopeAdapter{}, cgRemoved)
-	envChanged := toolSchema || filteredDecls > 0 || cgRemoved > 0
+	// The effort guide (effortoffer.Guide): one block at the end of `system`, for a main-session request,
+	// when the effort experiment is on. Top-level `system`, so it lands here, before any byte offset into
+	// the body is taken. The same bytes on every request of the session. The step reads the request's shape
+	// and the client only (effortoffer.AddGuide). Not in observe mode (the body is never sent) and not on a
+	// bypassed request (it promises a byte-identical forward).
+	if !bypass && mode != components.ModeObserve && pipe.EffortGuide() {
+		body, tr.EffortGuide = effortoffer.AddGuide(schema.WireFor(string(provider), o.API), o.Client, body)
+	}
+	envChanged := toolSchema || filteredDecls > 0 || cgRemoved > 0 || tr.EffortGuide.Present()
 
 	// Mixed TTL: ask for the one-hour tier on the head's existing breakpoints. Here for the
 	// third time for the same reason as the two rewrites above — it edits `tools` and

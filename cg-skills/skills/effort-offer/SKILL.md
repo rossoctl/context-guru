@@ -93,8 +93,9 @@ Example:
 ## Limits
 
 - If `CLAUDE_CODE_EFFORT_LEVEL` is set, the environment fixes the level. Say so, and do not offer.
-- Context Guru changes the level only when its `effort_offer` setting is on (the `ultrahigh` preset
-  turns it on). If the level does not change after an answer, say that. `/effort` is the fallback
-  then, and it breaks the cache.
+- Context Guru changes the level only when its effort offer is on: the `ultrahigh` preset with
+  `effort_experiment.enabled: true`, or `effort_offer.enabled: true`. With the experiment on, Context
+  Guru also adds the same rules to the system prompt, so this skill is not needed. If the level
+  does not change after an answer, say that. `/effort` is the fallback then, and it breaks the cache.
 - A subagent never makes an offer. It has no user to answer, and the main session owns the level.
 - Ask at most once for each step. Keep each offer to one or two sentences.

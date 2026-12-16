@@ -4,13 +4,74 @@ Changing the effort level of a session with `/effort` breaks the prompt cache. T
 whole cached conversation as a miss. At a 300k-token context on Claude Opus 5.5, that rewrite costs
 about $1.50.
 
-The effort offer changes the level without that break. It needs the `effort-offer` skill and the
-setting `effort_offer.enabled`.
+The effort offer changes the level without that break. It is **experimental**. It runs only when you
+turn on the [effort experiment](#the-effort-experiment). It needs no plugin, no skill and no hook.
+
+## The effort experiment
+
+Two switches decide. Both must hold:
+
+1. The preset is `ultrahigh`.
+2. The setting `effort_experiment.enabled` is `true`. The default is `false`.
+
+```yaml
+preset: ultrahigh
+effort_experiment:
+  enabled: true
+```
+
+In every other preset the flag does nothing. With both switches on, Context Guru does three things:
+
+- **It adds the effort guide** to each main-session request: one text block at the **end** of the
+  `system` field. It starts with `[cg:effort-guide]`. It tells the model when to end a reply with an
+  offer (see below), and which `effort` to give a subagent. The model needs no skill file.
+  - The block is the same bytes on every request from the first one. It has no `cache_control`. The
+    prompt cache stays stable. The block is added once. It costs about 2 KB per request: Context Guru
+    writes the size to the request log line (`effort_guide_bytes`).
+  - **Only a main session of Claude Code gets it.** A subagent request (header
+    `x-claude-code-agent-id`), another client, a request with no tools, a model with no per-message
+    effort, a bypassed request and a non-Anthropic wire get no block.
+- **It turns on the effort offer step** (the marker insert, below).
+- **It works on every host.** The proxy, Cortex and the bifrost adapter get both from the library.
+
+To turn it off, remove `effort_experiment` or set `enabled: false`. The next request has no block,
+which breaks the prompt cache once in a session that is running.
+
+### Precedence
+
+1. `effort_offer.enabled`, when the document sets it, `true` or `false`, decides the marker step.
+   It is a manual override.
+2. Otherwise the marker step is on exactly when the experiment is on.
+3. The guide is on when the experiment is on **and** the marker step is on. So `effort_offer.enabled:
+   false` turns the guide off too: a guide without the step would make offers that change nothing.
+4. `effort_offer.enabled: true` alone, with no experiment, turns on the marker step and not the guide.
+   This is the behavior before the experiment.
+
+Before this change the `ultrahigh` preset turned the marker step on by itself. It does not now.
+
+### What a host must do
+
+A host that calls only `apply.BodyOpts` (Cortex) gets the guide and the marker from the library. The
+marker needs an API beta, so the host does this for a request with `res.Trace.Effort != nil`:
+
+1. Add `res.Trace.Effort.BetaHeader(values)` to the upstream `Anthropic-Beta` header, on every send of
+   the body (the forward, an in-band follow-up, a keep-alive ping).
+2. When the upstream answers 400 or 422 (`schema.IsRefusal`), send `res.Trace.Effort.Without(body)`
+   once, with no beta. Tool deferral's own resend works the same way and also needs `Without`.
+3. When that send is accepted, call `res.Trace.Effort.Settle(store, status)`. No later request of the
+   thread then gets a marker.
+4. Price `Without(body)` and read the client body through `apply.AccountantClient(own, res.Trace)`. The
+   guide is text Context Guru adds. The client body gets the same block, so the two bodies tie. The
+   size is in `res.Trace.EffortGuide` (bytes, for a later price).
+
+The proxy does the same through `lifecycle.Prepare`. `lifecycle.Request.Opts` sets
+`Opts.EffortByHost`, so `Prepare` places the marker last and `apply` does not place it a second time.
 
 ## How it works
 
-1. The skill asks the user a question that ends with the offer marker, for example
-   `Switch this session to low effort? Reply yes or no. [cg:effort-offer=low]`.
+1. The model asks the user a question that ends with the offer marker, for example
+   `Switch this session to low effort? Reply yes or no. [cg:effort-offer=low]`. The effort guide
+   tells it when to ask.
 2. The user answers with a short "yes". Allowed answers: `yes`, `y`, `yep`, `yeah`, `ok`, `okay`,
    `sure`, `go`, `do it`. Case and a trailing `.` or `!` do not matter. An offer may also list
    roles (see below). A reply that is exactly one of its role names chooses that role's level.
@@ -46,7 +107,7 @@ The reply to an offer, trimmed and in lower case, with trailing punctuation remo
 
 ## Roles at the start of a session
 
-The skill asks once at the start of a main session. It reads the optional file `cg-config.yaml`
+The model asks once at the start of a main session. It reads the optional file `cg-config.yaml`
 in the repo root:
 
 ```yaml
@@ -57,12 +118,13 @@ effort:
 ```
 
 With the file, the question lists the roles in the marker, and the user replies with `yes`, a role
-name or `no`. Context Guru reads no file. It sees only the roles that the skill writes into the
+name or `no`. Context Guru reads no file. It sees only the roles that the model writes into the
 marker, and it stores nothing.
 
 ## When Context Guru does nothing
 
-- The setting is off. It is **off by default**. The `ultrahigh` preset turns it on.
+- The setting is off. It is **off by default**. No preset turns it on by itself. The effort
+  experiment (`preset: ultrahigh` and `effort_experiment.enabled: true`) does.
 - The answer is not a short "yes" (a "no", a longer reply, no reply).
 - The model does not take a per-message effort change. Supported: Claude Opus 5.5, Opus 5,
   Sonnet 5.5, Haiku 5.5, Fable 5.1 and 5.2, Mythos 5.1 and 5.2.
@@ -97,15 +159,18 @@ too (`ultrahigh`). That request has no marker either, so the markers of that req
 ## Settings
 
 ```yaml
+effort_experiment:
+  enabled: true   # with preset: ultrahigh. Turns on the guide and the marker step.
 effort_offer:
-  enabled: true   # false turns it off, also under the ultrahigh preset
+  enabled: true   # manual override of the marker step only. false turns off the step and the guide.
 ```
 
 ## What it reads
 
-The rule reads its own offer marker at the end of an assistant message, and the one short user
-message after it. See the row `effort-offer` in [Data dependence](../data-dependence.md). The rule
-works the same at every storage level.
+The marker rule reads its own offer marker at the end of an assistant message, and the one short
+user message after it. The guide reads no text of the request: it reads the config, the client
+headers (is it a subagent), the model id and whether `tools` exists. See the rows `effort-offer` and
+`effort-guide` in [Data dependence](../data-dependence.md). Both work the same at every storage level.
 
 ## How we count the saving
 

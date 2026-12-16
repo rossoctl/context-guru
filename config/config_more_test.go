@@ -541,46 +541,83 @@ func TestCGSkillsByPreset(t *testing.T) {
 	}
 }
 
-// `effort_offer.enabled` (#1694) is off unless set. Only the ultrahigh preset sets it. A value in
-// the document, true or false, wins over the preset.
-func TestEffortOfferReachesThePipeline(t *testing.T) {
-	for doc, want := range map[string]bool{
-		"preset: off\n":          false,
-		"preset: conservative\n": false,
-		"preset: medium\n":       false,
-		"preset: high\n":         false,
-		"preset: xhigh\n":        false,
-		"preset: ultrahigh\n":    true,
-		"preset: ultrahigh\neffort_offer:\n  enabled: false\n": false,
-		"preset: xhigh\neffort_offer:\n  enabled: true\n":      true,
-		"preset: off\neffort_offer:\n  enabled: true\n":        true,
-		"preset: off\neffort_offer:\n  enabled: false\n":       false,
-	} {
-		c, err := LoadBytes([]byte(doc))
+// The gate of the effort features (#1694). The effort offer (`effort_offer.enabled`) and the effort
+// guide are off in every preset. The experiment (`effort_experiment.enabled`) turns both on in the
+// ultrahigh preset only. A value of `effort_offer.enabled` in the document, true or false, wins for the
+// offer step; the guide needs the experiment AND the offer step.
+func TestEffortGateTable(t *testing.T) {
+	type want struct{ offer, guide bool }
+	var cases []struct {
+		doc  string
+		want want
+	}
+	add := func(doc string, offer, guide bool) {
+		cases = append(cases, struct {
+			doc  string
+			want want
+		}{doc, want{offer, guide}})
+	}
+	for name := range presets {
+		on := name == "ultrahigh"
+		p := "preset: " + name + "\n"
+		exp := "effort_experiment:\n  enabled: true\n"
+		off := "effort_experiment:\n  enabled: false\n"
+		// No flag, or the flag off: nothing, in every preset.
+		add(p, false, false)
+		add(p+off, false, false)
+		// The flag on: everything in ultrahigh, nothing elsewhere.
+		add(p+exp, on, on)
+		// The explicit offer key alone (no experiment): the step only, never the guide.
+		add(p+"effort_offer:\n  enabled: true\n", true, false)
+		add(p+"effort_offer:\n  enabled: false\n", false, false)
+		// The explicit key with the experiment: the key wins for the step. false also turns the guide off.
+		add(p+exp+"effort_offer:\n  enabled: true\n", true, on)
+		add(p+exp+"effort_offer:\n  enabled: false\n", false, false)
+	}
+	add("effort_experiment:\n  enabled: true\n", false, false) // no preset
+	add("pipeline: [format]\neffort_experiment:\n  enabled: true\n", false, false)
+	for _, tc := range cases {
+		c, err := LoadBytes([]byte(tc.doc))
 		if err != nil {
-			t.Fatalf("%q: %v", doc, err)
+			t.Fatalf("%q: %v", tc.doc, err)
 		}
 		pipe, err := c.Build(nil)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%q: %v", tc.doc, err)
 		}
-		if pipe.EffortOffer() != want {
-			t.Errorf("%q: EffortOffer() = %v, want %v", doc, pipe.EffortOffer(), want)
-		}
-	}
-	for name := range presets {
-		if name == "ultrahigh" {
-			continue
-		}
-		c, err := LoadBytes([]byte("preset: " + name + "\n"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if c.EffortOffer.On() {
-			t.Errorf("preset %s turns the effort offer on: only ultrahigh may", name)
+		if pipe.EffortOffer() != tc.want.offer || pipe.EffortGuide() != tc.want.guide {
+			t.Errorf("%q: offer=%v guide=%v, want offer=%v guide=%v", tc.doc, pipe.EffortOffer(), pipe.EffortGuide(), tc.want.offer, tc.want.guide)
 		}
 	}
-	if _, err := LoadBytes([]byte("effort_offer:\n  enable: true\n")); err == nil {
-		t.Error("a typo'd effort_offer key was accepted")
+}
+
+// A typo in either key is refused when the document is written (Validate), not at the next request.
+func TestEffortKeysRefuseTypos(t *testing.T) {
+	for _, doc := range []string{
+		"effort_offer:\n  enable: true\n",
+		"effort_experiment:\n  enable: true\n",
+		"effort_experiments:\n  enabled: true\n",
+		"effort_experiment:\n  enabled: maybe\n",
+	} {
+		if err := Validate([]byte(doc)); err == nil {
+			t.Errorf("%q was accepted", doc)
+		}
+	}
+	if err := Validate([]byte("preset: ultrahigh\neffort_experiment:\n  enabled: true\n")); err != nil {
+		t.Errorf("the experiment document was refused: %v", err)
+	}
+}
+
+// The ultrahigh preset no longer carries the effort offer by itself: only the experiment turns it on.
+func TestUltrahighDoesNotTurnTheOfferOnByItself(t *testing.T) {
+	c, err := LoadBytes([]byte("preset: ultrahigh\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.EffortOffer.Enabled != nil || c.EffortExperiment.Enabled {
+		t.Errorf("ultrahigh sets effort keys: offer=%v experiment=%v", c.EffortOffer.Enabled, c.EffortExperiment.Enabled)
+	}
+	if offer, guide := c.EffortFlags(); offer || guide {
+		t.Errorf("EffortFlags = %v, %v; want false, false", offer, guide)
 	}
 }

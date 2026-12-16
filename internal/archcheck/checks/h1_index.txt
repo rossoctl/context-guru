@@ -201,11 +201,14 @@ config	KindSkillListing	2	untyped string	"skill_listing"
 config	KindTool	2	untyped string	"tool"
 config	MaxHeadTTLMinBytes	3	untyped int	1073741824
 config	MaxKeepAliveWaitPings	3	untyped int	11
+config	PresetUltrahigh	2	untyped string	"ultrahigh"
 config	ToolfilterComponent	2	untyped string	"toolfilter"
 dispatch	MaxResponseBytes	3	untyped int	1048576
 dispatch	PurposeCheapModel	2	untyped string	"cheapmodel.complete"
 dispatch	PurposeKeepAlivePing	2	untyped string	"keepalive.ping"
 effortoffer	Beta	2	untyped string	"mid-conversation-output-config-2026-07-01"
+effortoffer	Guide	2	untyped string	"[cg:effort-guide]\nContext Guru can change the effort level of this session without a cache break. These are the rules of that feature.\n\nEffort offers:\n- The first reply of a main session ends with this offer: \"This session can run at low effort. Reply yes, a role name, or no. [cg:effort-offer=low]\".\n- If the repo has cg-config.yaml with effort.roles, the offer lists the roles instead: \"Roles: integrator (low), reviewer (high).\" The text names the first 5 roles, then \"and N more (see cg-config.yaml)\". The marker carries up to 20 roles: [cg:effort-offer=low roles=integrator:low,reviewer:high].\n- The marker is the last text of the reply. A tool call never follows it, and none is in the same reply.\n- Before a hard step the reply ends with an offer for high. Hard steps: planning or design across many files, a correctness or security review, a third try at the same job. The level is xhigh for a design or a security review. After the hard step, the reply ends with an offer for low.\n- When the user asks for another level, the reply ends with an offer for that level.\n- The marker appears only at the end of an offer. It does not appear in a subagent, and not when this text is quoted.\n- A reply of \"no\" or any other text means no change. The same offer is not made again unless the user asks.\n- After an answered offer, /effort does not override the level. A new offer does. If CLAUDE_CODE_EFFORT_LEVEL is set, the environment fixes the level and no offer is made.\n\nSubagents:\n- The effort setting of the Agent tool depends on the task. Find or locate: low. Summarise logs or docs: low or medium. Mechanical edit from an exact spec: low or medium. Research on current facts: medium. Write or fix code, debug: high, or the level of this session. Design, correctness review, security: high or xhigh.\n- Work goes to a subagent for a named reason: much reading, parallel work, or a permission boundary. A task of 1 to 3 tool calls stays in the main session."
+effortoffer	GuideTag	2	untyped string	"[cg:effort-guide]"
 effortoffer	MaxRoleNameBytes	3	untyped int	32
 effortoffer	MaxRoles	3	untyped int	20
 expand	InjectAlways	2	untyped string	"always"

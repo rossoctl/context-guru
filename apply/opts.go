@@ -147,6 +147,12 @@ type Opts struct {
 	// thread": the sweep's question is Anthropic only, so it is false for every OpenAI thread, which the
 	// keeper does ping. See components.Ctx.CanSweepAtPing. nil => it cannot.
 	CanSweepAtPing func(session, thread string) bool
+	// EffortByHost says the host places the effort markers itself, last, after its own steps
+	// (lifecycle.Prepare does, and lifecycle.Request.Opts sets this). apply then skips the step, so
+	// no request gets a marker twice. False, the default, makes apply place them as the last step of
+	// BodyOpts: a host that calls BodyOpts and nothing else (Cortex) gets the effort offer with no
+	// other wiring. See Trace.Effort for what that host does with the result.
+	EffortByHost bool
 	// Tracker, when set, owns the per-session cached-prefix boundary. Supplying it also
 	// removes the concurrent-turn race in the legacy read-then-deferred-write of prevLen.
 	// nil => the legacy store-backed path, unchanged for library callers and /compact.

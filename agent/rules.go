@@ -188,3 +188,21 @@ func (t InjectedText) HasTag(text string) bool {
 func (c Client) IsInjectedOnlyBlock(text string) bool {
 	return c.Name == ClientClaude && claudecode.IsReminderBlock(text)
 }
+
+// WantsEffortGuide reports whether this request is one that gets the effort guide (package
+// effortoffer): a request of the MAIN session of a client whose model can start subagents with an
+// `effort` setting and make effort offers.
+//
+// Claude Code: a request with the client name `claude` and no subagent id. A subagent request of
+// Claude Code carries the header x-claude-code-agent-id (AgentHeader). The main thread carries none.
+// Source for the header: seen on the wire with Claude Code 2.1.294 (agent/claudecode/claudecode.go).
+// The guide text names the Agent tool and its `effort` setting. That comes from Context Guru's
+// subagent-effort guidance and is not checked against a Claude Code source.
+//
+// Fallback, for every other client and for no signal (a zero Client, a host with no headers): false,
+// so the request gets no block. The guide names Claude Code's Agent tool, so the text is wrong for
+// another client. No block is also the safe side: it leaves the request as the client sent it.
+// A subagent of Claude Code is the same as any other no-block case.
+func (c Client) WantsEffortGuide() bool {
+	return c.Name == ClientClaude && c.SubagentID() == ""
+}
