@@ -213,16 +213,25 @@ func unmasked(b []byte) []byte {
 	return out
 }
 
-// heldFor is what the dispatcher holds for one keep-alive key, read under its lock.
-func heldFor(k *keeper, key keepalive.Key) (target, bool) {
-	k.d.mu.Lock()
-	defer k.d.mu.Unlock()
-	for _, t := range k.d.held {
+// heldTarget is a held target with the masked credential the table holds for it.
+type heldTarget struct {
+	target
+	auth []credmask.HeldHeader
+}
+
+// heldFor is what the dispatcher holds for one keep-alive key, read under its lock. auth is the
+// held buffer itself, not a clone, so a test can see it zeroed on release.
+func heldFor(k *keeper, key keepalive.Key) (heldTarget, bool) {
+	var out heldTarget
+	found := false
+	k.d.held.Range(func(_ dispatch.Ref, t target, auth []credmask.HeldHeader) bool {
 		if t.kind == kindSession && t.key == key {
-			return *t, true
+			out, found = heldTarget{target: t, auth: auth}, true
+			return false
 		}
-	}
-	return target{}, false
+		return true
+	})
+	return out, found
 }
 
 // pingWireBody is what a ping of body puts on the wire: the keeper's pingBody for the Messages
