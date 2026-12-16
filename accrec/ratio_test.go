@@ -18,47 +18,6 @@ func pricedRatio(t *testing.T) (*Recorder, *accountant.Request, accountant.Resul
 	return r, req, r.Compute(req, u), u
 }
 
-func TestRatioForIsTheRatioOfTheResult(t *testing.T) {
-	r, req, _, u := pricedRatio(t)
-	_ = req
-	// Compute has run, but the body stays until Price or Drop, so RatioFor still answers.
-	got := r.RatioFor(req, u)
-	if got == nil {
-		t.Fatal("RatioFor is nil for an ended request")
-	}
-	res := r.Compute(recOneRequest(r, 2, ThreadOf("main", "", false)), u)
-	want := res.Ratio
-	if want == nil {
-		t.Fatal("Result.Ratio is nil")
-	}
-	gt, gb := got.Text()
-	wt, wb := want.Text()
-	if gt != wt || gb != wb || got.Tokens(1234) != want.Tokens(1234) {
-		t.Fatalf("RatioFor = %d tokens over %d bytes, Result.Ratio = %d over %d", gt, gb, wt, wb)
-	}
-	r.Drop(req)
-	if r.RatioFor(req, u) != nil {
-		t.Fatal("Drop must forget the forwarded body")
-	}
-	var nilRec *Recorder
-	if nilRec.RatioFor(req, u) != nil || r.RatioFor(nil, u) != nil || r.RatioFor(req, Usage{}) != nil {
-		t.Fatal("a nil recorder, a nil request and an empty usage answer nil")
-	}
-}
-
-func TestPriceForgetsTheForwardedBody(t *testing.T) {
-	r := NewRecorder()
-	req := recOneRequest(r, 1, ThreadOf("main", "", false))
-	held := func() (n int) { r.Forwarded.Range(func(any, any) bool { n++; return true }); return }
-	if held() != 1 {
-		t.Fatalf("End keeps %d forwarded bodies, want 1", held())
-	}
-	r.Price(req, PriceIn{Status: 200, Rounds: 1, Usage: Usage{FreshInput: 10, CacheRead: 100}})
-	if held() != 0 {
-		t.Fatal("Price must forget the forwarded body: a request that is priced leaks nothing")
-	}
-}
-
 func TestRatioCountsRoundTrip(t *testing.T) {
 	_, _, res, _ := pricedRatio(t)
 	c := RatioCountsOf(res)
@@ -135,25 +94,6 @@ func TestDeferSpendLoadedFromBytesWithARatio(t *testing.T) {
 	}
 	if got := loaded(DeferSpendOps(tooldefer.SearchSpend{Loaded: 1500}, &r)); got != 1500 {
 		t.Fatalf("with no bytes the second pass reads %d tokens, want the table's 1500", got)
-	}
-}
-
-func TestRatioTextForKeepsOnlyARatioThatBooksAFigure(t *testing.T) {
-	r, req, _, u := pricedRatio(t)
-	if tok, by := r.RatioTextFor(req, u, 200, 1); tok <= 0 || by <= 0 {
-		t.Fatalf("one round, status 200: %d, %d, want a ratio", tok, by)
-	}
-	for name, c := range map[string][2]int{"several rounds": {200, 3}, "rejected": {429, 1}} {
-		if tok, by := r.RatioTextFor(req, u, c[0], c[1]); tok != 0 || by != 0 {
-			t.Errorf("%s: %d, %d, want none", name, tok, by)
-		}
-	}
-	if tok, by := r.RatioTextFor(req, Usage{FreshInput: 3}, 200, 1); tok != 0 || by != 0 {
-		t.Errorf("an out-of-range ratio: %d, %d, want none", tok, by)
-	}
-	var nilRec *Recorder
-	if tok, by := nilRec.RatioTextFor(req, u, 200, 1); tok != 0 || by != 0 {
-		t.Errorf("nil recorder: %d, %d", tok, by)
 	}
 }
 

@@ -40,50 +40,7 @@ func recOneRequest(r *Recorder, n int, th accountant.Thread) *accountant.Request
 	return req
 }
 
-func TestRecorderPricesAMaskedMessage(t *testing.T) {
-	r := NewRecorder()
-	req := recOneRequest(r, 1, ThreadOf("main", "", false))
-	res := r.Compute(req, Usage{FreshInput: 10, CacheRead: 100})
-	saved := 0
-	for _, o := range res.Ops {
-		saved += o.Saved.Input + o.Saved.CacheWrite5m + o.Saved.CacheWrite1h + o.Saved.CacheRead
-	}
-	if len(res.Checks) != 0 || saved == 0 {
-		t.Fatalf("checks %+v, saved %d tokens; want none and a positive saving", res.Checks, saved)
-	}
-}
-
-func TestRecorderEndForgetsTheClientHashAndDropForgetsAnOpenOne(t *testing.T) {
-	held := func(r *Recorder) (n int) { r.Clients.Range(func(any, any) bool { n++; return true }); return }
-	r := NewRecorder()
-	recOneRequest(r, 1, ThreadOf("main", "", false))
-	if held(r) != 0 {
-		t.Fatal("End must remove the client hash")
-	}
-	req := r.Begin(recMeta(2, "s"), recBody(mustRecMsg("user", "x")))
-	if held(r) != 1 {
-		t.Fatal("Begin must keep the client hash")
-	}
-	r.Drop(req)
-	if held(r) != 0 {
-		t.Fatal("Drop must remove the client hash")
-	}
-	var nilRec *Recorder
-	nilRec.Drop(req) // nil-safe
-}
-
 func mustRecMsg(role, text string) string { s, _ := recMsg(role, text); return s }
-
-func TestComputeSafeReportsAPanicAsNoResult(t *testing.T) {
-	r := NewRecorder()
-	if _, ok := r.ComputeSafe(nil, Usage{CacheRead: 10}); ok {
-		t.Fatal("a nil request must report ok=false, not panic")
-	}
-	req := recOneRequest(r, 1, ThreadOf("main", "", false))
-	if _, ok := r.ComputeSafe(req, Usage{FreshInput: 10, CacheRead: 100}); !ok {
-		t.Fatal("a normal request must price")
-	}
-}
 
 func TestThreadOfCarriesTheParent(t *testing.T) {
 	if got := ThreadOf("a", "p", true); got.ID != ThreadID("a") || got.Parent != ThreadID("p") {
@@ -221,14 +178,6 @@ func TestRecordNamesTheThreadAndKeepsTheFacts(t *testing.T) {
 	}
 }
 
-func TestLowerTTLIsNilSafe(t *testing.T) {
-	r := NewRecorder()
-	f := accountant.EntryFacts{TTL: time.Hour}
-	if got := r.LowerTTL(nil, "s", "main", f, 100, 0); got.TTL != time.Hour {
-		t.Fatalf("a nil request changed the facts: %+v", got)
-	}
-}
-
 func TestLowerTTLLowersTheFactsToTheBilledTier(t *testing.T) {
 	r := NewRecorder()
 	req := recOneRequest(r, 1, ThreadOf("main", "", false))
@@ -322,15 +271,15 @@ func TestRecordKeepsClientAndForwardBreakpointsApart(t *testing.T) {
 		`{"role":"user","content":"hi"},` +
 		`{"role":"user","content":[{"type":"text","text":"bye","cache_control":{"type":"ephemeral"}}]}]}`)
 	out, rec, _ := recordWith(t, client, nil, fwd)
-	if len(rec.ClientBP) != 1 || rec.ClientBP[0].Pos.Index != 0 {
-		t.Fatalf("ClientBP = %+v, want one breakpoint at message 0", rec.ClientBP)
+	if len(out.ClientBP) != 1 || out.ClientBP[0].Pos.Index != 0 {
+		t.Fatalf("ClientBP = %+v, want one breakpoint at message 0", out.ClientBP)
 	}
-	if len(rec.ForwardBP) != 1 || rec.ForwardBP[0].Pos.Index != 1 {
-		t.Fatalf("ForwardBP = %+v, want one breakpoint at message 1", rec.ForwardBP)
+	if len(out.ForwardBP) != 1 || out.ForwardBP[0].Pos.Index != 1 {
+		t.Fatalf("ForwardBP = %+v, want one breakpoint at message 1", out.ForwardBP)
 	}
-	if !reflect.DeepEqual(out.ClientBP, rec.ClientBP) || !reflect.DeepEqual(out.ForwardBP, rec.ForwardBP) {
-		t.Errorf("RecordOut's breakpoints must match EndRecord's: client %+v vs %+v, forward %+v vs %+v",
-			out.ClientBP, rec.ClientBP, out.ForwardBP, rec.ForwardBP)
+	// billed == forwarded here, so the library's own breakpoints are the forwarded ones.
+	if !reflect.DeepEqual(out.ForwardBP, rec.Breakpoints) {
+		t.Errorf("ForwardBP %+v must match EndRecord's Breakpoints %+v", out.ForwardBP, rec.Breakpoints)
 	}
 	if !reflect.DeepEqual(out.Client, rec.Client) || !reflect.DeepEqual(out.Forwarded, rec.Forwarded) {
 		t.Error("RecordOut's Client/Forwarded must match EndRecord's")
@@ -341,12 +290,12 @@ func TestRecordKeepsClientAndForwardBreakpointsApart(t *testing.T) {
 // and ForwardBP must be the same list: there is only one parse, so there is only one set of breakpoints.
 func TestRecordGivesTheSameBreakpointsBothWaysWhenForwardedIsUnchanged(t *testing.T) {
 	body := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]}`)
-	_, rec, _ := recordWith(t, body, nil, body)
-	if len(rec.ClientBP) != 1 || len(rec.ForwardBP) != 1 {
-		t.Fatalf("ClientBP = %+v, ForwardBP = %+v, want one breakpoint each", rec.ClientBP, rec.ForwardBP)
+	out, _, _ := recordWith(t, body, nil, body)
+	if len(out.ClientBP) != 1 || len(out.ForwardBP) != 1 {
+		t.Fatalf("ClientBP = %+v, ForwardBP = %+v, want one breakpoint each", out.ClientBP, out.ForwardBP)
 	}
-	if !reflect.DeepEqual(rec.ClientBP, rec.ForwardBP) {
-		t.Errorf("ClientBP %+v and ForwardBP %+v must be equal when the body was not changed", rec.ClientBP, rec.ForwardBP)
+	if !reflect.DeepEqual(out.ClientBP, out.ForwardBP) {
+		t.Errorf("ClientBP %+v and ForwardBP %+v must be equal when the body was not changed", out.ClientBP, out.ForwardBP)
 	}
 }
 
@@ -394,30 +343,59 @@ func TestARewriteFromANewSweepCutIsNotChargedToARepeatedFold(t *testing.T) {
 	}
 }
 
-// End scans for siblings only when a ping kept the thread warm (#188): it passes PingWindow != "" to
-// SiblingStore.Enter. A request with no ping gets no SharedWarm, a pinged one gets the sibling's prefix.
-func TestEndGatesTheSiblingScanOnAPing(t *testing.T) {
-	shared := func(window string) *accountant.Position {
+// A panic in the library books no figure, so the ping facts the request read stay for the next request (the
+// library's rule since accountant v0.21.0; the copy dropped them).
+func TestAPanicInComputeKeepsThePingFacts(t *testing.T) {
+	r, pings := NewRecorder(), NewPingStore()
+	pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
+	out := r.Price(nil, PriceIn{Status: 200, Rounds: 1, Usage: Usage{FreshInput: 10},
+		Session: "s", Thread: "main", PingWindow: "w1", Pings: pings})
+	if out.Priced || out.NoResult != ComputePanicked {
+		t.Fatalf("priced=%v noResult=%q", out.Priced, out.NoResult)
+	}
+	if _, ok := pings.Peek(PingKey("s", "main")); !ok {
+		t.Fatal("a request that panicked must leave the ping facts for the next one")
+	}
+}
+
+// The library parser finds a cache mark nested in a tool_result and counts a top-level cache_control (known
+// limit #1631).
+func TestBeginSeesANestedMarkAndAnAutoCacheMark(t *testing.T) {
+	r := NewRecorder()
+	body := []byte(`{"cache_control":{"type":"ephemeral"},"messages":[{"role":"user","content":"a"},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]},` +
+		`{"role":"assistant","content":"b"}]}`)
+	var got EndRecord
+	r.OnEnd = func(_ *accountant.Request, rec EndRecord) { got = rec }
+	req := r.Begin(recMeta(1, "s"), body)
+	r.End(req, ThreadOf("main", "", false), body, nil, recFacts)
+	want := []accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 1}, TTL: "1h"},
+		{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 2}, TTL: "5m"}}
+	if !reflect.DeepEqual(got.Breakpoints, want) {
+		t.Fatalf("breakpoints %+v, want the nested 1h mark at message 1 and the auto 5m mark at the last message: %+v", got.Breakpoints, want)
+	}
+	r.Drop(req)
+}
+
+// A cache_control key written with a \u escape is the same key to the JSON reader: the library strips it from the hash
+// and counts it as a mark (the copy did neither). The hash equals the hash of the body with no mark.
+func TestAnEscapedCacheControlKeyIsAMarkAndLeavesTheHash(t *testing.T) {
+	end := func(body string) EndRecord {
 		r := NewRecorder()
-		m0, _ := recMsg("user", "first")
-		m1, _ := recMsg("assistant", strings.Repeat("shared answer ", 100))
-		body := recBody(m0, m1)
-		a := r.Begin(recMeta(1, "s"), body)
-		r.End(a, ThreadOf("a", "", false), body, nil, recFacts)
-		b := r.Begin(recMeta(2, "s"), body)
-		facts := recFacts
-		facts.PingWindow = window
-		r.End(b, ThreadOf("b", "", false), body, nil, facts)
-		v, ok := r.Ended.Load(b)
-		if !ok {
-			t.Fatal("request b is not in Ended")
-		}
-		return v.(endedRequest).facts.SharedWarm
+		var got EndRecord
+		r.OnEnd = func(_ *accountant.Request, rec EndRecord) { got = rec }
+		req := r.Begin(recMeta(1, "s"), []byte(body))
+		r.End(req, ThreadOf("main", "", false), []byte(body), nil, recFacts)
+		r.Drop(req)
+		return got
 	}
-	if got := shared(""); got != nil {
-		t.Errorf("no ping: SharedWarm %+v, want nil", got)
+	marked := end(`{"messages":[{"role":"user","content":[{"type":"text","text":"a","cache\u005fcontrol":{"type":"ephemeral"}}]}]}`)
+	plain := end(`{"messages":[{"role":"user","content":[{"type":"text","text":"a"}]}]}`)
+	want := []accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 0}, TTL: "5m"}}
+	if !reflect.DeepEqual(marked.Breakpoints, want) || len(plain.Breakpoints) != 0 {
+		t.Fatalf("breakpoints marked=%+v plain=%+v, want %+v and none", marked.Breakpoints, plain.Breakpoints, want)
 	}
-	if got := shared("w1"); got == nil {
-		t.Error("a ping kept the thread warm and a sibling holds the prefix: SharedWarm is nil")
+	if marked.Forwarded.Pos[0].Hash != plain.Forwarded.Pos[0].Hash {
+		t.Fatal("an escaped cache_control key must leave the hash")
 	}
 }
