@@ -1875,6 +1875,15 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 	var resp *http.Response
 	var respBody []byte
 	var isSSE bool
+	// lastSentBody is the request body of whichever round was most recently sent upstream —
+	// round 0's `body` (after its own refusal retries settle it), then each later round's
+	// `nextBody` inside Send. The keep-alive Touch below reads this, not `body`: `body` itself
+	// is never reassigned past round 0 any more (the old inline loop did `body = ans.Next` each
+	// round; inband.Drive now owns that rewrite internally), so `body` alone would freeze at
+	// round 0's bytes for the rest of the request — wrong on any multi-round continuation, and
+	// specifically wrong with InBandBreakpoint on (#784), where only the FINAL round's body
+	// carries the breakpoint moved onto the follow-up content.
+	var lastSentBody []byte
 	// countLeak attributes a proxy tool_use this loop handed the client, BY TOOL (#174). pass
 	// reports the names it withheld, so every hand-back knows what it is handing back —
 	// including the two bail sites that never parse the turn (a failed SSE aggregation, a
@@ -1949,11 +1958,13 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			Store: tn.Store, Shadow: tn.Shadow, Mode: tn.Mode, Session: session, ThreadID: threadID,
 			Learn: learnKey, Compaction: agentCompaction,
 			UsageOK: usageOK, Billed: billed, RatioTokens: ratioTok, RatioBytes: ratioBytes, Forwarded: status/100 == 2, CacheRead: int(usage.CacheRead),
-			// Hand the finished request to the keep-alive. At request end, so `body` is the bytes that actually
-			// went upstream on the final round (an expand round rewrites it) and the prefix a ping
-			// would replay is the one the provider just hashed. Costs nothing when no tenant has opted in.
+			// Hand the finished request to the keep-alive. At request end, so `lastSentBody` is
+			// the bytes that actually went upstream on the FINAL round (an expand round rewrites
+			// it, and under InBandBreakpoint (#784) only the final round's body carries the
+			// breakpoint moved onto the follow-up content) and the prefix a ping would replay is
+			// the one the provider just hashed. Costs nothing when no tenant has opted in.
 			Touch: func() {
-				cp.noteKeepAlivePlan(h.keeper.recordTouch(touchAlias, touchAtMs, touchSeq, tn, session, threadID, lastUpStart, ac.reqT0(), body, up, r, provider, up.path, status, usage, usageOK, cp.earlyOpenTasks(h)))
+				cp.noteKeepAlivePlan(h.keeper.recordTouch(touchAlias, touchAtMs, touchSeq, tn, session, threadID, lastUpStart, ac.reqT0(), lastSentBody, up, r, provider, up.path, status, usage, usageOK, cp.earlyOpenTasks(h)))
 			},
 			Ledger: func() {
 				h.deferLedger(r.Context(), ac, di, usage, usageOK && status == http.StatusOK, deferSearches)
@@ -2390,6 +2401,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			rs = rs.After(step)
 		}
 	}
+	lastSentBody = body
 	if handleUpstreamResponse(0, body, err, upStart0) {
 		return
 	}
@@ -2437,6 +2449,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			rounds = sendRound + 1
 			upStart := time.Now()
 			lastUpStart = upStart
+			lastSentBody = nextBody
 			var err error
 			resp, err = h.doUpstream(r, up, nextBody)
 			if handleUpstreamResponse(sendRound, nextBody, err, upStart) {
@@ -2452,9 +2465,14 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			return expand.AggregateSSE(w, raw)
 		},
 	})
-	if handled {
-		return
-	}
+	// This bookkeeping is pure accounting (counters, a slice append, log lines), and it must
+	// run on EVERY round Answer actually ran on — including a drive that also set `handled`.
+	// A round can answer plainly over SSE (Send's "already streamed, nothing held" path, which
+	// sets handled) while an EARLIER round in the same drive resolved an expand or answered a
+	// stray; running this only after `if handled { return }` silently dropped that earlier
+	// round's counts. The client response is already complete by the time handled is set, but
+	// expanded/deferSearches/the stray and search debug lines are not about the client response
+	// — skipping them here just loses the count, it does not avoid writing anything twice.
 	for i, ans := range driveResult.Rounds {
 		if ans.Searches > 0 {
 			deferSearches.N += ans.Searches
@@ -2478,6 +2496,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			adjudicate.NoteAnsweredInBand(ans.Strays)
 			lg.Debug("cg.adjudicate_stray", "answered_in_band", ans.Strays, "round", i)
 		}
+	}
+	if handled {
+		return
 	}
 	if driveResult.Capped && searchOn && di != nil {
 		// The cap is reached, so this call cannot be answered — the client gets it, and bail

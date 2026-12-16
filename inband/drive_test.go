@@ -67,6 +67,32 @@ func TestDriveHitsTheRoundCapAndBails(t *testing.T) {
 	}
 }
 
+func TestDriveBailsWithoutPanicWhenAggregateFails(t *testing.T) {
+	st := store.NewMemory(store.Options{})
+	st.Put("HASH", []byte("THE ORIGINAL"))
+	sendCalls := 0
+	res := Drive(DriveRequest{
+		Turn: turn(st, msg(expandUse("tu1", "HASH")), Sinks{}),
+		Send: func(body []byte) ([]byte, error) {
+			sendCalls++
+			// Raw bytes an SSE aggregator could not reconstruct into a message.
+			return []byte("not a reconstructable event stream"), nil
+		},
+		Aggregate: func(wire string, raw []byte) ([]byte, bool) {
+			return nil, false
+		},
+	})
+	// An Aggregate failure bails like any other — but NOT via the round cap: Answer never ran
+	// on this round at all, so Capped must stay false (the host's cap-only bookkeeping, e.g. a
+	// leaked-search note, must not fire here).
+	if !res.Bail || res.Capped || sendCalls != 1 || len(res.Rounds) != 1 {
+		t.Fatalf("result %+v, sendCalls %d", res, sendCalls)
+	}
+	if res.Body == nil {
+		t.Fatal("Body must carry the round's raw bytes even though they could not be aggregated")
+	}
+}
+
 func TestDriveBailsWithoutPanicWhenSendFails(t *testing.T) {
 	st := store.NewMemory(store.Options{})
 	st.Put("HASH", []byte("THE ORIGINAL"))
