@@ -585,6 +585,7 @@ func TestResponsesExpandLoopRestoresStashedImage(t *testing.T) {
 // tool_use is context_guru_expand; the request carries a <<cg:HASH>> marker so the
 // proxy buffers+aggregates the SSE, resolves the original, and re-invokes upstream.
 func TestExpandSSELoop(t *testing.T) {
+	buf := captureDebugLogs(t)
 	var up upstreamCapture
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		round := up.record(r)
@@ -655,6 +656,25 @@ func TestExpandSSELoop(t *testing.T) {
 	stresp.Body.Close()
 	if snap.SSEBuffered != 1 || snap.SSEStreamed != 0 {
 		t.Fatalf("a response OPENING with the expand call must still be buffered: %+v", snap)
+	}
+	// Round 1 resolved the expand call; round 2 answered plainly over SSE with no proxy tool
+	// call at all, which ends the request from inside inband.Drive's Send callback (the
+	// "already streamed, nothing held" path) rather than through the normal per-round
+	// bookkeeping tail. The "expands" count on the lifecycle log line has to survive that: it
+	// comes from walking every round inband.Answer actually ran on, and round 1 — not the one
+	// that ended the request — is where the resolve happened.
+	var reqLine map[string]any
+	for _, rec := range buf.records(t) {
+		if rec["msg"] == "cg.request" {
+			reqLine = rec
+		}
+	}
+	if reqLine == nil {
+		t.Fatal("no cg.request log line")
+	}
+	if n, _ := reqLine["expands"].(float64); n != 1 {
+		t.Fatalf("cg.request expands = %v; want 1 (round 1's resolve, lost if round 2's early "+
+			"return skips the per-round bookkeeping)", reqLine["expands"])
 	}
 }
 
