@@ -65,6 +65,42 @@ Run it:
   the changed Go packages. A finding holds the turn one time. Benchmark and capture runs set
   `CG_ARCHCHECK_OFF=1`, and the hook then does nothing.
 
+The table lists every check. `make archcheck-docs` writes it from the check registry, and
+`make archcheck-update` runs that too. Do not edit it by hand. The test
+`go test ./internal/archcheck/...` fails when the table is stale.
+
+<!-- archcheck-table:begin -->
+
+| Id | Mode | What it finds | Check file | Baseline (files / hits) | Index file |
+| --- | --- | --- | --- | --- | --- |
+| `a2` | report | a cost formula or a price-like literal outside the accountant | `internal/archcheck/checks/a2.go` | 15 / 28 | none |
+| `a3` | block | a token estimate by a fixed divisor, or a use of BilledDeltaFactor; use the accountant's live request ratio | `internal/archcheck/checks/a3.go` | 5 / 6 | none |
+| `c1` | block | a string that one client sends (a header, tool name, marker or prompt phrase) is outside the agent packages | `internal/archcheck/checks/c1.go` | 12 / 29 | `internal/archcheck/checks/c1_signals.txt` |
+| `c2` | block | library code reads User-Agent or a vendor header; take agent.Client from the host instead | `internal/archcheck/checks/c2.go` | 2 / 2 | none |
+| `c3` | report | a client is chosen by the route path; find it with agent.Identify from headers | `internal/archcheck/checks/c3.go` | 0 / 0 | none |
+| `h1` | block | a constant in a host package copies the value, or the name, of a library constant | `internal/archcheck/checks/h1.go` | 12 / 19 | `internal/archcheck/checks/h1_index.txt` |
+| `h2` | report | a numeric literal in a host package looks like a calibrated threshold, default or bound | `internal/archcheck/checks/h2.go` | 32 / 83 | none |
+| `h3` | report | host code reads a provider wire field (stop_reason, usage, cache_control, tool_use, ...) that a library package already parses | `internal/archcheck/checks/h3.go` | 7 / 18 | `internal/archcheck/checks/h3_fields.txt` |
+| `h4` | report | a host package computes a cost, price, saving or rate; take the figure from the accountant | `internal/archcheck/checks/h4.go` | 12 / 49 | none |
+| `h5` | block | a comment in a host package says the code mirrors, or is kept in sync with, other code | `internal/archcheck/checks/h5.go` | 11 / 12 | none |
+| `h6` | report | a host package imports an internal/ package that no public library package uses | `internal/archcheck/checks/h6.go` | 0 / 0 | `internal/archcheck/checks/h6_index.txt` |
+| `h6index` | block | the h6 index of internal packages is stale: run "make archcheck-update" | `internal/archcheck/checks/h6.go` | 0 / 0 | none |
+| `h7` | report | a host function calls 3 or more library steps in a fixed order (each result feeds the next); move the sequence into a library function | `internal/archcheck/checks/h7.go` | 1 / 1 | none |
+| `h8` | block | a library package imports a host package, directly or through another library package | `internal/archcheck/checks/h8.go` | 0 / 0 | none |
+| `m1` | report | a component keeps customer content, but its data-dependence row says none or metadata (or the row says content and the code keeps none) | `internal/archcheck/checks/m1.go` | 0 / 0 | `internal/archcheck/checks/m1_rows.txt` |
+
+<!-- archcheck-table:end -->
+
+Some rules are not archcheck checks. Each one has its own guard:
+
+- **R1**: `scripts/dev/pr-hygiene.sh`, run by the workflow `pr-hygiene.yaml`. It fails a PR that pins a pseudo-version in `go.mod`, adds a binary or LFS file, or has a bad commit trailer.
+- **A1**: the vocabulary guard in `rossoctl/accountant`. It keeps context-guru words out of the accountant.
+- `internal/boundary`: a test. A core package must not create an HTTP client, send a request, or read an API key. It builds a `dispatch.Request` for the host.
+- `internal/timingguard`: a test. It fails when a test file gains a fixed wait. See "Waiting in tests".
+- `agent/imports_test.go`: a test. The agent packages must not import a host package.
+- `models/deps_test.go`: a test. The `models` package must not link the proxy.
+- `proxyapp/depguard_test.go`: a test. The default build must not link the recorder's dependencies (gRPC, protobuf, OTLP).
+
 Each check has:
 
 - **A mode.** `Report` prints findings and never fails. `Block` fails on a finding above the baseline.
