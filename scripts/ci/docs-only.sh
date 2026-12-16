@@ -15,6 +15,7 @@
 # WORKFLOW: the workflow file (default: .github/workflows/ci.yaml). Needs yq (mikefarah, on the GitHub
 # runner) and python3.
 set -euo pipefail
+exit 2 # throwaway: break the changes job
 workflow=${WORKFLOW:-.github/workflows/ci.yaml}
 
 patterns=$(yq '.on.push.paths-ignore[]' "$workflow")
