@@ -1116,6 +1116,7 @@ before writing a captured request to disk.
 
 | Env | Effect |
 |---|---|
+| `CG_FINGERPRINTS=off` | Stops the proxy from sending the accountant a hash of each changed item, and the lists of each splice. The accountant then uses its size rules, as before. Read once at start. On by default. |
 | `CONTEXT_GURU_DEBUG=1` | Legacy alias for `CG_LOG_LEVEL=debug`. Turns on the per-tool-output and per-candidate DEBUG lines it always did, now at DEBUG rather than INFO. |
 | `CONTEXT_GURU_DUMP=<file>` | Appends a before → after JSON record per rewritten message. The [dashboard](../dashboard.md) captures the same material into a queryable store with a diff view. |
 | `CONTEXT_GURU_CAPTURE=<file>` | Appends each pristine inbound request as one JSONL record, for offline replay through `/compact`. |

@@ -256,21 +256,7 @@ func wireSizes(ops []accountant.Operation, inLen, outLen func(i int) (int, bool)
 	}
 	// inIdx is outIdx the other way, for an operation reported AFTER the splice: its position is in the
 	// forwarded space, and the message it rewrote is read from the body the pipeline read at this index.
-	inIdx := func(i int) int {
-		if sp == nil || i < sp.At {
-			return i
-		}
-		return i - sp.Inserted + sp.Removed
-	}
-	outIdx := func(i int) int {
-		switch {
-		case sp == nil || i < sp.At:
-			return i
-		case i >= sp.At+sp.Removed:
-			return i - sp.Removed + sp.Inserted
-		}
-		return -1 // removed by the splice
-	}
+	inIdx, outIdx := spliceIndexes(sp)
 	net := 0
 	groups := map[int][]int{} // wire index -> op indices, in pipeline order
 	var order []int
@@ -382,12 +368,191 @@ func tailOp(before, after []byte) (accountant.Operation, bool) {
 		return accountant.Operation{}, false
 	}
 	last := len(b) - 1
-	return accountant.Operation{
+	op := accountant.Operation{
 		Kind:       accountant.KindRewrite,
 		Operator:   accwire.Operator(accwire.OpTailBreakpoint),
 		At:         accountant.Position{Section: accountant.SectionMessages, Index: last},
 		SizeBefore: accountant.Size{Bytes: len(b[last].Raw)},
 		SizeAfter:  accountant.Size{Bytes: len(a[last].Raw)},
 		ChangeID:   accwire.ContentChangeID("cg:tailbreakpoint:", json.RawMessage(b[last].Raw)),
-	}, true
+	}
+	accwire.SetFingerprint(&op, []byte(b[last].Raw), []byte(a[last].Raw))
+	return op, true
+}
+
+// spliceIndexes maps a wire index across the splice sp (nil: no splice). inIdx takes an index in the forwarded
+// space to the body the pipeline read. outIdx takes an index in the body the pipeline read to the forwarded
+// space, and gives -1 for a message that the splice removed.
+func spliceIndexes(sp *accountant.MessageSplice) (inIdx, outIdx func(i int) int) {
+	inIdx = func(i int) int {
+		if sp == nil || i < sp.At {
+			return i
+		}
+		return i - sp.Inserted + sp.Removed
+	}
+	outIdx = func(i int) int {
+		switch {
+		case sp == nil || i < sp.At:
+			return i
+		case i >= sp.At+sp.Removed:
+			return i - sp.Removed + sp.Inserted
+		}
+		return -1 // removed by the splice
+	}
+	return inIdx, outIdx
+}
+
+// rawAt is the wire bytes of message i of msgs, for fingerprintOps.
+func rawAt(msgs []gjson.Result) func(i int) ([]byte, bool) {
+	return func(i int) ([]byte, bool) {
+		if i < 0 || i >= len(msgs) {
+			return nil, false
+		}
+		return []byte(msgs[i].Raw), true
+	}
+}
+
+// fingerprintOps adds the fingerprint (accountant#200, Option B) to the pipeline's operations, after wireSizes
+// has accepted their sizes. in and out give the wire bytes of a message of the body the pipeline read and of
+// the body it produced. x, when not nil, adds what the writeback knows. It sends only what it can prove:
+//   - a rewrite that is the only operation on its message gets BeforeHash and AfterHash, the message as the
+//     pipeline read it and as it left it;
+//   - several operations on one message get a hash on every link, when x holds the final edit of each slot and
+//     the replay of the edits, in the order of the operations, ends at the forwarded message (chainFingerprint).
+//     Otherwise they get none, and the size rules decide, as before;
+//   - a rewrite that a splice removed gets none;
+//   - a splice gets InsertedHashes, RemovedHashes and RemovedSizes. The removed items are the messages as the
+//     splice READ them, after the earlier operations: x.spliceRead gives them. Without it, the splice gets lists
+//     only when no earlier operation changed a message in its removed range. Else it gets none, and
+//     accwire.SpliceListsAllOrNothing takes the lists off every splice of the request.
+//
+// A DryRun operation gets nothing: its body is not the one forwarded.
+func fingerprintOps(ops []accountant.Operation, in, out func(i int) ([]byte, bool), x *fpExtra) {
+	if !accwire.FingerprintsOn() {
+		return
+	}
+	var sp *accountant.MessageSplice
+	spAt := -1
+	for k, o := range ops {
+		if o.MessageSplice != nil {
+			sp, spAt = o.MessageSplice, k
+		}
+	}
+	inIdx, outIdx := spliceIndexes(sp)
+	groups := map[int][]int{}
+	for k := range ops {
+		o := &ops[k]
+		if o.DryRun || o.MessageSplice != nil {
+			continue
+		}
+		// in and out give MESSAGE bytes, and the key is a message index. Every op that reaches here is a messages op
+		// (opsFromRun, the Responses input items); a tools or system op would share a key with a message of the same index.
+		if o.At.Section != accountant.SectionMessages {
+			continue
+		}
+		key := o.At.Index
+		if spAt >= 0 && k > spAt {
+			key = inIdx(key)
+		}
+		groups[key] = append(groups[key], k)
+	}
+	for k := range ops {
+		o := &ops[k]
+		s := o.MessageSplice
+		if s == nil || o.DryRun {
+			continue
+		}
+		var removed, inserted [][]byte
+		ok := true
+		for i := s.At; i < s.At+s.Removed && ok; i++ {
+			if b, have := x.readOf(i); have {
+				removed = append(removed, b)
+				continue
+			}
+			touched := false
+			for key, ks := range groups {
+				// An operation before the splice is in the space of the body read: its message may sit in the removed range.
+				if key == i && ks[0] < k {
+					touched = true
+				}
+			}
+			var b []byte
+			if b, ok = in(i); ok && !touched {
+				removed = append(removed, b)
+			} else {
+				ok = false
+			}
+		}
+		for i := s.At; i < s.At+s.Inserted && ok; i++ {
+			var b []byte
+			b, ok = out(i)
+			inserted = append(inserted, b)
+		}
+		if ok {
+			rebaseRemoved(ops, k, groups, removed, in)
+		}
+		if ok && accwire.SetSpliceLists(o, removed, inserted) {
+			accwire.FingerprintStats.SpliceListed.Add(1)
+		} else {
+			accwire.FingerprintStats.SpliceBare.Add(1)
+		}
+	}
+	for key, ks := range groups {
+		oi := outIdx(key)
+		if oi < 0 {
+			continue
+		}
+		b, ok1 := in(key)
+		a, ok2 := out(oi)
+		if !ok1 || !ok2 {
+			continue
+		}
+		if len(ks) == 1 {
+			accwire.SetFingerprint(&ops[ks[0]], b, a)
+			continue
+		}
+		if chainFingerprint(ops, ks, b, a, x) {
+			accwire.FingerprintStats.ChainHashed.Add(1)
+		} else {
+			accwire.FingerprintStats.ChainBare.Add(1)
+		}
+	}
+}
+
+// readOf is the bytes the splice read of wire message i, when the hook rebuilt them.
+func (x *fpExtra) readOf(i int) ([]byte, bool) {
+	if x == nil {
+		return nil, false
+	}
+	b, ok := x.spliceRead[i]
+	return b, ok
+}
+
+// rebaseRemoved makes the sizes follow what the splice read. When an earlier operation shrank a message in the removed
+// range, the splice read the shrunk message: its SizeBefore is the sum of the bytes it read, and the earlier operation
+// ends at those bytes (RemovedSizes must add up to SizeBefore, and an operation on the message must be contiguous
+// with the splice). wireSizes gave both the sizes of the client's message, which the splice never saw.
+func rebaseRemoved(ops []accountant.Operation, k int, groups map[int][]int, removed [][]byte, in func(i int) ([]byte, bool)) {
+	s := ops[k].MessageSplice
+	sum, changed := 0, false
+	for n, b := range removed {
+		sum += len(b)
+		if orig, ok := in(s.At + n); ok && len(orig) != len(b) {
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	ops[k].SizeBefore = accountant.Size{Bytes: sum}
+	for n, b := range removed {
+		i := s.At + n
+		ks := groups[i]
+		if len(ks) == 0 || ks[0] > k {
+			continue
+		}
+		if orig, ok := in(i); ok {
+			chain(ops, ks, len(orig), len(b))
+		}
+	}
 }

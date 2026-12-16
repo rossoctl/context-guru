@@ -270,14 +270,18 @@ func relabelOps(before, after []byte) []accountant.Operation {
 		if b[i].Raw == a[i].Raw {
 			continue
 		}
-		ops = append(ops, accountant.Operation{
+		op := accountant.Operation{
 			Kind:       accountant.KindRewrite,
 			Operator:   accwire.Operator(accwire.OpHeadTTL),
 			At:         accountant.Position{Section: accountant.SectionMessages, Index: i},
 			SizeBefore: accountant.Size{Bytes: len(b[i].Raw)},
 			SizeAfter:  accountant.Size{Bytes: len(a[i].Raw)},
 			ChangeID:   accwire.ContentChangeID("headttl:", json.RawMessage(b[i].Raw)),
-		})
+		}
+		// The relabel changes the marks only, so the two hashes are equal. SetsTTL tells the accountant to
+		// check the forwarded marks at this message.
+		accwire.SetRelabel(&op, "1h", []byte(b[i].Raw), []byte(a[i].Raw))
+		ops = append(ops, op)
 	}
 	return ops
 }

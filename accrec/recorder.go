@@ -7,6 +7,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/accountant/host/wire"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/thinkcount"
 )
 
@@ -146,6 +147,8 @@ func (s *Recorder) Record(req *accountant.Request, in RecordIn) RecordOut {
 	billed, noResult := BilledForwarded(in.Forwarded, in.PreDefer)
 	out.NoResult = noResult
 	ops := append(append([]accountant.Operation(nil), in.Ops...), EnvelopeOpsFor(in.Client, billed, in.PreDefer)...)
+	// The splice lists are all or nothing: one splice without them takes them off every splice of the request.
+	accwire.SpliceListsAllOrNothing(ops)
 	facts := EntryFacts(in.Provider, in.Meta.Model, in.Forwarded, in.Pings, in.Meta.Session, t)
 	out.Facts = facts
 	rec := s.End(req, t, billed, ops, facts)

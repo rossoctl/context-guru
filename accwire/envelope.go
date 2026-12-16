@@ -159,14 +159,14 @@ func toolsOps(cl, fw []gjson.Result) []accountant.Operation {
 			// no headttl ChangeID and the library would not book its premium.
 			if mid, ok := withoutHeadTTL(cl[j].Raw, fw[i].Raw); ok {
 				if mid != cl[j].Raw {
-					ops = append(ops, envelopeOp(envelopeOwner(k, false, false), at, len(cl[j].Raw), len(mid),
-						TextChangeID("decl-rewritten:", k)))
+					ops = append(ops, fingerprinted(envelopeOp(envelopeOwner(k, false, false), at, len(cl[j].Raw), len(mid),
+						TextChangeID("decl-rewritten:", k)), cl[j].Raw, mid))
 				}
-				ops = append(ops, envelopeOpID(OpHeadTTL, at, len(mid), len(fw[i].Raw), TextChangeID("headttl:", k)))
+				ops = append(ops, relabelled(envelopeOpID(OpHeadTTL, at, len(mid), len(fw[i].Raw), TextChangeID("headttl:", k)), mid, fw[i].Raw))
 				continue
 			}
-			ops = append(ops, envelopeOp(envelopeOwner(k, false, false), at, len(cl[j].Raw), len(fw[i].Raw),
-				TextChangeID("decl-rewritten:", k)))
+			ops = append(ops, fingerprinted(envelopeOp(envelopeOwner(k, false, false), at, len(cl[j].Raw), len(fw[i].Raw),
+				TextChangeID("decl-rewritten:", k)), cl[j].Raw, fw[i].Raw))
 		}
 	}
 	return ops
@@ -201,12 +201,12 @@ func systemOps(cl, fw []string) []accountant.Operation {
 		case headTTLRelabelled(cl[i], fw[j]):
 			// The library finds the head by the prefix "headttl:" (design §4.4), not "cg:". Its state is per
 			// thread, so the thread part of the spelled-out form is not needed to keep two heads apart.
-			ops = append(ops, envelopeOpID(OpHeadTTL, pos, len(cl[i]), len(fw[j]), TextChangeID("headttl:", textOf(cl[i]))))
+			ops = append(ops, relabelled(envelopeOpID(OpHeadTTL, pos, len(cl[i]), len(fw[j]), TextChangeID("headttl:", textOf(cl[i]))), cl[i], fw[j]))
 		default:
 			// An in-place edit that is no relabel: the declaration filter taking a skill out of the listing.
 			// Only the Responses wire keeps that listing in the system section (instructions, skills.LocateResponses);
 			// the other wires keep it in messages, so their system blocks change in place only by the relabel.
-			ops = append(ops, envelopeOp("toolfilter", pos, len(cl[i]), len(fw[j]), TextChangeID("system-rewritten:", textOf(cl[i]))))
+			ops = append(ops, fingerprinted(envelopeOp("toolfilter", pos, len(cl[i]), len(fw[j]), TextChangeID("system-rewritten:", textOf(cl[i]))), cl[i], fw[j]))
 		}
 	}
 	return ops
@@ -310,16 +310,30 @@ func (k kind) messageOps(operator string, before, after []byte) []accountant.Ope
 		op := envelopeOp(operator, accountant.Position{Section: accountant.SectionMessages, Index: i},
 			0, len(a[i].Raw), "msg-inserted:"+strconv.Itoa(i))
 		op.MessageSplice = &accountant.MessageSplice{At: i, Removed: 0, Inserted: 1}
+		SetSpliceLists(&op, nil, [][]byte{[]byte(a[i].Raw)})
 		return []accountant.Operation{op}
 	case len(a) == len(b):
 		var ops []accountant.Operation
 		for i := range b {
 			if b[i].Raw != a[i].Raw {
-				ops = append(ops, envelopeOp(operator, accountant.Position{Section: accountant.SectionMessages, Index: i},
-					len(b[i].Raw), len(a[i].Raw), "msg-rewritten:"+strconv.Itoa(i)))
+				ops = append(ops, fingerprinted(envelopeOp(operator, accountant.Position{Section: accountant.SectionMessages, Index: i},
+					len(b[i].Raw), len(a[i].Raw), "msg-rewritten:"+strconv.Itoa(i)), []byte(b[i].Raw), []byte(a[i].Raw)))
 			}
 		}
 		return ops
 	}
 	return nil
+}
+
+// fingerprinted sets the fingerprint of an in-place change from the item's bytes before and after it.
+// before and after are a string or a []byte.
+func fingerprinted[B, A string | []byte](op accountant.Operation, before B, after A) accountant.Operation {
+	SetFingerprint(&op, []byte(before), []byte(after))
+	return op
+}
+
+// relabelled is fingerprinted for a relabel to 1h: it also sets SetsTTL.
+func relabelled[B, A string | []byte](op accountant.Operation, before B, after A) accountant.Operation {
+	SetRelabel(&op, "1h", []byte(before), []byte(after))
+	return op
 }
