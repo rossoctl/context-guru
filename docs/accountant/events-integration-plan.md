@@ -3,7 +3,7 @@
 Plan for wiring `accountant/events` (see accountant's `docs/events/events.md`, and
 `docs/events/implementation-plan.md`, Phase 3) into context-guru. `go.mod` pins
 `github.com/rossoctl/accountant v0.19.0`, which carries the `events` module. Sub-plans A and B are
-merged; Sub-plan C is underway, split into stacked PRs (C1-C6b built, C6c-C8 scoped below but not
+merged; Sub-plan C is underway, split into stacked PRs (C1-C6c built, C6d-C8 scoped below but not
 started); Sub-plan D has not started.
 
 ## Pre-existing assets this plan reuses
@@ -58,7 +58,7 @@ decision (keep for a future view-side consumer, or remove) once C is done.
 
 ## Sub-plan C — HostFacts fill, Ping, Signal
 
-Split into stacked PRs rather than one, to keep each review small (C1-C6b built, C6c-C8 scoped
+Split into stacked PRs rather than one, to keep each review small (C1-C6c built, C6d-C8 scoped
 below but not started):
 
 - [x] **C1 — wiring** (rossoctl/context-guru#1707, approved round 1, zero findings, no behavior
@@ -164,23 +164,60 @@ below but not started):
       today (only the response's billed usage), so filling them would mean a byte-based estimate,
       a separate design decision — left absent (E4) rather than guessed.
 
+- [x] **C6c — trigger, kind and basis only (§6.5.1 `trigger.kind`/`trigger.basis`)**
+      (rossoctl/context-guru#1727, stacked on C6b). Applies events.md's first-match-wins rule table.
+      `retry`/`subagent_start`/`compaction` reuse host-known facts with zero new parsing
+      (`c.hasInherit`, `c.accMeta.Compaction`, and `accountant.Body.Pos`'s own last cumulative hash,
+      already built by C6a's `Record` call — no new hash). `background`/`teammate` reuse
+      `waitcause`'s own marker regexes, exported as `waitcause.TeammateMarker`/
+      `BackgroundFinishMarker` rather than duplicated: `classifyWake`'s own coarser
+      WakeTeammate/WakeBackground classification folds in a "last substantive entry" and a
+      tool_result/text priority order trigger.kind's own table does not share, so this reads only
+      the two pure text matches, not classifyWake's own verdict. `tool_result`/`user_prompt`/
+      `mixed`/`side_call`/`continuation`'s prefill clause are read straight off the raw body
+      (`accrec.BuildTriggerInput`'s own `lastEntryShape`, reusing C6b's per-dialect block
+      functions against a throwaway `MessageShape` for one entry instead of the whole transcript).
+      `side_call`'s "a thread that had tools" clause and `continuation`'s "previous response
+      stopped with pause_turn/max_tokens" clause need the small per-thread history C6c adds:
+      `accrec.TriggerState`, a new tracker (same prune policy as `waitcause.Tracker`, unrelated to
+      it otherwise) holding, per thread, the previous client-body hash, whether the thread ever
+      carried a tool declaration, and the previous response's own stop_reason. `trigger.basis` for
+      `compaction` encodes as `other` (events.md's own Basis column says "as the host knows it,"
+      which fits none of `structure`/`header`/`heuristic`). The client's own retry-count header is
+      never read today (no such header exists in this codebase); the retry rule's OR clause still
+      holds through the body-hash clause alone. `trigger.tool_results_by`/`.tool_errors`/
+      `.tool_result_bytes`/`.parallel` need a tool KEY (§6.5.2: the allowlisted name, else
+      `id_hash` of the full declaration) to key the map by — that needs `tools.decl`, C6d below —
+      so this PR leaves all four absent rather than build a map keyed by raw, unresolved names.
+      Two round-1 review notes worth stating in plain words, not fixed in code (both named by
+      the PR as accepted, since fixing either needs a bigger change than this sub-plan's scope):
+      `subagent_start`/`side_call` mean "the first request of a thread `c.hasInherit` marked
+      inherited" on this host, which is broader than a literal subagent — a Claude Code title or
+      summary call (a side thread whose content mass inherits the main thread) reads
+      `subagent_start`, not `side_call`, since `side_call` only ever fires on the SAME thread that
+      earlier had tools, and a fresh side thread never has. And `TriggerState`'s history updates
+      (the body hash, `hadTools`, `stop_reason`) run in `emitEvent`, at request END, not start;
+      two requests of one thread can arrive out of order (`accEnd`'s own comment: "usual, not
+      guaranteed"), so under that overlap a retry label or a continuation stop-reason can rarely
+      attach to the wrong request. The field is a heuristic enum on a stream that is off by
+      default; accepted.
+
 ## Sub-plan C, remaining — a closer look at what is left
 
-C1-C6b cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered, the
-full ping/signal records, and now the full request/forwarded body structure (A-sourced counts plus
-the H-sourced message shape). Everything else `HostFacts` has a slot for needs real new host logic,
-not a thin wrapper over data the request path already tracks for another reason — each is its own
-sub-plan, scoped here so the gap is a concrete plan, not an open-ended "later":
+C1-C6c cover identity, route, timing, response status/error-kind/stop-reason/sse-buffered, the
+full ping/signal records, the full request/forwarded body structure (A-sourced counts plus the
+H-sourced message shape), and trigger.kind/trigger.basis. Everything else `HostFacts` has a slot
+for needs real new host logic, not a thin wrapper over data the request path already tracks for
+another reason — each is its own sub-plan, scoped here so the gap is a concrete plan, not an
+open-ended "later":
 
-- **C6c — trigger (§6.5.1).** Derives from the same body shape (`trigger.tool_results_by`/
-  `.tool_errors`/`.tool_result_bytes`) plus `trigger.kind`'s first-match-wins table, which needs the
-  *previous* request of the thread (retry/continuation detection) — not yet tracked anywhere
-  context-guru keeps state per thread; needs a small addition to the thread-state side (`thread/` or
-  a new slot next to `Recorder.Siblings`) before the rule itself can run. Sequence after C6b, since
-  `trigger.tool_results_by` reuses C6b's block-shape reader.
-- **C6d — tool declarations (§6.5.2).** Needs a per-declaration `id_hash(name + canonical JSON
+- **C6d — tool declarations (§6.5.2), and trigger's tool-keyed fields.** Needs a per-declaration `id_hash(name + canonical JSON
   schema)` and the client's built-in-tool-name allowlist check — overlaps Sub-plan D's own allowlist
-  work, so sequence after D or fold the allowlist piece in here.
+  work, so sequence after D or fold the allowlist piece in here. Once `tools.decl` exists,
+  `trigger.tool_results_by`/`.tool_errors`/`.tool_result_bytes`/`.parallel` (left absent by C6c)
+  can key the last user message's tool_result blocks by the same tool key `tools.decl` resolves —
+  `schema.EachRequestResult`/`RequestCalls` already give the call id → name pairing this needs from
+  the body alone; only the name → tool-key resolution is new.
 - **C7 — cost and limits (§6.6.1, §6.7 H fields).** `cost.*` needs the host's own `Pricer` wired
   into `emitEvent` (it has the pieces — `c.pricer`, `c.accFigure` — but `cost.source`/
   `.provenance`/`.refused` need a design decision on which of Context Guru's own cost paths map to

@@ -32,6 +32,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/events"
 	acmetrics "github.com/rossoctl/accountant/metrics"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/agent"
@@ -385,6 +386,12 @@ type Handler struct {
 	// writer writes the tracker. See waitcause,
 	// noteWaitBody/finish in dashcapture.go, and dash/capture.go's write().
 	waits *waitcause.Tracker
+	// triggers (Sub-plan C6c) is the structural event stream's own small per-thread history:
+	// trigger.kind's retry/side_call/continuation rules (events.md §6.5.1) need the previous
+	// request's client-body hash, whether the thread ever had tools, and the previous response's
+	// stop_reason — none of which a single body alone can supply. Unrelated to waits above
+	// (different package, different purpose), even though both key on a thread triple.
+	triggers *accrec.TriggerState
 	// scan counts the early wait-cause scan's outcomes (earlyscan.go); scanGate is a test hook that holds
 	// the scan goroutine before it starts, and scanDone one that tells it has finished. Neither affects behaviour.
 	scan     scanStats
@@ -531,6 +538,7 @@ func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opt
 	h.startToolDefer()
 	h.threads = thread.New()
 	h.waits = waitcause.New()
+	h.triggers = accrec.NewTriggerState()
 	h.regLim = newAnonLimiter(Limits{RequestsPerMinute: registrationsPerMinute})
 	h.authLim = newAnonLimiter(Limits{RequestsPerMinute: authFailuresPerMinute})
 	h.pwLim = newAnonLimiter(Limits{RequestsPerMinute: passwordAttemptsPerMinute})

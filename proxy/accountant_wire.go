@@ -183,7 +183,8 @@ func (h *Handler) accCapture(cp *capture, start time.Time, provider, route strin
 	}
 	return &capture{pricer: h.opts.Prices, route: route, provider: provider, start: start, savings: h.savings, accMu: new(sync.Mutex),
 		pings: h.opts.Pings, metrics: h.opts.MetricsSink, observe: tn.Mode == components.ModeObserve, timing: &reqTiming{}, events: h.opts.Events,
-		tenant: tn.ID, agent: cl, project: project}
+		triggers: h.triggers,
+		tenant:   tn.ID, agent: cl, project: project}
 }
 
 // accCompute joins the accountant's job and prices the request once, then books the metrics. It is idempotent: the

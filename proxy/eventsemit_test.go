@@ -555,3 +555,67 @@ func TestEmitEventUpstreamRefusedDashboardOff(t *testing.T) {
 		t.Errorf("resp.error_kind = %v (present %v), want upstream_refused", v, ok)
 	}
 }
+
+// TestEmitEventTriggerToolResultEndToEnd (Sub-plan C6c): a real request through the full
+// pipeline, whose body's own last message is a pure tool_result (anthropicRequest's own shape:
+// an assistant tool_use followed by a user message holding only that call's tool_result), reaches
+// the record as trigger.kind=tool_result/trigger.basis=structure.
+func TestEmitEventTriggerToolResultEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-trigger")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "trigger.kind"); !ok || v.AsString() != "tool_result" {
+		t.Errorf("trigger.kind = %v (present %v), want tool_result", v, ok)
+	}
+	if v, ok := attr(r, "trigger.basis"); !ok || v.AsString() != "structure" {
+		t.Errorf("trigger.basis = %v (present %v), want structure", v, ok)
+	}
+}
+
+// TestEmitEventTriggerRetryOnIdenticalBody (Sub-plan C6c): the exact same body sent twice on the
+// same thread is a retry on the second request (events.md §6.5.1's structural retry clause: "the
+// client body hash equals the previous request's in the thread").
+func TestEmitEventTriggerRetryOnIdenticalBody(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-trigger-retry")
+	testutil.WaitForState(t, "first accountant.request record",
+		func() bool { return len(logger.all()) >= 1 },
+		func() string { return "waiting for emitEvent" })
+	accPost(t, h, "sess-events-trigger-retry")
+	testutil.WaitForState(t, "second accountant.request record",
+		func() bool { return len(logger.all()) >= 2 },
+		func() string { return "waiting for emitEvent" })
+
+	recs := logger.all()
+	if len(recs) != 2 {
+		t.Fatalf("got %d emitted records, want 2", len(recs))
+	}
+	if v, ok := attr(recs[0], "trigger.kind"); !ok || v.AsString() == "retry" {
+		t.Errorf("first request trigger.kind = %v, want anything but retry (no previous request yet)", v)
+	}
+	if v, ok := attr(recs[1], "trigger.kind"); !ok || v.AsString() != "retry" {
+		t.Errorf("second request trigger.kind = %v (present %v), want retry (identical body, same thread)", v, ok)
+	}
+	if v, ok := attr(recs[1], "trigger.basis"); !ok || v.AsString() != "structure" {
+		t.Errorf("second request trigger.basis = %v (present %v), want structure", v, ok)
+	}
+}
