@@ -8,10 +8,12 @@ on:
     branches: [main]
     paths:
       - opencode-plugin/**
+      - host-common/**
       - .github/workflows/opencode-plugin.yaml
   pull_request:
     paths:
       - opencode-plugin/**
+      - host-common/**
       - .github/workflows/opencode-plugin.yaml
 
 # Cancel a PR run that a newer push replaced. Push and schedule runs use the commit sha in the

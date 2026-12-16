@@ -285,6 +285,10 @@ class Installer:
         if target.exists():
             shutil.rmtree(target)
         shutil.copytree(self.source, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        # A repo checkout keeps the shared module next to pi-package/; package.sh does this for a release.
+        shared = Path(self.source).parent / "host-common" / "cg_service.py"
+        if not (target / "scripts/cg_service.py").exists() and shared.exists():
+            shutil.copy2(shared, target / "scripts/cg_service.py")
         self.record["package"] = str(target)
         for entry in self.package_entries():
             if self.is_our_package(entry) and entry != target:
