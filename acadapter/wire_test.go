@@ -35,7 +35,7 @@ func TestOwnerNamesTheInjectors(t *testing.T) {
 }
 
 // EnvelopeOps must produce the same operations as accwire.For(client).EnvelopeOps for the cases that
-// do not touch a system block. host/wire took the proxy's behavior for the top-level cache_control
+// do not touch a system block (the root relabel is separate, see TestEnvelopeOpsRootRelabelDiffersFromAccwire). host/wire took the proxy's behavior for the top-level cache_control
 // relabel and the tools section, so those match byte for byte. A system-block edit's ChangeID
 // differs by design on BOTH its branches: the relabel (headttl:<index>:<hash> vs accwire's bare
 // headttl:<hash>) and the in-place rewrite (system-rewritten:<index>:<hash> vs accwire's bare
@@ -68,7 +68,6 @@ func TestEnvelopeOpsMatchAccwire(t *testing.T) {
 		{"non-injector added (toolschema)", body(toolA, ""), body(toolA+","+toolRand, "")},
 		{"declaration removed (toolfilter)", body(toolA+","+toolB, ""), body(toolA, "")},
 		{"declaration rewritten in place (toolschema)", body(toolA, ""), body(toolAbig, "")},
-		{"root cache_control relabel to 1h", body(toolA, `{"type":"ephemeral"}`), body(toolA, `{"type":"ephemeral","ttl":"1h"}`)},
 		{"no change", body(toolA, ""), body(toolA, "")},
 	}
 	for _, c := range cases {
@@ -79,6 +78,38 @@ func TestEnvelopeOpsMatchAccwire(t *testing.T) {
 				t.Fatalf("EnvelopeOps mismatch\nadapter: %+v\naccwire: %+v", got, want)
 			}
 		})
+	}
+}
+
+// The root cache_control relabel to 1h is a DELIBERATE divergence since #1762. accwire anchors the
+// op on the last message element (section messages, size of that element) and fingerprints it.
+// The accountant module's host/wire (v0.22.0) still anchors it at {system 0} with the old size.
+// The ChangeID is the same on both sides. Follow-up: align host/wire's root relabel with #1762, or
+// remove the duplicate envelope code (see the issue filed with this change). Until then, the
+// wiring PR must not swap accwire for acadapter without that fix.
+func TestEnvelopeOpsRootRelabelDiffersFromAccwire(t *testing.T) {
+	const toolA = `{"name":"a","description":"da","input_schema":{"type":"object"}}`
+	body := func(cc string) []byte {
+		return []byte(`{"tools":[` + toolA + `],"system":"you are a bot","messages":[{"role":"user","content":"hi"}],"cache_control":` + cc + `}`)
+	}
+	client, forwarded := body(`{"type":"ephemeral"}`), body(`{"type":"ephemeral","ttl":"1h"}`)
+
+	want := accwire.For(client).EnvelopeOps(client, forwarded)
+	got := acadapter.EnvelopeOps(client, forwarded)
+	if len(want) != 1 || len(got) != 1 {
+		t.Fatalf("want 1 op on each side, got accwire=%+v acadapter=%+v", want, got)
+	}
+	if want[0].At.Section != "messages" || want[0].At.Index != 0 {
+		t.Errorf("accwire anchor = %+v, want {messages 0} (#1762)", want[0].At)
+	}
+	if got[0].At.Section != "system" || got[0].At.Index != 0 {
+		t.Errorf("host/wire anchor = %+v, want the old {system 0}; if this changed, host/wire caught up: move the case back into TestEnvelopeOpsMatchAccwire", got[0].At)
+	}
+	if got[0].ChangeID != want[0].ChangeID {
+		t.Errorf("ChangeID differs: adapter %q, accwire %q; the engine keys the 1h premium on it", got[0].ChangeID, want[0].ChangeID)
+	}
+	if got[0].Operator != want[0].Operator || got[0].Kind != want[0].Kind {
+		t.Errorf("operator or kind differs: adapter %+v, accwire %+v", got[0], want[0])
 	}
 }
 
