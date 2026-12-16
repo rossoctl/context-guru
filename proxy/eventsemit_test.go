@@ -750,3 +750,35 @@ func TestEmitEventTokenCountsEndToEnd(t *testing.T) {
 		t.Errorf("body.out.messages.tokens = %v (present %v), want a positive count", v, ok)
 	}
 }
+
+// TestEmitEventToolUseByEndToEnd (Sub-plan C8): a response that calls two tools, one of them
+// twice, reaches the record with resp.tool_use_by counting each by name.
+func TestEmitEventToolUseByEndToEnd(t *testing.T) {
+	em, logger := newTestEmitterWithBuiltinTools(t, claudecode.BuiltinTools)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant","content":[
+		  {"type":"tool_use","id":"tu_1","name":"Read","input":{}},
+		  {"type":"tool_use","id":"tu_2","name":"Bash","input":{}},
+		  {"type":"tool_use","id":"tu_3","name":"Bash","input":{}}
+		],"stop_reason":"tool_use",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-tool-use-by")
+
+	r := waitOneRecord(t, logger)
+	v, ok := attr(r, "resp.tool_use_by")
+	if !ok {
+		t.Fatal(`"resp.tool_use_by" is missing`)
+	}
+	var by map[string]int
+	if err := json.Unmarshal([]byte(v.AsString()), &by); err != nil {
+		t.Fatalf("resp.tool_use_by is not valid JSON: %v (%s)", err, v.AsString())
+	}
+	if by["Read"] != 1 || by["Bash"] != 2 {
+		t.Errorf("resp.tool_use_by = %+v, want Read=1 Bash=2", by)
+	}
+}

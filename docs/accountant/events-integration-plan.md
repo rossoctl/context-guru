@@ -218,7 +218,7 @@ below but not started):
       byte counts use (a new exported `accwire.Wire.Sections`, reusing `scan` rather than a second
       guess at the boundary). `tokens_basis` is always `estimate`; this host makes no provider
       token-count call on the request path.
-- [x] **C8 — `resp.tool_use_by` (§6.6)** (rossoctl/context-guru#PENDING, stacked on C7).
+- [x] **C8 — `resp.tool_use_by` (§6.6)** (rossoctl/context-guru#1745, stacked on C7).
       `accrec.BuildToolUseBy` counts `Usage.ToolUseNames`, the response's own tool-call names
       `emitEvent` already reads for `resp.stop_reason`. `resp.bytes`/`resp.blk.text`/`.thinking`
       stay absent: they need a read of the full response body, which this host does not keep
