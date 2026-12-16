@@ -62,6 +62,15 @@ import (
 // response body this method does not have today (a streamed response's bytes are never fully
 // buffered; Usage carries token tiers and tool-call names, not a block-type breakdown) — left for
 // a later sub-plan.
+// (Sub-plan C9) fills tokens.output/tokens.reasoning (Host.Cost.Output/.Reasoning): tokens.output
+// is usage.Output as-is, tokens.reasoning is usage.Thinking.Tokens when the provider reported a
+// thinking-token count at all (usage.Thinking.HasTokens) — the same table thinkcount already
+// keeps to price a returned thinking block at its own count. Both are filled only when usageOK,
+// matching req.Usage/req.UsagePresent's own gate: the module emits the whole tokens.* group only
+// when usagePresent (unlike cost.*'s money fields, which it emits regardless). cost.* itself
+// (§6.7) stays unfilled: cost.source/.provenance/.refused need a design decision mapping this
+// host's own cost-computation paths to the module's enums, not just wiring — left for a later
+// sub-plan.
 // Ops stays at its zero value — absent, unknown — until a later sub-plan fills it.
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {
@@ -139,6 +148,7 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	}
 	if usageOK {
 		req.Usage, req.UsagePresent = usage.accrec().Accountant(), true
+		req.Host.Cost.Output, req.Host.Cost.Reasoning = accrec.BuildTokensCost(usage.Output, usage.Thinking)
 	}
 	if c.accRes != nil {
 		res := *c.accRes

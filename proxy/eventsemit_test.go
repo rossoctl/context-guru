@@ -782,3 +782,54 @@ func TestEmitEventToolUseByEndToEnd(t *testing.T) {
 		t.Errorf("resp.tool_use_by = %+v, want Read=1 Bash=2", by)
 	}
 }
+
+// TestEmitEventTokensCostEndToEnd (Sub-plan C9): a real request's record carries tokens.output
+// always, and tokens.reasoning only when the provider reported a thinking-token count.
+func TestEmitEventTokensCostEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant","content":[
+		  {"type":"thinking","thinking":"...","signature":"sig-1"},
+		  {"type":"text","text":"ok"}
+		],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":56,
+		    "output_tokens_details":{"thinking_tokens":21}}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-tokens-cost")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "tokens.output"); !ok || v.AsInt64() != 56 {
+		t.Errorf("tokens.output = %v (present %v), want 56", v, ok)
+	}
+	if v, ok := attr(r, "tokens.reasoning"); !ok || v.AsInt64() != 21 {
+		t.Errorf("tokens.reasoning = %v (present %v), want 21", v, ok)
+	}
+}
+
+// TestEmitEventTokensCostReasoningAbsentWithoutThinking (Sub-plan C9): tokens.reasoning stays
+// absent, not a guessed 0, when the provider reports no thinking-token count at all.
+func TestEmitEventTokensCostReasoningAbsentWithoutThinking(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-tokens-cost-no-thinking")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "tokens.output"); !ok || v.AsInt64() != 34 {
+		t.Errorf("tokens.output = %v (present %v), want 34", v, ok)
+	}
+	if v, ok := attr(r, "tokens.reasoning"); ok {
+		t.Errorf("tokens.reasoning = %v, want absent when the provider reports no thinking tokens", v)
+	}
+}
