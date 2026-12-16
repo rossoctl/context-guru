@@ -10,22 +10,29 @@
 # Two things are decided HERE and never taken from the sender (events.md §7, rule E3):
 #   1. A record with no `producer.run_id` on its resource is dropped outright. A record cannot
 #      claim to be anything without saying which process emitted it.
-#   2. Only an ALLOWLISTED set of attributes survives. A sender cannot smuggle a new field in by
-#      just adding it — deploying a new module version with a new field means updating the regex
-#      below FIRST, then shipping the module version that sends it (E3's documented ordering).
-#      The allowlist is maintained as prefix patterns (one per §6 section), not as every single
-#      dotted name, because OTTL's `keep_matching_keys` takes one regex: see `docs/events/events.md`
-#      §6 for the authoritative per-field list this regex is derived from.
+#   2. Only an ALLOWLISTED set of LOG attributes survives. A sender cannot smuggle a new field in
+#      by just adding it — deploying a new module version with a new field means updating the
+#      regex below FIRST, then shipping the module version that sends it (E3's documented
+#      ordering). The allowlist is maintained as prefix patterns (one per §6 section), not as
+#      every single dotted name, because OTTL's `keep_matching_keys` takes one regex: see
+#      `docs/events/events.md` §6 for the authoritative per-field list this regex is derived from.
+#      A committed check (`clickhouse/check_allowlist.py`) extracts every `LogAttributes[...]` key
+#      the SQL in this folder reads and fails if one does not match this regex, so the two layers
+#      cannot silently drift apart again. KNOWN GAP: this only filters `log.attributes`, not
+#      `resource.attributes` — a sender can still add an unlisted resource attribute today (see
+#      README.md, "Not built yet").
 #
-# E3 ALSO requires checking the VALUE SHAPE of every `x.*` extra (keep int/double/bool, or a
-# string matching a hash or enum pattern; drop anything else). OTTL's `transform` processor can
-# match an attribute's value with `IsMatch`, but doing that per-key over an arbitrary extras map
-# needs a `replace_all_matches`/custom-key loop that is fragile to maintain here. events.md §7
-# explicitly allows checking a NESTED value "one level later" by a typed extractor — the
-# materialized views (clickhouse/002_request_events.sql etc.) do this instead: `x_num`/`x_str`
-# are built with `JSONExtract`, which drops a wrong-typed value at that layer. This collector
-# config only guarantees the extras attribute NAMES look like `x.*`/`extras.*`; the VALUE check is
-# the materialized views' job. Documented again in README.md ("Not built yet").
+# E3 ALSO requires checking the VALUE SHAPE of every `x.<service.name>.<key>` extra (§6.12: keep
+# int/double/bool, or a string matching a hash or enum pattern; drop anything else). OTTL's
+# `transform` processor can match one attribute's value with `IsMatch`, but doing that per-key
+# over an arbitrary, unbounded extras map needs a `replace_all_matches`/custom-key loop that is
+# fragile to maintain here. events.md §7 explicitly allows checking a NESTED value "one level
+# later" by a typed extractor — the materialized views (clickhouse/002_request_events.sql) do
+# this instead: `x_num`/`x_str` are built by filtering `LogAttributes` for the `x.` prefix and
+# splitting by value shape with `mapFilter`/`mapApply`, which drops a wrong-typed value at that
+# layer. This collector config only guarantees the extra attribute NAMES look like `x.*` (kept
+# verbatim by the final `^x\..*$` alternative below); the VALUE check is the materialized views'
+# job. Documented again in README.md ("Not built yet").
 #
 # TLS is terminated in front of this (the receiver listens on plain HTTP inside the private
 # network). See README.md.
@@ -69,7 +76,7 @@ processors:
     log_statements:
       - context: log
         statements:
-          - keep_matching_keys(log.attributes, "^(schema_version|event_id|hash_key_id)$|^producer\\.(seq|id|run_id|kind|version|accountant_version)$|^cg\\.engine\\.config_hash$|^(user_hash|session_hash|request_hash|provider_request_hash|tenant_hash|project_hash|workload_hash)$|^thread\\.(id|parent|turn)$|^client\\.(name|version)$|^route\\.(provider|dialect|host_hash|billing_mode|redirected)$|^model\\.(requested|sent|key|context_window|context_window_exact)$|^params\\.(stream|max_tokens|effort|thinking_mode|thinking_budget|tool_choice|temperature|top_p|retry)$|^time\\.(tz_offset_min|body_read_ms|pipeline_ms|cg_engine_ms|connect_ms|ttfb_ms|first_token_ms|response_end_ms|total_ms)$|^(tools|system|messages)\\.(in|out)\\.(count|bytes|media_bytes|tokens|max_bytes|tokens_basis|msg\\.user|msg\\.assistant|blk\\.text|blk\\.tool_use|blk\\.tool_result|blk\\.thinking|blk\\.image\\.(base64|url|file)|blk\\.document\\.(base64|url|file|text)|tool_result\\.(bytes|max_bytes)|opaque_bytes|breakpoints|prefix_at_breakpoints|common_prefix\\..*)$|^trigger\\.(kind|basis|tool_results_by|tool_errors|tool_result_bytes|parallel)$|^tools\\.decl(_known)?$|^resp\\.(status|error_kind|stop_reason|bytes|blk\\.text|blk\\.thinking|tool_use_by|sse_buffered)$|^limit\\.(api|sub\\.(5h|7d)|budget)\\..*$|^tokens\\.(input|cache_read|cache_write_5m|cache_write_1h|output|reasoning)$|^cost\\.(amount|estimated|source|provenance|currency|refused)$|^acct\\.(computed|recomputed|failed_checks|unpriced|compaction|interaction|interaction_caused|storage_tokens|active_ops|oldest_op_turns|estimate_held|ops)$|^cache\\.(phase|host_phase|host_miss_reason|entry_ttl_s|lifetime|min_cacheable|boundary|shared_warm|effects)\\..*$|^cache\\.(phase|host_phase|host_miss_reason|entry_ttl_s|lifetime|min_cacheable|boundary|shared_warm|effects)$|^cg\\.(mode|applied|fallback_reason|cache_aware|preset|tokens_before|tokens_after|frozen_tokens|prefix_rewritten|saved_gross|saved_unique|attempted_tokens|restored_tokens|compaction_point|compaction_point_source|components|sweep|expand|defer|split|summary|ka)(\\..*)?$|^plugins(\\..*)?$|^cg\\.ping\\.(window|kind|index|outcome|refuse_reason|scheduled_offset_ms|prefix_tokens|projected_cost|status|error_kind|latency_ms|tokens|cost|currency)$|^stats\\.(emitted|refused|export_errors|uptime_s|extra_dropped)$|^extras(\\..*)?$|^signal\\.(event|kind|effect)$|^x\\..*$")
+          - keep_matching_keys(log.attributes, "^(schema_version|event_id|hash_key_id)$|^producer\\.(seq|id|run_id|kind|version|accountant_version)$|^cg\\.engine\\.config_hash$|^(user_hash|session_hash|request_hash|provider_request_hash|tenant_hash|project_hash|workload_hash)$|^thread\\.(id|parent|turn)$|^client\\.(name|version)$|^route\\.(provider|dialect|host_hash|billing_mode|redirected)$|^model\\.(requested|sent|key|context_window|context_window_exact)$|^params\\.(stream|max_tokens|effort|thinking_mode|thinking_budget|tool_choice|temperature|top_p|retry)$|^time\\.(tz_offset_min|body_read_ms|pipeline_ms|cg_engine_ms|connect_ms|ttfb_ms|first_token_ms|response_end_ms|total_ms)$|^(tools|system|messages)\\.(in|out)\\.(count|bytes|media_bytes|tokens|max_bytes|tokens_basis)$|^messages\\.(msg\\.(user|assistant)|blk\\.(text|tool_use|tool_result|thinking|image\\.(base64|url|file)|document\\.(base64|url|file|text))|tool_result\\.(bytes|max_bytes)|opaque_bytes)$|^cache\\.(breakpoints|prefix_at_breakpoints|common_prefix)$|^trigger\\.(kind|basis|tool_results_by|tool_errors|tool_result_bytes|parallel)$|^tools\\.decl(_known)?$|^resp\\.(status|error_kind|stop_reason|bytes|blk\\.text|blk\\.thinking|tool_use_by|sse_buffered)$|^limit\\.(api|sub\\.(5h|7d)|budget)\\..*$|^tokens\\.(input|cache_read|cache_write_5m|cache_write_1h|output|reasoning)$|^cost\\.(amount|estimated|source|provenance|currency|refused)$|^acct\\.(computed|recomputed|failed_checks|unpriced|compaction|interaction|interaction_caused|storage_tokens|active_ops|oldest_op_turns|estimate_held|ops)$|^cache\\.(phase|host_phase|host_miss_reason|entry_ttl_s|lifetime|min_cacheable|boundary|shared_warm|effects)$|^cg\\.(mode|applied|fallback_reason|cache_aware|preset|tokens_before|tokens_after|frozen_tokens|prefix_rewritten|saved_gross|saved_unique|attempted_tokens|restored_tokens|compaction_point|compaction_point_source|components|sweep|expand|defer|split|summary|ka)(\\..*)?$|^plugins(\\..*)?$|^cg\\.ping\\.(window|kind|index|outcome|refuse_reason|scheduled_offset_ms|prefix_tokens|projected_cost|status|error_kind|latency_ms|tokens|cost|currency)$|^stats\\.(emitted|refused|export_errors|uptime_s|extra_dropped)$|^extras(\\..*)?$|^signal\\.(event|kind|effect)$|^x\\..*$")
       # The scope name/version carry no information here either (same rationale as central's).
       - context: scope
         statements:
@@ -81,9 +88,21 @@ processors:
 
 exporters:
   clickhouse:
-    endpoint: tcp://clickhouse:9000?dial_timeout=10s&compress=lz4
+    # A dedicated, INSERT-only account (never `default`): install.sh's `create_collector_account`
+    # creates `events_collector` with INSERT on otel_logs only (see clickhouse/007_access.sql) and
+    # passes its generated password in through this environment variable -- never written to this
+    # tracked file. `${env:NAME}` is the collector's own confmap expansion syntax (core feature
+    # since well before the pinned 0.165.0 image).
+    endpoint: tcp://clickhouse:9000?dial_timeout=10s&compress=lz4&username=events_collector&password=${env:CLICKHOUSE_COLLECTOR_PASSWORD}
     database: default
     logs_table_name: otel_logs
+    # The schema is OURS (clickhouse/001_otel_logs.sql), applied before this exporter ever starts.
+    # The exporter's own auto-migration (`create_schema: true`, its default) issues a `CREATE
+    # TABLE IF NOT EXISTS` at startup, which `events_collector` cannot do -- it has INSERT only
+    # (finding this out is what caught that the account needs to be INSERT-only in the first
+    # place: the exporter refused to start with "Not enough privileges ... CREATE TABLE" before
+    # this was set). Confirmed against a real run that INSERT still works with this off.
+    create_schema: false
     ttl: 168h   # 7 days (events.md §9.1): the Collector exporter's own TTL option on the landing
                 # table. clickhouse/001_otel_logs.sql also sets a table-level TTL; keep both in
                 # sync if either changes.

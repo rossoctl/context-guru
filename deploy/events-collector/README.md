@@ -33,11 +33,13 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `clickhouse/001_otel_logs.sql` | The Collector's own landing table. TTL 7 days. |
 | `clickhouse/002-005_*_events.sql` | The 4 typed tables + their materialized views (request/ping/signal/stats). |
 | `clickhouse/006_curated_views.sql` | The views a researcher actually queries (`requests`, `threads`, `savings`, etc). |
-| `clickhouse/007_access.sql` | The read-only role and settings profile every researcher account gets. |
+| `clickhouse/007_access.sql` | The read-only role, settings profile and quota every researcher account gets. |
+| `clickhouse/check_allowlist.py` | Checks `otel-collector.yml`'s E3 allowlist against every key `002-005_*.sql` reads (see Tests, below). |
 | `compose.yaml` | The whole stack on one machine, for development. |
 | `install.sh` | Installs the stack on a server (also `status`, `token`, `account`, `nginx`, `remove`). |
 | `deploy.sh` | Runs `install.sh` on the server from your laptop, over ssh. |
 | `nginx.example.conf`, `events-proxy.inc` | The TLS front end. |
+| `dev-collector-account.sql` | Dev-only: creates the collector's write-only ClickHouse account with a fixed, published password, for `compose.yaml`. Production generates a real one at install time (`install.sh`). |
 
 ## What is stored
 
@@ -53,6 +55,12 @@ for how that's confirmed by construction, not just by policy.
 typed tables keep typed, nullable-correct columns for `${*_RETENTION_DAYS}` days each (default 180;
 an `install.sh`/`deploy.sh` setting, not a spec number). To stop the storage entirely, remove the
 stack (`install.sh remove`) and delete `/var/lib/events-collector`.
+
+Changing a `*_RETENTION_DAYS` setting after the first install is currently a silent no-op: the
+typed tables' `CREATE TABLE IF NOT EXISTS` does not alter an existing table's `TTL`, so a
+re-install with a new retention value keeps whichever TTL the table already had. There is no
+migration tool here yet -- an operator who needs a real retention change today runs `ALTER TABLE
+... MODIFY TTL` by hand against the live table.
 
 ## Deploy from your laptop
 
@@ -114,11 +122,14 @@ its own named token, shown exactly once at creation.
 1. Each researcher gets one ClickHouse account, created with `install.sh account add NAME`. It
    is read-only: `SELECT` on the curated views only (`clickhouse/006_curated_views.sql`), never on
    `otel_logs` or the 4 typed tables directly, and never on the hash key (there is none to grant).
-2. Only the Collector's own account writes to `otel_logs`. No researcher account has `INSERT`
-   anywhere.
+2. Only the Collector's own account (`events_collector`, created automatically by `install.sh
+   install`, `INSERT` on `otel_logs` only) writes to `otel_logs`. No researcher account has
+   `INSERT` anywhere; `events_collector` has no `SELECT` anywhere.
 3. Every researcher account carries `events_researcher_profile`
-   (`max_execution_time`, `max_memory_usage`, `max_result_rows`) and a shared hourly query quota
-   (`clickhouse/007_access.sql`). Add a ClickHouse read replica if load grows past what one
+   (`max_execution_time`, `max_memory_usage`, `max_result_rows`) and a shared hourly query quota,
+   `events_researcher_quota` (`clickhouse/007_access.sql`) -- the quota is attached directly to the
+   `events_researcher` role, so `account add` only has to grant the role; there is no separate
+   per-account quota step to forget. Add a ClickHouse read replica if load grows past what one
    instance's quota budget can serve.
 4. ClickHouse itself sits on a private container network; a researcher reaches it through an ssh
    tunnel or your own VPN/SSO front end -- this stack ships no public ClickHouse port.
@@ -143,18 +154,27 @@ A researcher connects with any ClickHouse client: `clickhouse-client`, DataGrip,
 | Shell syntax | `bash -n install.sh && bash -n deploy.sh` | The scripts parse. |
 | Shell lint | `shellcheck -x install.sh deploy.sh` | No obvious shell bugs. |
 | DDL applies | `docker compose -f compose.yaml up -d`, then check `clickhouse-client --query 'SHOW TABLES'` | The schema in `clickhouse/*.sql` applies cleanly end to end. |
+| Allowlist/view agreement | `python3 clickhouse/check_allowlist.py` | Every `LogAttributes[...]` key the SQL reads matches `otel-collector.yml`'s E3 allowlist regex -- the two layers cannot silently drift apart. |
 
 ## Not built yet
 
 - **The `x.*` extras value-shape check (events.md §7, E3).** The spec requires keeping an extra
   only when its VALUE is an int/double/bool, or a string matching a hash/enum pattern. The OTel
   Collector's `transform` processor (OTTL) can check an attribute's value shape for a FIXED key,
-  but not cleanly for every key in an arbitrary extras map. `otel-collector.yml`'s
-  `transform/e3_allowlist` only checks that an extras attribute's NAME looks like `x.*`/`extras.*`;
-  the VALUE check happens one level later, in `002_request_events.sql`'s
-  `x_num`/`x_str` extraction (`JSONExtract` drops a wrong-typed value at that point) -- this is
-  exactly what events.md §7 calls out as allowed ("checked one level later, by the materialized
-  views"). Documented again in `otel-collector.yml`'s own header comment.
+  but not cleanly for every key in an arbitrary, per-record extras map. `otel-collector.yml`'s
+  `transform/e3_allowlist` only checks that an extra attribute's NAME looks like `x.*`; the VALUE
+  check happens one level later, in `002_request_events.sql`'s `x_num`/`x_str` extraction
+  (`mapFilter`/`mapApply` over `LogAttributes`, keeping only the `x.` keys whose value is a
+  number/bool or a hash/enum-shaped string, dropping everything else) -- this is exactly what
+  events.md §7 calls out as allowed ("checked one level later, by the materialized views").
+  Documented again in `otel-collector.yml`'s own header comment.
+- **The attribute allowlist (§7, E3) only covers `log.attributes`.** `transform/e3_allowlist`
+  (and `check_allowlist.py`, above) only filter/check `log.attributes`; `resource.attributes` pass
+  through the collector unfiltered today. A sender could still add an unlisted RESOURCE attribute
+  without being caught here. Consider a resource allowlist too, once a real need for one shows up.
+- **`ping_windows.held_bytes`** comes from the same placeholder join as `pings.opening_model_sent`/
+  `.opening_route_provider` just below (session/thread only, not the exact window) -- it inherits
+  the same imprecision, just with no separate `-- TODO` of its own since it's the same join.
 - **`request_shape.defer_rebuild` and `.defer_turned_off`** (events.md §9.1's derived columns).
   Both formulas need the PREVIOUS request on the same thread, which needs a self-join or window
   function this view doesn't yet have wired in a way that scales; left as `NULL` placeholders with

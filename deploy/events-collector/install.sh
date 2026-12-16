@@ -142,6 +142,7 @@ cmd_install() {
   start_clickhouse
   wait_for_clickhouse
   apply_ddl
+  create_collector_account
   start_collector
 
   say "Next"
@@ -192,21 +193,69 @@ apply_ddl() {
   return_fails
 }
 
-# The collector reads its token file once, at start. A change to the token file needs a restart.
+# The collector's own ClickHouse account: INSERT-only on otel_logs (clickhouse/007_access.sql),
+# never the all-privileged `default` user the image starts with (CLICKHOUSE_SKIP_USER_SETUP=1
+# above leaves `default` with an empty password and full rights). The password is generated ONCE
+# and persisted at $ETC/clickhouse-collector-credentials (0600, root-only): a reinstall re-reads
+# it rather than regenerating, so the collector's own container (started fresh every reinstall via
+# start_collector, further down) always gets a password that still matches the account ClickHouse
+# already has on disk.
+collector_credentials_file() { echo "$ETC/clickhouse-collector-credentials"; }
+
+create_collector_account() {
+  say "Collector's ClickHouse account"
+  local f; f=$(collector_credentials_file)
+  local pw
+  if [ -s "$f" ]; then
+    pw=$(cat "$f")
+    ok "reusing the existing password at $f"
+  else
+    pw=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
+    local new; new=$(mktemp "$f.XXXXXX")
+    printf '%s' "$pw" > "$new" && chmod 0600 "$new" && mv -f "$new" "$f"
+    ok "generated a new password, saved at $f"
+  fi
+  $OCI exec ec-clickhouse clickhouse-client --query \
+    "CREATE USER IF NOT EXISTS events_collector IDENTIFIED WITH sha256_password BY '$pw'"
+  $OCI exec ec-clickhouse clickhouse-client --query "GRANT INSERT ON default.otel_logs TO events_collector"
+  # SELECT too, not INSERT-only: each of the 4 materialized views (002-005) pushes by running its
+  # own SELECT against the just-inserted block, AS THE INSERTING USER -- confirmed live (the
+  # collector's own INSERT failed with "Not enough privileges ... SELECT(...) ON default.otel_logs"
+  # until this was added). Still no SELECT anywhere else: not on the typed tables, not on the
+  # curated views, and no INSERT anywhere else either.
+  $OCI exec ec-clickhouse clickhouse-client --query "GRANT SELECT ON default.otel_logs TO events_collector"
+  ok "events_collector: INSERT + SELECT on otel_logs only (SELECT is required for the MVs' own push)"
+}
+
+# The collector reads its token file and its ClickHouse password once, at start. A change to
+# either needs a restart.
 start_collector() {
   say "Collector"
   $OCI rm -f ec-collector >/dev/null 2>&1 || true
-  $OCI run -d --name ec-collector --network "$NET" --network-alias otel-collector --restart=unless-stopped \
-    -p "$BIND:$EVENTS_PORT:4320" \
+  # The password goes in through an env FILE on the /run tmpfs, not `-e`: `docker run -e` puts a
+  # value in /proc/<pid>/cmdline, which any local user can read (same rationale as deploy/central/
+  # install.sh's Grafana admin password).
+  local envfile; envfile=$(mktemp /run/ec-collector-env.XXXXXX)
+  chmod 0600 "$envfile"
+  printf 'CLICKHOUSE_COLLECTOR_PASSWORD=%s\n' "$(cat "$(collector_credentials_file)")" > "$envfile"
+  if ! $OCI run -d --name ec-collector --network "$NET" --network-alias otel-collector --restart=unless-stopped \
+    -p "$BIND:$EVENTS_PORT:4320" --env-file "$envfile" \
     -v "$ETC/otel-collector.yml:/etc/otelcol/config.yml:ro,Z" \
     -v "$ETC/tokens:/etc/otelcol/tokens:ro,Z" \
-    "$OTELCOL_IMAGE" --config=/etc/otelcol/config.yml >/dev/null
+    "$OTELCOL_IMAGE" --config=/etc/otelcol/config.yml >/dev/null; then
+    rm -f "$envfile"
+    no "ec-collector failed to start: $OCI logs ec-collector"
+    return_fails
+    exit 1
+  fi
+  rm -f "$envfile"
   ok "ec-collector on $BIND:$EVENTS_PORT"
 }
 
 restart_collector_if_running() {
   if $OCI inspect ec-collector >/dev/null 2>&1; then
-    $OCI restart ec-collector >/dev/null && echo "  collector restarted to load the token list" >&2
+    start_collector
+    echo "  collector restarted to load the token list" >&2
   fi
 }
 

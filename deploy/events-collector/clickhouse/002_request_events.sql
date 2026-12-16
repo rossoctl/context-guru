@@ -569,11 +569,27 @@ SELECT
 
     JSONExtract(LogAttributes['plugins'], 'Array(Tuple(name String, direction String, phase String, action String, reason Nullable(String), mutated Bool, shadow Bool, late Bool, duration_ms Nullable(UInt32)))') AS plugins,
 
-    -- Extras: §6.12/§7 E9 only ever populate x_num/x_str; a wrong-typed extra value is dropped by
-    -- JSONExtract itself (returns the zero value / excludes the key -- "checked one level later",
-    -- per events.md §7's own description of this exact mechanism).
-    JSONExtract(LogAttributes['x_num'], 'Map(String, Float64)') AS x_num,
-    JSONExtract(LogAttributes['x_str'], 'Map(String, String)')  AS x_str,
+    -- Extras (§6.12): the wire sends one attribute per extra, named `x.<service.name>.<key>`.
+    -- OTLP/HTTP log attributes are always strings on the wire, so the shape check (keep
+    -- int/double/bool, or a hash/enum-shaped string; drop anything else) runs here, "one level
+    -- later" than the collector's own name-only allowlist, per events.md §7's own description of
+    -- this mechanism. The map key is the LAST dot-separated segment of the attribute name (the
+    -- `<key>` part) -- matching this view's own pre-existing bare-key lookups elsewhere
+    -- (`006_curated_views.sql`'s `x_num['booked_preset']` etc, which name a context-guru extra by
+    -- `<key>` alone, per its own comment there). This deliberately drops `<service.name>`, so two
+    -- hosts declaring the SAME `<key>` collide in one map entry -- an accepted limitation, not
+    -- events.md §6.12 point 5's stricter "stay apart" rule, which would need the full qualified
+    -- name as the key instead; revisit if a deployment actually runs two hosts with colliding
+    -- extra names.
+    mapApply(
+        (k, v) -> (splitByChar('.', k)[-1], multiIf(v = 'true', 1.0, v = 'false', 0.0, toFloat64OrZero(v))),
+        mapFilter((k, v) -> startsWith(k, 'x.') AND (v IN ('true', 'false') OR toFloat64OrNull(v) IS NOT NULL), LogAttributes)
+    ) AS x_num,
+    mapApply(
+        (k, v) -> (splitByChar('.', k)[-1], v),
+        mapFilter((k, v) -> startsWith(k, 'x.') AND v NOT IN ('true', 'false') AND toFloat64OrNull(v) IS NULL
+            AND (match(v, '^[0-9a-f]{32}$') OR match(v, '^[a-z][a-z0-9_]{0,31}$')), LogAttributes)
+    ) AS x_str,
 
     Timestamp AS at
 FROM otel_logs

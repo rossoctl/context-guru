@@ -6,25 +6,32 @@
 -- prose leaves a real choice, it's marked `-- TODO` below rather than guessed silently; everything
 -- else follows the formula as literally as ClickHouse SQL allows.
 
--- requests: one row per request, core columns + the view-only derived columns.
+-- requests: one row per request, core columns + the view-only derived columns. `hash_key_id`
+-- (§6.1, the key's OWN id, never the key itself) is deliberately excluded: 007_access.sql grants
+-- every researcher SELECT on this view, and the key id has no research use here (see 007's header
+-- comment for the fuller access-design rationale).
 CREATE VIEW IF NOT EXISTS requests AS
 SELECT
-    r.*,
+    r.* EXCEPT (hash_key_id),
     -- gap_* (§6.4): time since the previous event on the same thread. "Previous" here means the
     -- latest earlier `at` for the same session_hash+thread_id, which needs a window function
-    -- rather than a join (a request can be preceded by a ping OR a request).
+    -- rather than a join (a request can be preceded by a ping OR a request). `maxOrNull`, not
+    -- `max`: ClickHouse's plain aggregates return the column's type default (1970-01-01) on an
+    -- empty input, not NULL, which would silently report a multi-decade gap for a thread's first
+    -- request instead of "no previous event" -- dateDiff propagates a NULL argument to a NULL
+    -- result.
     dateDiff('millisecond',
-        (SELECT max(at) FROM request_events p WHERE p.session_hash = r.session_hash AND p.thread_id = r.thread_id AND p.at < r.at),
+        (SELECT maxOrNull(at) FROM request_events p WHERE p.session_hash = r.session_hash AND p.thread_id = r.thread_id AND p.at < r.at),
         r.at) AS gap_prev_start_ms,
     -- TODO: events.md names "gap_prev_end_ms" as time since the previous event's OWN end (start +
     -- time.total_ms), not since its start. Left as a correlated subquery on the same shape; a
     -- window function (`lagInFrame`) would be cheaper at scale once a researcher's query pattern
     -- is known.
     dateDiff('millisecond',
-        (SELECT max(p.at + INTERVAL p.time_total_ms MILLISECOND) FROM request_events p WHERE p.session_hash = r.session_hash AND p.thread_id = r.thread_id AND p.at < r.at),
+        (SELECT maxOrNull(p.at + INTERVAL p.time_total_ms MILLISECOND) FROM request_events p WHERE p.session_hash = r.session_hash AND p.thread_id = r.thread_id AND p.at < r.at),
         r.at) AS gap_prev_end_ms,
     dateDiff('millisecond',
-        (SELECT max(at) FROM ping_events pg WHERE pg.session_hash = r.session_hash AND pg.thread_id = r.thread_id AND pg.at < r.at),
+        (SELECT maxOrNull(at) FROM ping_events pg WHERE pg.session_hash = r.session_hash AND pg.thread_id = r.thread_id AND pg.at < r.at),
         r.at) AS gap_last_ping_ms,
     -- reliable: no failed check on this request was fatal.
     arrayAll(x -> NOT x.fatal, r.acct_failed_checks) AS reliable,
@@ -127,13 +134,19 @@ FROM request_events r ARRAY JOIN tools_decl AS t;
 -- `change`).
 CREATE VIEW IF NOT EXISTS pings AS
 SELECT
-    p.*,
+    p.* EXCEPT (hash_key_id),
     -- idle_ms: time since the previous ping OR the window-opening request on the same thread,
     -- whichever is later -- same correlated-subquery shape as requests.gap_last_ping_ms.
+    -- `maxOrNull`, not `max`: an empty match must not fall through as 1970-01-01 (see requests.gap_*
+    -- above for why). The `coalesce(..., epoch)` fallback below is now reached only in the
+    -- pathological case where a ping has NEITHER a previous ping NOR any earlier request at all on
+    -- its thread -- which should never happen for a real keep-alive window (a window is always
+    -- opened by a request) -- kept as a visible sentinel rather than NULL so that impossible case
+    -- is obvious to a researcher instead of silently dropped.
     dateDiff('millisecond',
         greatest(
-            coalesce((SELECT max(at) FROM ping_events p2 WHERE p2.session_hash = p.session_hash AND p2.thread_id = p.thread_id AND p2.at < p.at), toDateTime64(0, 3)),
-            coalesce((SELECT max(at) FROM request_events r WHERE r.session_hash = p.session_hash AND r.thread_id = p.thread_id AND r.at < p.at), toDateTime64(0, 3))
+            coalesce((SELECT maxOrNull(at) FROM ping_events p2 WHERE p2.session_hash = p.session_hash AND p2.thread_id = p.thread_id AND p2.at < p.at), toDateTime64(0, 3)),
+            coalesce((SELECT maxOrNull(at) FROM request_events r WHERE r.session_hash = p.session_hash AND r.thread_id = p.thread_id AND r.at < p.at), toDateTime64(0, 3))
         ),
         p.at) AS idle_ms,
     -- ClickHouse's correlated-subquery support rejects ORDER BY/LIMIT inside one (NOT_IMPLEMENTED,
@@ -142,27 +155,50 @@ SELECT
     (SELECT argMax(rb.route_provider, rb.at) FROM request_events rb WHERE rb.session_hash = p.session_hash AND rb.thread_id = p.thread_id AND rb.at < p.at) AS opening_route_provider
 FROM ping_events p;
 
--- ping_windows: one keep-alive window. Pings grouped by cg_ping_window, joined to the rescuing
--- request via acct_ops.change = cg_ping_window (an op's `change` id IS the window id it answers).
+-- ping_windows: one keep-alive window. Pings are grouped by cg_ping_window FIRST, in the `win`
+-- CTE below, into exactly one row per window -- then that single row is joined to the opening
+-- request and the rescuing request. Joining before aggregating (the earlier shape of this view)
+-- double-counted `sent`/`refused`/`failed`/`total_cost`: the opening-request join matches every
+-- request on the thread, not just the opener, so each ping row joined once per thread-request and
+-- the per-window sums were multiplied by however many requests shared that thread.
 CREATE VIEW IF NOT EXISTS ping_windows AS
+WITH win AS (
+    SELECT
+        cg_ping_window AS window,
+        session_hash, thread_id,
+        countIf(cg_ping_outcome = 'sent') AS sent,
+        countIf(cg_ping_outcome = 'refused') AS refused,
+        countIf(cg_ping_outcome = 'failed') AS failed,
+        sum(cg_ping_cost) AS total_cost,
+        any(cg_ping_currency) AS currency,
+        max(at) AS last_ping_at,
+        maxIf(1, cg_ping_kind = 'manual') > 0 AS manual
+    FROM ping_events
+    GROUP BY cg_ping_window, session_hash, thread_id
+)
 SELECT
-    p.cg_ping_window AS window,
-    p.session_hash, p.thread_id,
-    countIf(p.cg_ping_outcome = 'sent') AS sent,
-    countIf(p.cg_ping_outcome = 'refused') AS refused,
-    countIf(p.cg_ping_outcome = 'failed') AS failed,
-    sum(p.cg_ping_cost) AS total_cost,
-    any(p.cg_ping_currency) AS currency,
-    max(p.at) AS last_ping_at,
-    -- held_bytes / manual: the OPENING request's shape + whether any ping in the window is manual.
+    win.window, win.session_hash, win.thread_id,
+    any(win.sent) AS sent,
+    any(win.refused) AS refused,
+    any(win.failed) AS failed,
+    any(win.total_cost) AS total_cost,
+    any(win.currency) AS currency,
+    any(win.last_ping_at) AS last_ping_at,
+    any(win.manual) AS manual,
+    -- held_bytes: the OPENING request's shape.
     anyIf(req_open.messages_out_bytes + req_open.tools_out_bytes + req_open.system_out_bytes, req_open.event_id != '') AS held_bytes,
-    maxIf(1, p.cg_ping_kind = 'manual') > 0 AS manual,
     -- rescued / rescued tokens: a later request whose acct_ops.change references this window.
-    rescue.at IS NOT NULL AS rescued,
-    rescue.tokens_input AS rescued_tokens_input
-FROM ping_events p
+    -- `rescue.change != ''`, not `rescue.at IS NOT NULL`: ClickHouse's default
+    -- `join_use_nulls = 0` fills an unmatched LEFT JOIN's right-side columns with the type
+    -- default, not NULL, so a non-Nullable `DateTime64` column (`rescue.at`) reads as
+    -- 1970-01-01 -- never NULL -- on a genuinely unmatched row, which made `rescued` true for
+    -- every window. `change` is a non-empty id for every real op, so its empty-string default is
+    -- an unambiguous "no match" sentinel.
+    any(rescue.change) != '' AS rescued,
+    if(any(rescue.change) != '', any(rescue.tokens_input), NULL) AS rescued_tokens_input
+FROM win
 LEFT JOIN request_events req_open
-    ON req_open.session_hash = p.session_hash AND req_open.thread_id = p.thread_id
+    ON req_open.session_hash = win.session_hash AND req_open.thread_id = win.thread_id
     -- TODO: "the request that opened its window" needs the op whose `change` == this window id;
     -- without a materialized `window_opened_by` column, this join cannot select exactly one row.
     -- Left as a placeholder join (matches on session/thread only, not window) -- a researcher must
@@ -171,8 +207,8 @@ LEFT JOIN request_events req_open
 LEFT JOIN (
     SELECT session_hash, thread_id, at, tokens_input, arrayJoin(acct_ops).change AS change
     FROM request_events
-) rescue ON rescue.change = p.cg_ping_window AND rescue.session_hash = p.session_hash AND rescue.thread_id = p.thread_id
-GROUP BY p.cg_ping_window, p.session_hash, p.thread_id, rescue.at, rescue.tokens_input;
+) rescue ON rescue.change = win.window AND rescue.session_hash = win.session_hash AND rescue.thread_id = win.thread_id
+GROUP BY win.window, win.session_hash, win.thread_id;
 
 -- threads: one row per (session_hash, thread_id): request count, time span, tokens by tier,
 -- cache hit ratio, trigger counts.
@@ -190,8 +226,11 @@ SELECT
     sum(tokens_cache_read) / nullIf(sum(tokens_input) + sum(tokens_cache_read), 0) AS cache_hit_ratio,
     groupArray(trigger_kind) AS trigger_kinds,
     -- TODO: "trigger counts" is ambiguous between a map (kind -> count) and the raw array above;
-    -- the map form is more useful for a researcher, left as a separate computed column:
-    sumMap([trigger_kind], [toUInt64(1)]) AS trigger_kind_counts
+    -- a kind -> count breakdown is more useful for a researcher, left as a separate computed
+    -- column. `sumMap` returns a Tuple(Array, Array) (keys, values), not an actual Map -- wrapped
+    -- with `mapFromArrays` so a researcher gets a real `{'kind': count}` map, not a tuple of
+    -- parallel arrays.
+    mapFromArrays(sumMap([trigger_kind], [toUInt64(1)]).1, sumMap([trigger_kind], [toUInt64(1)]).2) AS trigger_kind_counts
 FROM request_events
 GROUP BY session_hash, thread_id;
 
@@ -200,9 +239,11 @@ GROUP BY session_hash, thread_id;
 -- scalar subqueries in the SELECT list instead, same argMin/argMax-aggregate shape as `pings`.
 CREATE VIEW IF NOT EXISTS signals AS
 SELECT
-    s.*,
+    s.* EXCEPT (hash_key_id),
     (SELECT argMin(r.event_id, r.at) FROM request_events r WHERE r.session_hash = s.session_hash AND r.at > s.at) AS next_request_event_id,
-    (SELECT min(r.at) FROM request_events r WHERE r.session_hash = s.session_hash AND r.at > s.at) AS next_request_at
+    -- `minOrNull`, not `min`: no next request must read as NULL, not as 1970-01-01 (see
+    -- requests.gap_* above for the same ClickHouse empty-aggregate default behavior).
+    (SELECT minOrNull(r.at) FROM request_events r WHERE r.session_hash = s.session_hash AND r.at > s.at) AS next_request_at
 FROM signal_events s;
 
 -- gaps: one row per gap in producer.seq, per producer run.

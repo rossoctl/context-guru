@@ -8,7 +8,10 @@
 # Only the collector's OTLP port and ClickHouse's HTTP/native ports are published, all on
 # loopback. The DDL files (clickhouse/*.sql) are applied automatically on first start via
 # ClickHouse's own /docker-entrypoint-initdb.d/ mechanism -- they run once, in filename order, the
-# first time the data volume is empty.
+# first time the data volume is empty. `dev-collector-account.sql` is mounted alongside them (not
+# copied into `clickhouse/`): it creates the collector's write-only account with a fixed, published
+# dev password, which production's own `install.sh` generates for real instead (see that file's
+# header comment and clickhouse/007_access.sql).
 
 name: events-collector
 
@@ -16,6 +19,8 @@ services:
   otel-collector:
     image: ${OTELCOL_IMAGE:-otel/opentelemetry-collector-contrib:0.165.0}
     command: ["--config=/etc/otelcol/config.yml"]
+    environment:
+      CLICKHOUSE_COLLECTOR_PASSWORD: dev-only-not-a-secret-clickhouse-password
     volumes:
       - ./otel-collector.yml:/etc/otelcol/config.yml:ro
       - ./dev-token.txt:/etc/otelcol/tokens/events.txt:ro
@@ -30,6 +35,7 @@ services:
       CLICKHOUSE_SKIP_USER_SETUP: 1
     volumes:
       - ./clickhouse:/docker-entrypoint-initdb.d:ro
+      - ./dev-collector-account.sql:/docker-entrypoint-initdb.d/999_dev_collector_account.sql:ro
       - clickhouse-data:/var/lib/clickhouse
     ports:
       - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
