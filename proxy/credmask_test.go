@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dispatch"
 )
 
@@ -28,10 +29,10 @@ func TestHeldAuthKeepsOnlyAuthHeaders(t *testing.T) {
 		t.Fatalf("heldAuth kept %d headers, want 2 (authorization, x-api-key): %+v", len(got), got)
 	}
 	for _, g := range got {
-		switch http.CanonicalHeaderKey(g.name) {
+		switch http.CanonicalHeaderKey(g.Name) {
 		case "Authorization", "X-Api-Key":
 		default:
-			t.Errorf("heldAuth kept a non-auth header %q", g.name)
+			t.Errorf("heldAuth kept a non-auth header %q", g.Name)
 		}
 	}
 }
@@ -44,24 +45,28 @@ func TestHeldAuthIsNilWhenTheUpstreamInjectsAKey(t *testing.T) {
 	}
 }
 
-// maskHeaders output differs from the plaintext and unmasks back to it.
-func TestMaskHeadersMasksAndUnmasks(t *testing.T) {
+// credKey ids a held credential, and keeps the proxy's server-held rule: "" when the upstream
+// injects a key. The masking and the HMAC itself are tested in package credmask.
+func TestCredKeyIsEmptyForAServerHeldKey(t *testing.T) {
 	h := http.Header{"Authorization": {"Bearer " + fakeSecret}}
-	held := maskHeaders(h)
-	if len(held) != 1 {
-		t.Fatalf("want 1 held header, got %d", len(held))
+	if got := credKey(upstream{setKey: func(http.Header) {}}, h); got != "" {
+		t.Errorf("credKey = %q for a server-held key, want \"\"", got)
 	}
-	if bytes.Contains(held[0].val, []byte(fakeSecret)) || string(held[0].val) == "Bearer "+fakeSecret {
-		t.Fatal("the held value is still plaintext")
+}
+
+// With no server-held key, the caller's own credential gives a non-empty, stable id.
+func TestCredKeyIdsTheCallersCredential(t *testing.T) {
+	h := http.Header{"Authorization": {"Bearer " + fakeSecret}}
+	got := credKey(upstream{}, h)
+	if got == "" {
+		t.Fatal("credKey = \"\" for a caller credential, want a non-empty id")
 	}
-	c := held[0].clone()
-	credMask(c.val) // XOR twice gives the plaintext back
-	if string(c.val) != "Bearer "+fakeSecret {
-		t.Errorf("unmask gave %q", c.val)
+	if again := credKey(upstream{}, h); again != got {
+		t.Errorf("credKey is not stable: %q vs %q", again, got)
 	}
-	zeroHeaders([]heldHeader{c})
-	if !bytes.Equal(c.val, make([]byte, len(c.val))) {
-		t.Error("zeroHeaders left bytes behind")
+	// No auth header at all also gives "".
+	if empty := credKey(upstream{}, http.Header{"Content-Type": {"application/json"}}); empty != "" {
+		t.Errorf("credKey = %q with no auth header, want \"\"", empty)
 	}
 }
 
@@ -70,7 +75,7 @@ func TestTargetAndDispatcherSerializeToNoSecret(t *testing.T) {
 	tg := &target{
 		kind: kindSession,
 		up:   upstream{base: "https://example.invalid", path: "/v1/messages"},
-		auth: maskHeaders(http.Header{"Authorization": {"Bearer " + fakeSecret}, "X-Api-Key": {fakeSecret}}),
+		auth: credmask.MaskHeaders(http.Header{"Authorization": {"Bearer " + fakeSecret}, "X-Api-Key": {fakeSecret}}),
 	}
 	d := NewDispatcher(nil)
 	d.held = map[dispatch.Ref]*target{"r1": tg}

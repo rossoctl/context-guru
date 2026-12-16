@@ -2964,7 +2964,7 @@ func copyHeaders(dst, src http.Header) {
 		case "Connection", "Keep-Alive", "Transfer-Encoding", "Content-Length", "Host":
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(k), "x-context-guru-") {
+		if agent.IsOwnHeader(k) {
 			continue
 		}
 		dst[k] = append([]string(nil), vs...)
