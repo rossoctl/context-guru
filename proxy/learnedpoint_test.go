@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/testutil"
+	"github.com/rossoctl/context-guru/lifecycle"
 )
 
 const learnCompactPrompt = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n" +
@@ -105,6 +107,14 @@ func learnFlow(t *testing.T, expandRound bool) {
 	if expandRound && expands.Load() != 3 {
 		t.Fatalf("precondition: each compaction needs an expand round, got %d", expands.Load())
 	}
+	// The learner sees a compaction in the handler's deferred steps, after the client has the response. Wait
+	// for the third observation, or the final request can read the learner first and keep a table point.
+	hdr := http.Header{"User-Agent": {"claude-cli/2.1.334 (external, cli)"}}
+	key := compactionpoint.LearnKeyFor(agent.Identify(hdr), "claude-opus-5", lifecycle.LearnRoute("anthropic", "/v1/messages"))
+	testutil.WaitForState(t, "the learner has the third compaction", func() bool {
+		_, ok := compactionpoint.Learner{}.Point(tn.Store, key, 0)
+		return ok
+	}, func() string { return "no learned point yet" })
 	send("sess-learn-final", user("one more turn"))
 	testutil.WaitForState(t, "the final row is stored", func() bool {
 		page, err := rec.DB().Requests(dash.Filter{}, 0, 50)
