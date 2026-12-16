@@ -242,6 +242,25 @@ func (s *Stash) Forget(session string) {
 	}
 }
 
+// ForgetPrefix deletes every entry whose key starts with prefix, as a raw string prefix: unlike
+// Forget, it does not add a NUL boundary. A host whose own session key already carries a wider
+// scope (for example a tenant-scoped session, "tenantID:base") calls this with that scope's own
+// prefix (here, "tenantID:") to erase every session and thread of that scope in one call --
+// thread.Key's NUL-joined thread suffix keeps the same prefix, so this one string also covers it.
+func (s *Stash) ForgetPrefix(prefix string) {
+	if s == nil || prefix == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, e := range s.m {
+		if strings.HasPrefix(k, prefix) {
+			s.bytes -= len(e.forwarded) + len(e.preBody)
+			delete(s.m, k)
+		}
+	}
+}
+
 // ForgetAll deletes every stashed entry.
 func (s *Stash) ForgetAll() {
 	if s == nil {

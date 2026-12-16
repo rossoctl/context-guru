@@ -146,6 +146,40 @@ func TestForgetErasesEveryThreadOfTheSession(t *testing.T) {
 	}
 }
 
+// ForgetPrefix erases every session and thread whose scoped session key starts with a host's own
+// prefix (here, a tenant scope "t1:"), and no session of a different scope, even one that is a
+// raw-string prefix of the erased scope's base ("t1" without the colon is not "t1:").
+func TestForgetPrefixErasesEveryScopedSessionAndThread(t *testing.T) {
+	s := New()
+	body := []byte(bodyFixture)
+	for _, k := range []string{"t1:a", thread.Key("t1:a", "sub"), "t1:b",
+		"t10:a", "t1"} {
+		s.Put(k, bschemas.Anthropic, body, body)
+	}
+
+	s.ForgetPrefix("t1:")
+
+	for _, k := range []string{"t1:a", thread.Key("t1:a", "sub"), "t1:b"} {
+		if s.Has(k) {
+			t.Errorf("ForgetPrefix(\"t1:\") left %q in the stash", k)
+		}
+	}
+	for _, k := range []string{"t10:a", "t1"} {
+		if !s.Has(k) {
+			t.Errorf("ForgetPrefix(\"t1:\") removed %q of a different scope", k)
+		}
+	}
+	if want := 2 * 2 * len(body); s.bytes != want {
+		t.Errorf("s.bytes = %d after ForgetPrefix, want %d", s.bytes, want)
+	}
+
+	// An empty prefix is a no-op, not a wipe of everything.
+	s.ForgetPrefix("")
+	if n := s.Len(); n != 2 {
+		t.Errorf("Len = %d after ForgetPrefix(\"\"), want 2 unchanged", n)
+	}
+}
+
 // ForgetAll empties the stash: every session reports Has == false and Len == 0.
 func TestForgetAll(t *testing.T) {
 	s := New()
