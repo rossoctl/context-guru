@@ -1756,6 +1756,12 @@ func (h *Handler) expandSinks(cp *capture) inband.Sinks {
 
 var errNoUpstream = errors.New("no upstream configured")
 
+// errRoundAlreadyHandled signals inband.Drive's Send callback already ended the request itself
+// (an upstream transport failure, or a non-Anthropic event stream it cannot reconstruct): Drive
+// treats it as any other Send error and stops, and the caller checks the handled flag the
+// callback set alongside it rather than this error's text.
+var errRoundAlreadyHandled = errors.New("context-guru: round already handled")
+
 // serve forwards the request and runs the expand continuation loop: if the model
 // calls the expand tool (and ONLY that tool), resolve the originals from the store,
 // append the tool-result turn, and re-invoke upstream — up to a few rounds.
@@ -1860,6 +1866,15 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 	// countLeak has to attribute.
 	var withheld, prevWithheld []byte
 	var called []string
+	// resp/respBody/isSSE hold the CURRENT round's upstream response: set either by round 0's
+	// own processing below, or by handleUpstreamResponse on every later round the continuation
+	// loop (inband.Drive) drives through its Send callback. bail (below) always reads the most
+	// recent of these, whichever round set them last — that is exactly the round the drive
+	// loop stopped on, by construction (Send and Aggregate never advance past a round without
+	// first updating them).
+	var resp *http.Response
+	var respBody []byte
+	var isSSE bool
 	// countLeak attributes a proxy tool_use this loop handed the client, BY TOOL (#174). pass
 	// reports the names it withheld, so every hand-back knows what it is handing back —
 	// including the two bail sites that never parse the turn (a failed SSE aggregation, a
@@ -2053,53 +2068,16 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			}()
 		}
 	}()
-	for round := 0; ; round++ {
-		rounds = round + 1
-		upStart := time.Now()
-		lastUpStart = upStart
-		resp, err := h.doUpstream(r, up, body)
-		// The upstream refused the request: the client must never see that 400. lifecycle.Retries
-		// decides which resend comes next (effort marker first, then tool deferral) and this loop
-		// only sends it. Round 0 only: a later round is the proxy's own.
-		//   - Effort: send the body from before the marker, with the client's own headers (no beta),
-		//     and remember the refusal for the thread. A keep-alive ping of this thread then sends
-		//     no beta either.
-		//   - Deferral: Claude Code would turn its own search off for the session on that 400. Send
-		//     the request without deferral, once. Its original has no marker either.
-		if round == 0 && (eff != nil || di != nil) {
-			rs := lifecycle.Retries{Marker: eff != nil, Deferral: di != nil}
-			for {
-				st := 0
-				if err == nil && resp != nil {
-					st = resp.StatusCode
-				}
-				step := rs.Next(st)
-				if step == lifecycle.RetryNone {
-					break
-				}
-				var retried bool
-				switch step {
-				case lifecycle.RetryEffort:
-					if resp, err, body, retried = eff.retryRefused(h, r, up, tn.Store, resp, err, body); retried {
-						r.Header, eff = eff.hdr, nil
-					}
-				case lifecycle.RetryDeferral:
-					resp, err, body, retried = inband.RetryRefused(resp, err, body, inband.Refused{
-						Orig: di.Orig, Search: di.Search,
-						Do:   func(b []byte) (*http.Response, error) { return h.doUpstream(r, up, b) },
-						Book: func(status int, errBody []byte, ok bool) { h.deferRetry(di, status, errBody, ok) },
-					})
-					if retried {
-						// The original declares no search tool of ours: nothing to hold or answer from here on.
-						di, searchOn, respSplice = nil, false, false
-					}
-				}
-				if !retried {
-					break
-				}
-				rs = rs.After(step)
-			}
-		}
+	// handleUpstreamResponse is the per-round processing shared between round 0 (called
+	// directly below, after its own refusal-retry handling) and every later round (called from
+	// inband.Drive's Send callback, via the closure below): status/usage bookkeeping, the SSE
+	// splice or buffered read, and the two paths that end the whole request without ever
+	// reaching inband.Answer — an upstream transport failure, and a non-Anthropic event stream
+	// inband cannot reconstruct. It reads resp and reqBody, and writes resp/respBody/isSSE (the
+	// request-scoped vars above) plus every dashboard/usage/record var a round touches. done is
+	// true on every such path; the caller must return immediately — the response is already on
+	// the wire, or the client already has a fixed error, and no further processing is correct.
+	handleUpstreamResponse := func(round int, reqBody []byte, err error, upStart time.Time) (done bool) {
 		if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
 			// The bytes the provider's prompt cache is now populated from. Stashed HERE rather than
 			// anywhere earlier because only what was ACTUALLY forwarded and accepted is a valid
@@ -2110,7 +2088,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// Ask miss while the mechanism looked switched on.
 			// Per THREAD (#423): a prefix ask reads the last body of ITS thread's conversation.
 			// Both bodies (#414/#431): preBody for CoversSpan, body for Ask's own append.
-			h.sent.Put(thread.Key(session, threadID), provider, preBody, body)
+			h.sent.Put(thread.Key(session, threadID), provider, preBody, reqBody)
 		}
 		if err != nil {
 			// LOG it, and record it on the captured row. An upstream failure used to be
@@ -2138,7 +2116,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 				}
 				sp.HandBack(withheld)
 				sp.Terminate(withheld)
-				return
+				return true
 			}
 			// The client gets a fixed string, NOT err.Error(). http.Client returns a
 			// *url.Error, which stringifies as `Post "<the full upstream URL>": ...` —
@@ -2149,7 +2127,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// is the one place that would publish it. The detail is in the log line
 			// directly above, where the operator can see it and the caller cannot.
 			http.Error(w, "upstream request failed", http.StatusBadGateway)
-			return
+			return true
 		}
 		upMs := float64(time.Since(upStart).Microseconds()) / 1000.0
 		status = resp.StatusCode
@@ -2158,7 +2136,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 		if h.agg != nil {
 			h.agg.RecordUpstreamLatency(upMs, bypassed)
 		}
-		isSSE := strings.Contains(resp.Header.Get("Content-Type"), "event-stream")
+		isSSE = strings.Contains(resp.Header.Get("Content-Type"), "event-stream")
 		lg.Debug("cg.upstream", "round", round, "status", resp.StatusCode,
 			"upstream_ms", upMs, "sse", isSSE, "expand_advertised", advertised)
 		// The expand tool is intercepted exactly when it is advertised. Nothing else can
@@ -2195,9 +2173,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 				usage.StopReason = u.StopReason
 				usage.Backend = u.Backend // as StopReason: a label needs no usage
 			}
-			return
+			return true
 		}
-		var respBody []byte
+		respBody = nil
 		switch {
 		case isSSE && (provider == bschemas.Anthropic || (searchOn && wire == schema.WireOpenAI) || respSplice):
 			// Forward the events as they arrive and stop at the expand call, rather than
@@ -2248,7 +2226,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 					recIncomplete = record.IncompleteRetainCap
 				}
 			}
-		case isSSE && schema.IsResponses(wire) && (searchOn || expand.HasMarkersInMessages(body)):
+		case isSSE && schema.IsResponses(wire) && (searchOn || expand.HasMarkersInMessages(reqBody)):
 			// Responses' terminal event includes the complete output array. Buffer
 			// only when a model-visible marker exists: advertising stays stable
 			// across turns, while marker-free ordinary traffic keeps streaming.
@@ -2287,7 +2265,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 				usage.StopReason = u.StopReason // as on the other stream path
 				usage.Backend = u.Backend
 			}
-			return
+			return true
 		default:
 			respBody, _ = io.ReadAll(resp.Body)
 			resp.Body.Close()
@@ -2330,80 +2308,158 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// exist for.
 			countLeak(called)
 			sp.Terminate(prevWithheld)
+			return true
+		}
+		return false
+	}
+
+	// bail is what the client gets when the loop cannot answer after all. On a spliced
+	// stream that is the withheld events ONLY — the client already holds the prefix and
+	// this response's headers went out with it — which for a round whose blocks were not
+	// renumbered is byte-for-byte the stream as it arrived. It is also the one path that
+	// hands a client our own tool_use, so it says so on /stats instead of in a comment.
+	//
+	// Always called against the MOST RECENT round's resp/respBody/withheld/called — whichever
+	// round, inside handleUpstreamResponse or inband.Drive, last updated them, which by
+	// construction is always the round the drive loop stopped on.
+	bail := func() {
+		if sp == nil {
+			writeRaw(w, resp, respBody)
 			return
 		}
-		// bail is what the client gets when the loop cannot answer after all. On a spliced
-		// stream that is the withheld events ONLY — the client already holds the prefix and
-		// this response's headers went out with it — which for a round whose blocks were not
-		// renumbered is byte-for-byte the stream as it arrived. It is also the one path that
-		// hands a client our own tool_use, so it says so on /stats instead of in a comment.
-		bail := func() {
-			if sp == nil {
-				writeRaw(w, resp, respBody)
-				return
-			}
-			// The leak is attributed BY TOOL (#174): pass reports which proxy tools the round
-			// named, so an adjudicate leak lands in sse_adjudicate_after_stream rather than
-			// the expand bucket it used to share — this used to be recorded as a known
-			// conflation because the two bail sites that never parse the turn were thought
-			// unattributable, but the peek knows the name before any parsing happens. Both
-			// counters stay /stats-only until the family is exported (notExportedWhy), and
-			// the pair is what an alert would read.
-			if withheld != nil {
-				countLeak(called)
-			}
-			sp.HandBack(withheld)
-			// Idempotent via sp.ended: if those events closed the turn this is a no-op, and
-			// if the round was truncated it is the only thing that closes it.
-			sp.Terminate(withheld)
+		// The leak is attributed BY TOOL (#174): pass reports which proxy tools the round
+		// named, so an adjudicate leak lands in sse_adjudicate_after_stream rather than
+		// the expand bucket it used to share — this used to be recorded as a known
+		// conflation because the two bail sites that never parse the turn were thought
+		// unattributable, but the peek knows the name before any parsing happens. Both
+		// counters stay /stats-only until the family is exported (notExportedWhy), and
+		// the pair is what an alert would read.
+		if withheld != nil {
+			countLeak(called)
 		}
-		if round >= inband.MaxExpandRounds {
-			// The cap is reached, so this call cannot be answered — the client gets it, and
-			// bail is what counts that. Withholding first and handing back is the same bytes
-			// as streaming the round whole, and it is the only way the leak is visible.
-			if searchOn && di != nil {
-				// A call to our search that reaches the client here is kept by call id, so a
-				// chained Responses turn, which carries only the client's answer, is repaired.
-				h.noteLeakedSearches(tn, di, wire, isSSE, respBody)
+		sp.HandBack(withheld)
+		// Idempotent via sp.ended: if those events closed the turn this is a no-op, and
+		// if the round was truncated it is the only thing that closes it.
+		sp.Terminate(withheld)
+	}
+
+	// Round 0. The upstream refused the request: the client must never see that 400.
+	// lifecycle.Retries decides which resend comes next (effort marker first, then tool
+	// deferral) and this round only sends it. Round 0 only: a later round is the proxy's own.
+	//   - Effort: send the body from before the marker, with the client's own headers (no beta),
+	//     and remember the refusal for the thread. A keep-alive ping of this thread then sends
+	//     no beta either.
+	//   - Deferral: Claude Code would turn its own search off for the session on that 400. Send
+	//     the request without deferral, once. Its original has no marker either.
+	rounds = 1
+	upStart0 := time.Now()
+	lastUpStart = upStart0
+	var err error
+	resp, err = h.doUpstream(r, up, body)
+	if eff != nil || di != nil {
+		rs := lifecycle.Retries{Marker: eff != nil, Deferral: di != nil}
+		for {
+			st := 0
+			if err == nil && resp != nil {
+				st = resp.StatusCode
 			}
+			step := rs.Next(st)
+			if step == lifecycle.RetryNone {
+				break
+			}
+			var retried bool
+			switch step {
+			case lifecycle.RetryEffort:
+				if resp, err, body, retried = eff.retryRefused(h, r, up, tn.Store, resp, err, body); retried {
+					r.Header, eff = eff.hdr, nil
+				}
+			case lifecycle.RetryDeferral:
+				resp, err, body, retried = inband.RetryRefused(resp, err, body, inband.Refused{
+					Orig: di.Orig, Search: di.Search,
+					Do:   func(b []byte) (*http.Response, error) { return h.doUpstream(r, up, b) },
+					Book: func(status int, errBody []byte, ok bool) { h.deferRetry(di, status, errBody, ok) },
+				})
+				if retried {
+					// The original declares no search tool of ours: nothing to hold or answer from here on.
+					di, searchOn, respSplice = nil, false, false
+				}
+			}
+			if !retried {
+				break
+			}
+			rs = rs.After(step)
+		}
+	}
+	if handleUpstreamResponse(0, body, err, upStart0) {
+		return
+	}
+
+	// Reconstruct the message the loop reasons over. For SSE, aggregate the events;
+	// if that fails, replay the raw stream unchanged (fail-open).
+	msg := respBody
+	if isSSE {
+		agg, ok := expand.AggregateSSE(wire, respBody)
+		if !ok {
 			bail()
 			return
 		}
+		msg = agg
+	}
 
-		// Reconstruct the message the loop reasons over. For SSE, aggregate the events;
-		// if that fails, replay the raw stream unchanged (fail-open).
-		msg := respBody
-		if isSSE {
-			agg, ok := expand.AggregateSSE(wire, respBody)
-			if !ok {
-				bail()
-				return
-			}
-			msg = agg
+	turn := inband.Turn{
+		Wire: wire, Body: body, Msg: msg, Store: tn.Store, Session: session, ThreadID: threadID,
+		Anchor: anchor, InBandBreakpoint: tn.Pipe.InBandBreakpoint(),
+		Sinks: h.expandSinks(cp),
+	}
+	if searchOn && di != nil {
+		turn.Search = &inband.Search{
+			Orig: di.Orig,
+			Load: func(names []string) (map[string]bool, []string) { return h.searchLoad(tn, di, names) },
+			Mixed: func(calls []tooldefer.SearchCall) {
+				h.deferGate().MixedSearches.Add(int64(len(calls)))
+				// Kept by call id, so the next request answers them even if it chains on
+				// previous_response_id and does not carry the calls.
+				h.noteSearchCalls(tn, di, calls)
+			},
 		}
+	}
 
-		turn := inband.Turn{
-			Wire: wire, Body: body, Msg: msg, Store: tn.Store, Session: session, ThreadID: threadID,
-			Anchor: anchor, InBandBreakpoint: tn.Pipe.InBandBreakpoint(),
-			Sinks: h.expandSinks(cp),
-		}
-		if searchOn && di != nil {
-			turn.Search = &inband.Search{
-				Orig: di.Orig,
-				Load: func(names []string) (map[string]bool, []string) { return h.searchLoad(tn, di, names) },
-				Mixed: func(calls []tooldefer.SearchCall) {
-					h.deferGate().MixedSearches.Add(int64(len(calls)))
-					// Kept by call id, so the next request answers them even if it chains on
-					// previous_response_id and does not carry the calls.
-					h.noteSearchCalls(tn, di, calls)
-				},
+	// Rounds 1+: inband.Drive owns the resend-until-answered-or-capped loop; Send and Aggregate
+	// are the only host-specific pieces it needs, and every other round-local side effect
+	// (SSE splice, usage, dashboard/record bookkeeping) is handleUpstreamResponse's, run from
+	// inside Send exactly as round 0 ran it directly, above.
+	sendRound := 0
+	handled := false
+	driveResult := inband.Drive(inband.DriveRequest{
+		Turn: turn,
+		Send: func(nextBody []byte) ([]byte, error) {
+			sendRound++
+			rounds = sendRound + 1
+			upStart := time.Now()
+			lastUpStart = upStart
+			var err error
+			resp, err = h.doUpstream(r, up, nextBody)
+			if handleUpstreamResponse(sendRound, nextBody, err, upStart) {
+				handled = true
+				return nil, errRoundAlreadyHandled
 			}
-		}
-		ans := inband.Answer(turn)
+			return respBody, nil
+		},
+		Aggregate: func(w string, raw []byte) ([]byte, bool) {
+			if !isSSE {
+				return raw, true
+			}
+			return expand.AggregateSSE(w, raw)
+		},
+	})
+	if handled {
+		return
+	}
+	for i, ans := range driveResult.Rounds {
 		if ans.Searches > 0 {
 			deferSearches.N += ans.Searches
 			deferSearches.Loaded = append(deferSearches.Loaded, ans.SearchLoaded...)
-			lg.Debug("cg.tooldefer_search_call", "round", round, "calls", ans.Searches, "added_back", len(ans.SearchLoaded),
+			lg.Debug("cg.tooldefer_search_call", "round", i, "calls", ans.Searches, "added_back", len(ans.SearchLoaded),
 				"with_client_tool", ans.SearchClient)
 		}
 		expanded += ans.Resolved
@@ -2412,20 +2468,25 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// a model calls expand, an id has aged out of the store, and the symptom is a
 			// confused agent rather than an error. So log what it asked for against what came
 			// back — `unresolved > 0` is the tell.
-			lg.Debug("cg.expand", "round", round, "calls", ans.Calls,
+			lg.Debug("cg.expand", "round", i, "calls", ans.Calls,
 				"resolved", ans.Resolved, "unresolved", ans.Calls-ans.Resolved)
 		}
-		if ans.Bail {
-			bail()
-			return
-		}
-		// Counted only once the continuation exists, NOT when the answer was composed (see inband.Answer).
-		if ans.Strays > 0 {
+		// Counted only once the continuation exists, NOT when the answer was composed (see
+		// inband.Answer) — so never on the terminal round, which is the one round in Rounds
+		// that can have Bail true.
+		if !ans.Bail && ans.Strays > 0 {
 			adjudicate.NoteAnsweredInBand(ans.Strays)
-			lg.Debug("cg.adjudicate_stray", "answered_in_band", ans.Strays, "round", round)
+			lg.Debug("cg.adjudicate_stray", "answered_in_band", ans.Strays, "round", i)
 		}
-		body = ans.Next // loop: re-invoke with the originals in hand
 	}
+	if driveResult.Capped && searchOn && di != nil {
+		// The cap is reached, so this call cannot be answered — the client gets it, and bail
+		// (below) is what counts that. A call to our search that reaches the client here is
+		// kept by call id, so a chained Responses turn, which carries only the client's
+		// answer, is repaired.
+		h.noteLeakedSearches(tn, di, wire, isSSE, respBody)
+	}
+	bail()
 }
 
 // writeRaw replays a fully-buffered upstream response (SSE or JSON) to the client
