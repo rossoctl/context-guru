@@ -237,7 +237,7 @@ This section is about a stacked PR. For a ready PR that waits only for a merge o
 
 ### Heavy CI on main
 
-There is no merge queue. `main` may be less than 100% green, because the PR owner runs the heavy suites on the laptop. A PR runs only the fast jobs. The job `purego` tests the Go packages that the PR changes and the packages that import them, so a library change meets its parity tests (for example `acadapter`). The PR owner runs the heavy suites on the laptop. We start lean, and we add checks where failures show up.
+There is no merge queue. `main` may be less than 100% green, because the PR owner runs the heavy suites on the laptop. A PR runs only the fast jobs. The job `purego` tests the Go packages that the PR changes and the packages that import them, so a library change meets its parity tests (for example `acadapter`). We start lean, and we add checks where failures show up.
 
 **Interim rule (2026-11-24, in force until the 3-tier test plan lands):** PR owners do not run the heavy suites on the laptop. The integrator runs them on `main` every few merges and before each cut. See [CLAUDE.md, Interim rule](CLAUDE.md#interim-rule-in-force-until-the-3-tier-test-plan-lands).
 

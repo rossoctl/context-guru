@@ -19,6 +19,36 @@
 # GOFLAGS is cleared: GOFLAGS=-json makes "go list" print JSON (#1546). CGO_ENABLED and tags
 # from the caller stay, so the import graph matches the "go test" run that follows.
 set -euo pipefail
+
+# Files that a test reads by path, outside its own package. The import graph cannot see them, so a
+# change to one of these files selects the package that reads it (and not that package's importers).
+# Add a line here when a test reads a new file. affected-packages_test.sh scans the *_test.go files
+# for such reads and fails when a read has no line here.
+# direct_map <path>: print the packages (relative to the module root), one per line.
+direct_map() {
+  case $1 in
+    docs/reference/*) echo config ;;
+    docs/data-dependence/*) echo components/all ;;
+    docs/data-dependence.md) echo components/all; echo internal/datadep ;;
+    docs/client-coverage.md) echo agent/all ;;
+    docs/how-to/*|docs/plugin/*|README.md|codex-marketplace/*) echo context-guru-plugin ;;
+    context-guru-plugin/scripts/*) echo dash ;;
+    deploy/service/*) echo proxyapp; echo internal/modelinfo ;;
+    deploy/grafana/*) echo proxy ;;
+    deploy/harbor/cfg-*) echo components/all ;;
+    deploy/harbor/*) echo deploy/harbor ;;
+    examples/*) echo config ;;
+    bob-plugin/*) echo proxy ;;
+    scripts/campaign/engine_calibration.json) echo campaign ;;
+    scripts/analysis/cc_replay_sweep.py) echo deploy/harbor ;;
+    # Go source that a test in a package outside the import closure reads.
+    proxyapp/main_run.go) echo proxy ;;
+    accwire/operators.go) echo accrec ;;
+    apply/*.go|accrec/*.go) echo accwire ;;
+  esac
+}
+if [ "${1:-}" = --map ]; then direct_map "${2:?usage: affected-packages.sh --map <path>}"; exit 0; fi
+
 base_ref=${1:?usage: affected-packages.sh <base-ref>}
 
 # Packages that the PR job leaves out. They are too slow for a PR. Tier 3 (heavy CI on main) runs
@@ -85,21 +115,18 @@ seeds=()
 direct=()
 while IFS= read -r f; do
   d=; walk=0
+  while IFS= read -r q; do [ -z "$q" ] || direct+=("$modpath/$q"); done < <(direct_map "$f")
   case $f in
     testdata/*) d=.; walk=1 ;;
     */testdata/*) d=${f%%/testdata/*}; walk=1 ;;
     *.go) d=$(dirname "$f") ;;
-    # A test that reads a file outside its package: the file selects that package. The package
-    # alone is enough, so its importers are not added.
-    docs/reference/*) direct+=("$modpath/config"); continue ;;
-    docs/data-dependence/*) direct+=("$modpath/components/all"); continue ;;
-    scripts/campaign/engine_calibration.json) direct+=("$modpath/campaign"); continue ;;
-    scripts/analysis/cc_replay_sweep.py) direct+=("$modpath/deploy/harbor"); continue ;;
     *) if is_embedded "$f"; then d=$(dirname "$f"); walk=1; else continue; fi ;;
   esac
   if [ "$walk" = 1 ]; then while [ "$d" != . ] && ! has_go "$d"; do d=$(dirname "$d"); done; fi
   # A deleted package has no Go file left: its importers changed in the same PR.
   has_go "$d" || continue
+  # internal/boundary scans every non-test .go file of the repo.
+  direct+=("$modpath/internal/boundary")
   if [ "$d" = . ]; then seeds+=("$modpath"); else seeds+=("$modpath/$d"); fi
 done <<<"$files"
 [ "${#seeds[@]}" -gt 0 ] || [ "${#direct[@]}" -gt 0 ] || exit 0
@@ -116,4 +143,5 @@ go list -e -f '{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {
         for (j = 1; j <= m; j++) if (!(r[j] in want)) { want[r[j]] = 1; queue[++qt] = r[j] }
       }
       for (p in want) if (p in known) print p
-    }' | { cat; printf '%s\n' "${direct[@]+"${direct[@]}"}"; } | awk 'NF' | sort -u
+    }' | { cat; printf '%s\n' "${direct[@]+"${direct[@]}"}"; } | awk 'NF' | sort -u |
+  { grep -xF -f <(go list -e ./...) || true; }

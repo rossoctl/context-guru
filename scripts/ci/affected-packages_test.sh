@@ -69,9 +69,17 @@ git reset -q --hard base
 echo "change" >> README.md; mkdir -p docs; echo "x" >> docs/design.md; git add -A; git commit -q -m docs
 expect repo-docs-only-selects-nothing none "$(bash "$script" base 2>&1)"
 git reset -q --hard base
-echo "x" >> docs/reference/presets.md; echo "x" >> scripts/ci/affected-packages.sh; git add -A; git commit -q -m presets
+echo "x" >> docs/reference/presets.md; git add -A; git commit -q -m presets
 got=$(bash "$script" base 2>&1)
 if grep -qxF "$m/config" <<<"$got"; then echo "ok   repo-presets-doc-selects-config"; else echo "FAIL repo-presets-doc-selects-config"; fails=1; fi
+git reset -q --hard base
+echo "// $RANDOM" >> proxyapp/main_run.go; git add -A; git commit -q -m main_run
+got=$(bash "$script" base 2>&1)
+if grep -qxF "$m/proxy" <<<"$got"; then echo "ok   repo-main_run-selects-proxy"; else echo "FAIL repo-main_run-selects-proxy"; fails=1; fi
+git reset -q --hard base
+echo "x" >> deploy/grafana/dashboards/$(ls deploy/grafana/dashboards | head -1); git add -A; git commit -q -m dash
+got=$(bash "$script" base 2>&1)
+if grep -qxF "$m/proxy" <<<"$got"; then echo "ok   repo-dashboard-json-selects-proxy"; else echo "FAIL repo-dashboard-json-selects-proxy"; fails=1; fi
 git reset -q --hard base
 echo "x" >> docs/data-dependence/components/$(ls docs/data-dependence/components | head -1); git add -A; git commit -q -m dd
 got=$(bash "$script" base 2>&1)
@@ -88,6 +96,49 @@ ex=$d/excluded.txt
 got=$(AFFECTED_EXCLUDED_OUT=$ex bash "$script" base 2>&1)
 if grep -q 'context-guru-plugin' <<<"$got"; then echo "FAIL repo-plugin-left-out"; fails=1; else echo "ok   repo-plugin-left-out"; fi
 if grep -q 'context-guru-plugin' "$ex"; then echo "ok   repo-plugin-reported-as-excluded"; else echo "FAIL repo-plugin-reported-as-excluded"; fails=1; fi
+
+# ---- the read-by-test map ---------------------------------------------------------------------
+# Every file that a *_test.go reads from another directory ("../x" or Join("..", "x")) must map to
+# its reader in direct_map. A new read without a line fails here. Go files and testdata are left
+# out: the import closure and the testdata rule cover them.
+cd "$repo" || exit 1
+probes=$(python3 -I - <<'PY'
+import os, re, subprocess
+files = subprocess.check_output(["git", "ls-files", "*_test.go"], text=True).split()
+lit = re.compile(r'"((?:\.\./)+[^"\s]+)"')
+join = re.compile(r'filepath\.Join\(\s*"\.\."((?:\s*,\s*"[^"]*")+)\s*\)')
+seen = set()
+for f in files:
+    src = open(f, errors="replace").read()
+    cands = [m.group(1) for m in lit.finditer(src)]
+    for m in join.finditer(src):
+        parts = re.findall(r'"([^"]*)"', m.group(1))
+        cands.append("/".join([".."] + parts))
+    for c in cands:
+        rel = os.path.normpath(os.path.join(os.path.dirname(f), c))
+        # internal/archcheck runs in lint-build on every PR. A package may read its own tree.
+        if rel.startswith("..") or rel == "." or "testdata" in rel.split("/") \
+                or f.startswith("internal/archcheck/") or (rel + "/").startswith(os.path.dirname(f) + "/"):
+            continue
+        pre = rel.split("*")[0]
+        pre = pre if rel == pre else pre.rsplit("/", 1)[0]
+        if not pre or not os.path.exists(pre):
+            continue
+        probe = rel.replace("*", "x")
+        if os.path.isdir(rel):
+            probe = rel + "/probe.x" if not rel.startswith(("apply", "accrec", "accwire")) else rel + "/probe.go"
+        if probe.endswith(".go") and not probe.endswith("probe.go"):
+            continue
+        if (f, probe) not in seen:
+            seen.add((f, probe)); print(os.path.dirname(f) + " " + probe)
+PY
+)
+bad=0
+while read -r reader probe; do
+  [ -n "$reader" ] || continue
+  if ! bash "$script" --map "$probe" | grep -qxF "$reader"; then echo "FAIL read-map: $reader reads $probe, no line in direct_map"; bad=1; fi
+done <<<"$probes"
+if [ "$bad" = 0 ]; then echo "ok   read-by-test-map-complete"; else fails=1; fi
 
 [ "$fails" = 0 ] && echo "all ok"
 exit "$fails"
