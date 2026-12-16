@@ -18,6 +18,25 @@
 # from the caller stay, so the import graph matches the "go test" run that follows.
 set -euo pipefail
 base_ref=${1:?usage: affected-packages.sh <base-ref>}
+
+# Packages that the PR job leaves out. They are too slow for a PR. Tier 3 (heavy CI on main) runs
+# them. Add a path relative to the module root, one per line. If AFFECTED_EXCLUDED_OUT names a file,
+# the script writes the excluded packages that a PR selected to it.
+EXCLUDED_TIER3='
+context-guru-plugin
+'
+if [ -z "${AFFECTED_RAW:-}" ]; then
+  raw=$(AFFECTED_RAW=1 "$0" "$@")
+  [ -z "${AFFECTED_EXCLUDED_OUT:-}" ] || : > "$AFFECTED_EXCLUDED_OUT"
+  [ -n "$raw" ] || exit 0
+  mod=$(cd "$(git rev-parse --show-toplevel)" && GOFLAGS= go list -m)
+  skip=$(printf '%s' "$EXCLUDED_TIER3" | awk -v m="$mod" 'NF { print m "/" $1 }')
+  grep -vxF -f <(printf '%s\n' "$skip") <<<"$raw" || true
+  if [ -n "${AFFECTED_EXCLUDED_OUT:-}" ]; then
+    grep -xF -f <(printf '%s\n' "$skip") <<<"$raw" > "$AFFECTED_EXCLUDED_OUT" || true
+  fi
+  exit 0
+fi
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 export GOFLAGS=

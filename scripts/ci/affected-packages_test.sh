@@ -69,8 +69,16 @@ echo "change" >> README.md; mkdir -p docs; echo "x" >> docs/design.md; git add -
 expect repo-docs-only-selects-nothing none "$(bash "$script" base 2>&1)"
 git reset -q --hard base
 echo "// $RANDOM" >> go.mod; git add -A; git commit -q -m gomod
-got=$(bash "$script" base 2>&1); want=$(cd "$rp" && GOFLAGS= go list -e ./...)
+got=$(bash "$script" base 2>&1); want=$(cd "$rp" && GOFLAGS= go list -e ./... | grep -v "/context-guru-plugin$")
 expect repo-go-mod-selects-all "$want" "$got"
+
+[ "$fails" = 0 ] && git reset -q --hard base
+echo "// $RANDOM" >> schema/schema.go 2>/dev/null || echo "// $RANDOM" >> accwire/envelope.go
+git add -A; git commit -q -m schema
+ex=$d/excluded.txt
+got=$(AFFECTED_EXCLUDED_OUT=$ex bash "$script" base 2>&1)
+if grep -q 'context-guru-plugin' <<<"$got"; then echo "FAIL repo-plugin-left-out"; fails=1; else echo "ok   repo-plugin-left-out"; fi
+if grep -q 'context-guru-plugin' "$ex"; then echo "ok   repo-plugin-reported-as-excluded"; else echo "FAIL repo-plugin-reported-as-excluded"; fails=1; fi
 
 [ "$fails" = 0 ] && echo "all ok"
 exit "$fails"

@@ -240,13 +240,19 @@ jobs:
           # The checkout has the full history. A PR compares with its base branch. A push or a
           # manual run compares with the parent of the commit.
           if [ -n "$BASE_REF" ]; then base="origin/$BASE_REF"; else base="${{ github.sha }}^"; fi
-          scripts/ci/affected-packages.sh "$base" > /tmp/affected.txt
+          AFFECTED_EXCLUDED_OUT=/tmp/excluded.txt scripts/ci/affected-packages.sh "$base" > /tmp/affected.txt
           n=$(wc -l < /tmp/affected.txt | tr -d ' ')
           {
             echo "### purego: $n package(s) to test"
             echo '```'
             cat /tmp/affected.txt
             echo '```'
+            if [ -s /tmp/excluded.txt ]; then
+              echo "Selected but not run here (tier 3 runs them):"
+              echo '```'
+              cat /tmp/excluded.txt
+              echo '```'
+            fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$n" = 0 ]; then echo "No Go file changed: no tests."; exit 0; fi
           go test -timeout 40m -p 1 $(cat /tmp/affected.txt)
