@@ -68,25 +68,51 @@ func (k kind) envelopeOps(client, forwarded []byte) []accountant.Operation {
 // rootTTLOps reports the relabel of the TOP-LEVEL cache_control to 1h (automatic caching, #1279). The
 // root mark sits in no section, so no section diff finds it: RelabelAllTTL1h changes it and nothing
 // else reports it, and the library would book neither the 1h premium nor the rescue. The change moves
-// no section bytes, so the operation is anchored on the first element of the first section that has
-// one (system, tools, messages) with the same size before and after, which keeps the sum check whole.
+// no section bytes, so the operation has the same size before and after, which keeps the sum check whole.
+//
+// The ANCHOR is the LAST element of the last section that has one (messages, then system, then tools),
+// where the accountant's wire.Parse puts the breakpoint of automatic caching (lastPosition). Its TTL rule
+// (Q12 step 1b) looks for a forwarded mark with the set TTL at that mapped position, so an anchor anywhere
+// else would end the change at once. The op is a relabel: SetsTTL "1h" and equal hashes of the anchor
+// element (#1760).
+//
+// The ChangeID comes from a different element: the FIRST element of the first section that has one (system,
+// tools, messages), as before #1760. A conversation appends a message each turn, so the last element is
+// new each turn. An ID from it would end the carried op every turn (fingerprints on) or add one active op
+// per turn (off). The first element is stable, so each turn's report replaces the carried one on both
+// paths, and an op that an older version reported is replaced too.
+//
+// Difference from the accountant: its lastPosition skips a standalone Bedrock cachePoint entry of
+// system or tools, and this count does not. No wire sends a top-level cache_control with such entries,
+// and a body with messages anchors on a message. A wire that sends both must change both places.
 func (k kind) rootTTLOps(client, forwarded []byte) []accountant.Operation {
 	if !headTTLRelabelled(string(client), string(forwarded)) {
 		return nil
 	}
+	sec := k.scan(client)
+	msgs := sec.messages.Array()
 	var at accountant.Position
-	var raw string
-	switch sys := k.systemBlocks(client); {
-	case len(sys) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionSystem}, sys[0]
-	case gjson.GetBytes(client, "tools.0").Exists():
-		at, raw = accountant.Position{Section: accountant.SectionTools}, gjson.GetBytes(client, "tools.0").Raw
-	case gjson.GetBytes(client, "messages.0").Exists():
-		at, raw = accountant.Position{Section: accountant.SectionMessages}, gjson.GetBytes(client, "messages.0").Raw
-	default:
+	var last string
+	if len(msgs) > 0 {
+		at, last = accountant.Position{Section: accountant.SectionMessages, Index: len(msgs) - 1}, msgs[len(msgs)-1].Raw
+	} else if sys := k.systemBlocks(client); len(sys) > 0 {
+		at, last = accountant.Position{Section: accountant.SectionSystem, Index: len(sys) - 1}, sys[len(sys)-1]
+	} else if tools := sec.tools.Array(); len(tools) > 0 {
+		at, last = accountant.Position{Section: accountant.SectionTools, Index: len(tools) - 1}, tools[len(tools)-1].Raw
+	} else {
 		return nil
 	}
-	return []accountant.Operation{envelopeOpID(OpHeadTTL, at, len(raw), len(raw), ContentChangeID("headttl:root:", json.RawMessage(raw)))}
+	// The ID element: the first of system, tools, messages.
+	id := ""
+	if sys := k.systemBlocks(client); len(sys) > 0 {
+		id = sys[0]
+	} else if tools := sec.tools.Array(); len(tools) > 0 {
+		id = tools[0].Raw
+	} else {
+		id = msgs[0].Raw
+	}
+	op := envelopeOpID(OpHeadTTL, at, len(last), len(last), ContentChangeID("headttl:root:", json.RawMessage(id)))
+	return []accountant.Operation{FingerprintRelabel(op, "1h", []byte(last), []byte(last))}
 }
 
 // toolsOps matches declarations by schema.ToolDeclName, the name the inventory and the removal use: the
