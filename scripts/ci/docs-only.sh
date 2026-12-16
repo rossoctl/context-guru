@@ -28,7 +28,8 @@ import os, re, sys
 
 def to_regex(glob):
     if re.search(r"[?\[+!]", glob):
-        sys.exit("docs-only.sh: unsupported pattern: " + glob)
+        print("docs-only.sh: unsupported pattern: " + glob, file=sys.stderr)
+        sys.exit(2)
     out, i = "", 0
     while i < len(glob):
         if glob.startswith("**/", i):

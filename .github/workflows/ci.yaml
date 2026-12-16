@@ -55,24 +55,35 @@ jobs:
   changes:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
+      # The checkout gives the path list (ci.yaml) and the script. The file list does not come from
+      # git: the API always has the current PR head. A merge commit of a conflicted PR may be stale.
       - uses: actions/checkout@v4
-        with:
-          # A PR checks out the merge commit. Its first parent is the base, so depth 2 is enough.
-          fetch-depth: 2
       - id: docs
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           if [ "$EVENT" != pull_request ]; then
             echo "docs_only=false" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
-          # --no-renames lists the old and the new name of a rename: both must be docs.
-          git diff --name-only --no-renames HEAD^1 HEAD | tee /dev/stderr | scripts/ci/docs-only.sh | tee -a "$GITHUB_OUTPUT"
+          # A rename lists the new and the old name: both must be docs.
+          # The API lists at most 3000 files. At that size, treat the PR as code.
+          gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > files.txt
+          if [ "$(gh api "repos/$REPO/pulls/$PR" --jq .changed_files)" -ge 3000 ]; then
+            echo "docs_only=false" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tee /dev/stderr < files.txt | scripts/ci/docs-only.sh | tee -a "$GITHUB_OUTPUT"
 
   # Decides if the scheduled run does any work. The other events always run the heavy jobs.
   changed-since-green:
@@ -230,7 +241,8 @@ jobs:
     needs: changes
     # Not on the schedule: an unchanged main then costs only changed-since-green.
     # Not on a docs-only PR.
-    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    # !cancelled(), not success(): when `changes` fails, docs_only is empty and the job runs.
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       CGO_ENABLED: "0"
@@ -357,7 +369,8 @@ jobs:
     needs: changes
     # Not on the schedule: an unchanged main then costs only changed-since-green.
     # Not on a docs-only PR.
-    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    # !cancelled(), not success(): when `changes` fails, docs_only is empty and the job runs.
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

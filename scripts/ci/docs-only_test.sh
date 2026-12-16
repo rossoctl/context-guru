@@ -14,6 +14,7 @@ check() {
   fi
 }
 check true README.md
+check true "docs/café.png"
 check true docs/a/b.png
 check true docs/design.md CONTRIBUTING.md theme/x.css mkdocs.yml requirements-docs.txt LICENSE
 check true context-guru-plugin/skills/foo/SKILL.md
@@ -35,8 +36,10 @@ got=$(printf '' | "$here/docs-only.sh")
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 printf 'on:\n  push:\n    paths-ignore: ["a?.md"]\n' > "$tmp"
-if echo x.md | WORKFLOW=$tmp "$here/docs-only.sh" >/dev/null 2>&1; then
-  echo "FAIL: unsupported pattern did not fail" >&2; fail=1
+rc=0
+echo x.md | WORKFLOW=$tmp "$here/docs-only.sh" >/dev/null 2>&1 || rc=$?
+if [ "$rc" != 2 ]; then
+  echo "FAIL: unsupported pattern: want exit 2, got $rc" >&2; fail=1
 fi
 [ "$fail" = 0 ] && echo "docs-only_test: ok"
 exit "$fail"
