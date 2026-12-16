@@ -122,17 +122,19 @@ func (k kind) parse(raw []byte, count accountant.OpaqueCount) (accountant.Body, 
 	}
 	var tools, system, msgs [][]byte
 	var sizes []int // the wire size of each element, in hash order
-	add := func(dst *[][]byte, v gjson.Result) {
-		*dst = append(*dst, WithoutCacheMarks(raw, v))
+	// The hash input is the accountant's own stripper (hostwire.WithoutCacheMarks, the one its Parse uses), so an
+	// operation's fingerprint and this body's PosHash.Item come from the same bytes (ItemHashOf, MessageHashOf).
+	add := func(dst *[][]byte, v gjson.Result, isMsg bool) {
+		*dst = append(*dst, stripMarks(raw, v, isMsg))
 		sizes = append(sizes, len(v.Raw))
 	}
-	sec.tools.ForEach(func(_, v gjson.Result) bool { add(&tools, v); return true })
+	sec.tools.ForEach(func(_, v gjson.Result) bool { add(&tools, v, false); return true })
 	if sec.system.IsArray() {
-		sec.system.ForEach(func(_, v gjson.Result) bool { add(&system, v); return true })
+		sec.system.ForEach(func(_, v gjson.Result) bool { add(&system, v, false); return true })
 	} else if sec.system.Exists() {
-		add(&system, sec.system)
+		add(&system, sec.system, false)
 	}
-	sec.messages.ForEach(func(_, v gjson.Result) bool { add(&msgs, v); return true })
+	sec.messages.ForEach(func(_, v gjson.Result) bool { add(&msgs, v, true); return true })
 	built := accountant.NewBodyCounted(tools, system, msgs, count)
 	for i := range built.Pos {
 		built.Pos[i].Bytes = int32(sizes[i])

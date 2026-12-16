@@ -1,11 +1,12 @@
 package accwire
 
 import (
-	"bytes"
+	"sync/atomic"
 
 	"github.com/tidwall/gjson"
 
 	"github.com/rossoctl/accountant"
+	hostwire "github.com/rossoctl/accountant/host/wire"
 )
 
 // The fingerprint of a change (accountant#200, Option B). A host that reports a change also reports the
@@ -16,29 +17,81 @@ import (
 // bytes that Parse gives accountant.NewBodyCounted, so ItemHash(el) equals Body.Pos[i].Item for the same
 // element, also when the element carries cache_control.
 
-// ItemHash is the hash of one wire element (a tool, a system block, a message or a Responses input item)
-// as the accountant keeps it in PosHash.Item: the marks are left out.
-func ItemHash(el []byte) uint64 {
-	if bytes.Contains(el, []byte("cache_control")) {
-		el = WithoutCacheMarks(el, gjson.ParseBytes(el))
-	}
-	return accountant.ItemHash(el)
+// Fingerprints is the switch for every field of this file. It is off until a host turns it on. The proxy turns it on
+// at start. While it is off, no function here sets a field, and the operations are as they were before Option B.
+var fingerprints atomic.Bool
+
+// SetFingerprints turns the fingerprint fields on or off, for the whole process.
+func SetFingerprints(on bool) { fingerprints.Store(on) }
+
+// FingerprintsOn says whether the fingerprint fields are on.
+func FingerprintsOn() bool { return fingerprints.Load() }
+
+// stripMarks is THE stripper: the accountant's host/wire.WithoutCacheMarks, the one its Parse uses. Parse reads a
+// message with isMessage set, where a cachePoint key on the message itself is data. host/wire exports only the form
+// for a tool or a system entry. The two differ only for a message that holds a top-level cachePoint object, which no
+// wire this package reads sends. The body parse (body.go) and every fingerprint here use this one function, so they
+// always agree with each other.
+func stripMarks(body []byte, v gjson.Result, _ bool) []byte {
+	return hostwire.WithoutCacheMarks(body, v)
 }
+
+// ItemHashOf is the hash of one tool or system entry as the accountant keeps it in PosHash.Item: the entry's bytes
+// without its cache marks, hashed with accountant.ItemHash. v is the entry inside body.
+func ItemHashOf(body []byte, v gjson.Result) uint64 {
+	return accountant.ItemHash(stripMarks(body, v, false))
+}
+
+// MessageHashOf is ItemHashOf for one message (or one Responses input item).
+func MessageHashOf(body []byte, v gjson.Result) uint64 {
+	return accountant.ItemHash(stripMarks(body, v, true))
+}
+
+func hashEl(el []byte, isMsg bool) uint64 {
+	return accountant.ItemHash(stripMarks(el, gjson.ParseBytes(el), isMsg))
+}
+
+// ItemHash is the hash of one wire element (a tool, a system block, a message or a Responses input item)
+// as the accountant keeps it in PosHash.Item: the marks are left out. It reads the element as a message.
+func ItemHash(el []byte) uint64 { return hashEl(el, true) }
 
 // SetFingerprint sets BeforeHash and AfterHash of an in-place change of one whole item. before and after are
 // the item's wire bytes, as the change read them and made them. A nil side sets nothing: both or neither.
+// A removal (an empty after) sets nothing: the rule is for a rewrite of one whole item.
 func SetFingerprint(op *accountant.Operation, before, after []byte) {
-	if before == nil || after == nil {
+	if !fingerprints.Load() || len(before) == 0 || len(after) == 0 {
 		return
 	}
-	op.BeforeHash, op.AfterHash = ItemHash(before), ItemHash(after)
+	msg := op.At.Section == accountant.SectionMessages
+	op.BeforeHash, op.AfterHash = hashEl(before, msg), hashEl(after, msg)
 }
 
 // SetRelabel marks op as the relabel of its item's cache mark to ttl: it sets SetsTTL, and the hashes of the
 // item. A relabel changes the marks only, so the two hashes are equal.
 func SetRelabel(op *accountant.Operation, ttl string, before, after []byte) {
+	if !fingerprints.Load() {
+		return
+	}
 	op.SetsTTL = ttl
 	SetFingerprint(op, before, after)
+}
+
+// FingerprintInPlace is SetFingerprint on a copy of op, for a host that builds its operations as values.
+func FingerprintInPlace(op accountant.Operation, before, after []byte) accountant.Operation {
+	SetFingerprint(&op, before, after)
+	return op
+}
+
+// FingerprintRelabel is SetRelabel on a copy of op: the change moves or relabels a cache mark to ttl ("5m" or "1h").
+func FingerprintRelabel(op accountant.Operation, ttl string, before, after []byte) accountant.Operation {
+	SetRelabel(&op, ttl, before, after)
+	return op
+}
+
+// FingerprintSplice is SetSpliceLists on a copy of op. It returns op unchanged when a list would be malformed.
+func FingerprintSplice(op accountant.Operation, removed, inserted [][]byte) accountant.Operation {
+	SetSpliceLists(&op, removed, inserted)
+	return op
 }
 
 // SetSpliceLists sets InsertedHashes, RemovedHashes and RemovedSizes of a MessageSplice. removed are the wire
@@ -47,18 +100,18 @@ func SetRelabel(op *accountant.Operation, ttl string, before, after []byte) {
 // SizeBefore: a list that is not well-formed is never sent. It reports whether it set the lists.
 func SetSpliceLists(op *accountant.Operation, removed, inserted [][]byte) bool {
 	s := op.MessageSplice
-	if s == nil || op.DryRun || len(removed) != s.Removed || len(inserted) != s.Inserted {
+	if !fingerprints.Load() || s == nil || op.DryRun || len(removed) != s.Removed || len(inserted) != s.Inserted {
 		return false
 	}
 	var ins []uint64
 	for _, el := range inserted {
-		ins = append(ins, ItemHash(el))
+		ins = append(ins, hashEl(el, true))
 	}
 	var rem []uint64
 	var sizes []int32
 	sum := 0
 	for _, el := range removed {
-		rem = append(rem, ItemHash(el))
+		rem = append(rem, hashEl(el, true))
 		sizes = append(sizes, int32(len(el)))
 		sum += len(el)
 	}

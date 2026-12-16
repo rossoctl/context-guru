@@ -13,6 +13,7 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
+	"github.com/rossoctl/context-guru/accwire"
 	"log"
 	"log/slog"
 	"net"
@@ -96,6 +97,9 @@ func Main(hooks Hooks) {
 		fmt.Fprintln(os.Stdout, string(b))
 		os.Exit(0)
 	}
+	// Option B (accountant#200): the library reports the hash of each changed item. On by default; CG_FINGERPRINTS=off
+	// turns it off, and the accountant then keeps its size rules.
+	accwire.SetFingerprints(os.Getenv("CG_FINGERPRINTS") != "off")
 	var (
 		// --listen, not just LISTEN_ADDR. Two reasons beyond taste: an operator reading `ps`
 		// could not tell which port an instance held (the address reached it only through the

@@ -90,3 +90,5 @@ func TestSpliceListsLeftOutWhenAnEarlierOpTouchedARemovedMessage(t *testing.T) {
 		t.Errorf("no lists: %+v", ops[0])
 	}
 }
+
+func init() { accwire.SetFingerprints(true) }

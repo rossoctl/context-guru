@@ -6,6 +6,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/rossoctl/accountant"
+	hostwire "github.com/rossoctl/accountant/host/wire"
 )
 
 // ItemHash of a wire element is PosHash.Item of the Body that Parse builds, also for an element that carries cache marks.
@@ -123,5 +124,77 @@ func TestSpliceListsAllOrNothing(t *testing.T) {
 	ops = []accountant.Operation{good(), wrong}
 	if SpliceListsAllOrNothing(ops) || ops[0].InsertedHashes != nil {
 		t.Error("a wrong sum was accepted")
+	}
+}
+
+func init() { SetFingerprints(true) }
+
+// The hash of an op and the hash of the body come from one stripper: the proxy's parse, the accountant's own Parse
+// and ItemHashOf / MessageHashOf agree, for each kind of mark.
+func TestItemHashOfEqualsBothParses(t *testing.T) {
+	body := []byte(`{"tools":[{"name":"a","cache_control":{"type":"ephemeral"}},{"name":"b","cachePoint":{"type":"default"}}],` +
+		`"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"t","cachePoint":{"type":"default"}}],` +
+		`"messages":[{"role":"user","content":"plain"},` +
+		`{"role":"user","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}],"cache_control":{"type":"ephemeral"}},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"y","cache_control":{"type":"ephemeral"}}]}]},` +
+		`{"role":"assistant","content":[{"type":"text","text":"z"},{"cachePoint":{"type":"default"}}]}]}`)
+	mine := For(body).Body(body)
+	theirs, _, err := hostwire.Parse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mine.Pos) != len(theirs.Pos) {
+		t.Fatalf("%d vs %d positions", len(mine.Pos), len(theirs.Pos))
+	}
+	i := 0
+	for si, sec := range []string{"tools", "system", "messages"} {
+		for _, el := range gjson.GetBytes(body, sec).Array() {
+			var got uint64
+			if si == 2 {
+				got = MessageHashOf(body, el)
+			} else {
+				got = ItemHashOf(body, el)
+			}
+			if got != mine.Pos[i].Item || got != theirs.Pos[i].Item || got == 0 {
+				t.Errorf("%s %d: ItemHashOf %x, proxy parse %x, accountant Parse %x\n%s", sec, i, got, mine.Pos[i].Item, theirs.Pos[i].Item, el.Raw)
+			}
+			i++
+		}
+	}
+}
+
+func TestFingerprintsOffSetNothing(t *testing.T) {
+	SetFingerprints(false)
+	defer SetFingerprints(true)
+	op := accountant.Operation{MessageSplice: &accountant.MessageSplice{At: 0, Removed: 0, Inserted: 1}}
+	SetFingerprint(&op, []byte(`{"a":1}`), []byte(`{"a":2}`))
+	SetRelabel(&op, "1h", []byte(`{"a":1}`), []byte(`{"a":1}`))
+	SetSpliceLists(&op, nil, [][]byte{[]byte(`{"a":1}`)})
+	if op.BeforeHash != 0 || op.SetsTTL != "" || op.InsertedHashes != nil {
+		t.Errorf("fields set while off: %+v", op)
+	}
+	if FingerprintInPlace(op, []byte(`{"a":1}`), []byte(`{"a":2}`)).BeforeHash != 0 {
+		t.Error("value form sets a field while off")
+	}
+}
+
+func TestFingerprintValueForms(t *testing.T) {
+	op := accountant.Operation{At: accountant.Position{Section: accountant.SectionTools}}
+	got := FingerprintInPlace(op, []byte(`{"name":"a","x":1}`), []byte(`{"name":"a"}`))
+	if got.BeforeHash == 0 || got.AfterHash == 0 || op.BeforeHash != 0 {
+		t.Errorf("in place: %+v (original %+v)", got, op)
+	}
+	if r := FingerprintInPlace(op, []byte(`{"name":"a"}`), nil); r.BeforeHash != 0 || r.AfterHash != 0 {
+		t.Errorf("a removal carries hashes: %+v", r)
+	}
+	if r := FingerprintRelabel(op, "5m", []byte(`{"name":"a"}`), []byte(`{"name":"a"}`)); r.SetsTTL != "5m" || r.BeforeHash != r.AfterHash {
+		t.Errorf("relabel: %+v", r)
+	}
+	sp := accountant.Operation{SizeBefore: accountant.Size{Bytes: 3}, MessageSplice: &accountant.MessageSplice{Removed: 1, Inserted: 1}}
+	if r := FingerprintSplice(sp, [][]byte{[]byte(`abc`)}, [][]byte{[]byte(`{}`)}); len(r.RemovedHashes) != 1 || r.RemovedSizes[0] != 3 {
+		t.Errorf("splice: %+v", r)
+	}
+	if r := FingerprintSplice(sp, [][]byte{[]byte(`ab`)}, [][]byte{[]byte(`{}`)}); r.RemovedHashes != nil {
+		t.Errorf("a wrong sum was sent: %+v", r)
 	}
 }

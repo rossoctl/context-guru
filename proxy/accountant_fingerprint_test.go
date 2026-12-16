@@ -188,3 +188,5 @@ func TestFPFirstRequestBooksTheSameFigures(t *testing.T) {
 		}
 	}
 }
+
+func init() { accwire.SetFingerprints(true) }
