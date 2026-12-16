@@ -35,8 +35,9 @@ func TestOwnerNamesTheInjectors(t *testing.T) {
 }
 
 // EnvelopeOps must produce the same operations as accwire.For(client).EnvelopeOps for the cases that
-// do not touch a system block (the root relabel is separate, see TestEnvelopeOpsRootRelabelDiffersFromAccwire). host/wire took the proxy's behavior for the top-level cache_control
-// relabel and the tools section, so those match byte for byte. A system-block edit's ChangeID
+// do not touch a system block. host/wire took the proxy's behavior for the tools section, so that
+// section matches byte for byte. The top-level cache_control relabel does NOT match since #1762: see
+// TestEnvelopeOpsRootRelabelDiffersFromAccwire. A system-block edit's ChangeID
 // differs by design on BOTH its branches: the relabel (headttl:<index>:<hash> vs accwire's bare
 // headttl:<hash>) and the in-place rewrite (system-rewritten:<index>:<hash> vs accwire's bare
 // system-rewritten:<hash>) -- the same W6.4 fix for two identical system blocks touched both
@@ -85,8 +86,8 @@ func TestEnvelopeOpsMatchAccwire(t *testing.T) {
 // op on the last message element (section messages, size of that element) and fingerprints it.
 // The accountant module's host/wire (v0.22.0) still anchors it at {system 0} with the old size.
 // The ChangeID is the same on both sides. Follow-up: align host/wire's root relabel with #1762, or
-// remove the duplicate envelope code (see the issue filed with this change). Until then, the
-// wiring PR must not swap accwire for acadapter without that fix.
+// remove the duplicate envelope code (see rossoctl/accountant#223). Until then, the wiring PR
+// must not swap accwire for acadapter without that fix.
 func TestEnvelopeOpsRootRelabelDiffersFromAccwire(t *testing.T) {
 	const toolA = `{"name":"a","description":"da","input_schema":{"type":"object"}}`
 	body := func(cc string) []byte {
@@ -104,6 +105,13 @@ func TestEnvelopeOpsRootRelabelDiffersFromAccwire(t *testing.T) {
 	}
 	if got[0].At.Section != "system" || got[0].At.Index != 0 {
 		t.Errorf("host/wire anchor = %+v, want the old {system 0}; if this changed, host/wire caught up: move the case back into TestEnvelopeOpsMatchAccwire", got[0].At)
+	}
+	// For this body: the system string is 15 bytes, the last message element is 30 bytes.
+	if got[0].SizeBefore.Bytes != 15 || got[0].SizeAfter.Bytes != 15 {
+		t.Errorf("host/wire size = %d/%d bytes, want the old 15/15", got[0].SizeBefore.Bytes, got[0].SizeAfter.Bytes)
+	}
+	if want[0].SizeBefore.Bytes != 30 || want[0].SizeAfter.Bytes != 30 {
+		t.Errorf("accwire size = %d/%d bytes, want 30/30 (#1762)", want[0].SizeBefore.Bytes, want[0].SizeAfter.Bytes)
 	}
 	if got[0].ChangeID != want[0].ChangeID {
 		t.Errorf("ChangeID differs: adapter %q, accwire %q; the engine keys the 1h premium on it", got[0].ChangeID, want[0].ChangeID)
