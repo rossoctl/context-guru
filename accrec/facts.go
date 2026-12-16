@@ -5,9 +5,9 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
-	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/thread"
 )
 
@@ -67,32 +67,9 @@ func EntryFacts(provider bschemas.ModelProvider, model string, forwarded []byte,
 	return facts
 }
 
-// BilledTTL decides the entry TTL after the response, when a gateway downgraded the tier the request asked for
-// (1h). It runs after the usage arrives and before Compute, which reads the facts' TTL for the verdict and stores it
-// as the entry's TTL. Without it the library treats a gap of 5 to 60 minutes as hot and can overstate a rescue by up
-// to 55 minutes of idle time.
-//
-// The rule is keepalive.HeadLifetimeOneHour's (the accountant lowers only when nothing was billed at 1h): a write
-// lives 1 hour when any token of it was billed at 1 hour, so the 1-hour head of a head-TTL write keeps its tier and
-// only a write with no 1h token lowers the entry. The keeper keeps its own whole-entry rule for the ping plan
-// (keepalive.BilledOneHour). A turn that wrote nothing bills none and keeps the thread's last billed tier (issue #1078). A
-// thread with no earlier write has none to keep, so the asked tier stands. Only an exact lifetime has a TTL
-// that can be lowered: a minimum (OpenAI) has no tier. SharedWarm was judged with the asked TTL at the start
-// and is not redone; it matters only when another thread of the session touched the entry.
-//
-// key is the thread's PingKey. at is the request's own time: the tier store trims by it. It returns lower=true when the caller must set the facts' TTL to 5 minutes
-// and lower the TTL of every 1h breakpoint of the record with it. The tier store learns from the usage.
+// BilledTTL decides the entry TTL after the response, when a gateway billed a lower tier than the request asked for
+// (1h). The rule is the accountant's (record.BilledTTL); this is its host name. It reports lower=true when the caller
+// must set the facts' TTL to 5 minutes and lower the TTL of every 1h breakpoint with it. key is the thread's PingKey.
 func BilledTTL(tiers *TierStore, key string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64, at time.Time) (lower bool) {
-	if f.Lifetime != accountant.LifetimeExact || f.TTL <= BaseTTL {
-		return false
-	}
-	prev, known := tiers.Get(key)
-	if !known {
-		prev = true // no earlier write: the asked tier stands on a read-only turn
-	}
-	oneHour := keepalive.HeadLifetimeOneHour(cacheWrite, cacheWrite1h, prev)
-	if cacheWrite > 0 || oneHour {
-		tiers.Set(key, oneHour, at) // a read-only turn leaves the remembered tier alone
-	}
-	return !oneHour
+	return record.BilledTTL(tiers, key, f, cacheWrite, cacheWrite1h, at)
 }

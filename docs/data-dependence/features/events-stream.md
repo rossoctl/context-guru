@@ -59,3 +59,12 @@ round-2 fixes are each their own behavior change too: a record dropped before `a
 completed now carries real `body.in`/`body.out` counts instead of a false zero (so previously-sent
 data that read as "empty" now reads as what it really was, on the one path this could happen),
 and `resp.bytes`/`resp.blk.thinking` — a documented gap until now — also leave the machine.
+
+The storage side (`deploy/events-collector/`, accountant#150 Phase 4, rossoctl/context-guru#1748,
+2026-12-16): the records above now have somewhere to land. One shared OTel Collector validates the
+bearer token and the §7 E3 allowlist, then writes into ClickHouse's `otel_logs` landing table
+(7-day TTL) and 4 typed tables built from it by materialized view, with a 180-day default retention.
+Researchers query only the curated views (`requests`, `pings`, `signals`, etc.), never `otel_logs`
+or the typed tables directly, through a read-only account with a query quota. No new field leaves
+the machine that this row did not already describe; this entry only records where the same fields
+are kept and for how long.

@@ -86,9 +86,9 @@ func TestReplayBooksTheSameFigures(t *testing.T) {
 	// Accountant v0.18.0 (#177, the pricer request-context change) does not touch RulesVersion or any field this
 	// test marshals: PriceAt's new RequestContext argument has no effect when a host passes no Endpoint, which is
 	// every case here. The digests are unchanged from v0.17.0.
-	// Accountant v0.22.0 raises RulesVersion from 2 to 3, and Result.Version carries it. All six digests changed. Each case
-	// was dumped as JSON on v0.20.0 and on v0.22.0 and compared field by field: the only difference in all six is
-	// Version, 2 to 3. Every token count, every PricedOp and every cache effect is the same, so no booked figure changed.
+	// Accountant v0.22.0 (Option B, #200) raises RulesVersion from 2 to 3. All six digests changed again. With
+	// Result.Version set back from 3 to 2 in the marshaled bytes, the six digests are the same as at v0.21.0 (checked
+	// on this request set), so the only difference is Version and no booked figure changed.
 	const want = "97b612c7bb35bfa2 4eaca24ffa181e6a 7a7e8f3e85402f13 5f43e259ec9e38c9 2e128622d21e5f24 47d75d2be791f40d"
 	if got != want {
 		t.Fatalf("booked figures changed:\n got  %s\n want %s", got, want)
