@@ -7,11 +7,12 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/components"
 )
 
 // TestCoversSpanRenormalizesSiblingTextGroups is #457's requirement 2 (coordinates): the
-// stale-prefix guard's CoversSpan (sentStash, proxy/prefixask.go) must read the stashed
+// stale-prefix guard's CoversSpan (bodystash.Stash, used by proxy/prefixask.go) must read the stashed
 // preBody through the SAME apply.normalize every other guard uses, not a separate or stale
 // copy of the old (sibling-dropping) logic. If it ever drifted back to the old behavior, a
 // wire message holding a sibling text block beside a tool_result would normalize to ONE
@@ -40,9 +41,9 @@ func TestCoversSpanRenormalizesSiblingTextGroups(t *testing.T) {
 		t.Fatalf("got %d normalized messages, want 4 (the fixture itself is broken): %+v", len(norm), norm)
 	}
 
-	stash := newSentStash()
+	stash := bodystash.New()
 	const session = "sibling-coverage-test"
-	stash.put(session, bschemas.Anthropic, preBody, preBody)
+	stash.Put(session, bschemas.Anthropic, preBody, preBody)
 
 	fullHash := components.SpanHash(norm)
 	if !stash.CoversSpan(session, 4, fullHash) {

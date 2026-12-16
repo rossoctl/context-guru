@@ -233,7 +233,8 @@ class InstallerTest(unittest.TestCase):
                                     "aws/claude-haiku-5-5").ask_connection({"opencode.json": {}})
 
         self.assertEqual(connection, install_opencode.Connection(
-            "anthropic-gateway", "https://gw.example/v1", "aws/claude-sonnet-5-5", "aws/claude-haiku-5-5"))
+            "anthropic-gateway", "https://gw.example/v1", "aws/claude-sonnet-5-5", "aws/claude-haiku-5-5",
+            ("aws/claude-haiku-5-5", "aws/claude-sonnet-5-5")))
 
     def test_path_2_small_model_defaults_to_the_model(self):
         self.web.error = "no route to host"  # no model list, so no list default either
@@ -261,7 +262,8 @@ class InstallerTest(unittest.TestCase):
 
         connection = self.installer("KEY").ask_connection({"opencode.json": {}})  # the key is still asked
 
-        self.assertEqual(connection, install_opencode.Connection("openai-gateway", "https://gw.example/v1", "m", "s"))
+        self.assertEqual(connection, install_opencode.Connection("openai-gateway", "https://gw.example/v1", "m", "s",
+                                                                 ("aws/claude-haiku-5-5", "aws/claude-sonnet-5-5", "gpt-x")))
 
     def test_another_provider_with_its_own_base_url_stops_before_any_change(self):
         before = {"provider": {"anthropic": {"options": {"baseURL": "https://other.example/v1"}}}}
@@ -296,15 +298,42 @@ class InstallerTest(unittest.TestCase):
     # ---------------------------------------------------------------------- the connection
     GATEWAY = ("2", "https://gw.example", "", "KEY", "m", "s")  # path, URL, format (default), key, model, small
 
-    def test_path_2_writes_the_gateway_provider_and_both_models(self):
+    def test_path_2_writes_the_gateway_provider_the_picked_models_and_the_listed_models(self):
         code = self.installer(*self.GATEWAY, "y", "n").install()  # consent, test prompt
 
         self.assertEqual(code, 0)
         document = self.read("opencode.json")
         self.assertEqual(document["provider"]["anthropic-gateway"], {
             "npm": "@ai-sdk/anthropic", "name": "Anthropic gateway", "options": {"baseURL": "https://gw.example/v1"},
-            "models": {"m": {"name": "m"}, "s": {"name": "s"}}})
+            "models": {"m": {"name": "m"}, "s": {"name": "s"},
+                       "aws/claude-haiku-5-5": {"name": "aws/claude-haiku-5-5"},
+                       "aws/claude-sonnet-5-5": {"name": "aws/claude-sonnet-5-5"}}})
         self.assertEqual((document["model"], document["small_model"]), ("anthropic-gateway/m", "anthropic-gateway/s"))
+
+    def test_path_2_lets_opencode_use_every_model_the_gateway_lists(self):
+        self.web.models = ["aws/claude-haiku-5-5", "aws/claude-opus-5-5", "aws/claude-sonnet-5-5"]
+        self.installer("2", "https://gw.example", "", "KEY", "3", "1", "y", "n").install()
+
+        models = self.read("opencode.json")["provider"]["anthropic-gateway"]["models"]
+
+        self.assertEqual(list(models), ["aws/claude-sonnet-5-5", "aws/claude-haiku-5-5", "aws/claude-opus-5-5"])
+
+    def test_path_2_without_a_model_list_writes_the_2_typed_models_and_says_how_to_add_more(self):
+        self.web.error = "connection refused"
+        self.installer(*self.GATEWAY, "y", "n").install()
+
+        models = self.read("opencode.json")["provider"]["anthropic-gateway"]["models"]
+
+        self.assertEqual(list(models), ["m", "s"])
+        self.assertIn("To use another model of this gateway, add it to provider.anthropic-gateway.models in "
+                      f"{self.config / 'opencode.json'}.", self.terminal.text())
+
+    def test_uninstall_removes_the_gateway_with_all_its_listed_models(self):
+        self.installer(*self.GATEWAY, "y", "n").install()
+
+        self.installer("y").uninstall()
+
+        self.assertIsNone(self.read("opencode.json"))
 
     def test_path_1_writes_no_provider_and_no_model(self):
         self.installer("1", "y", "n").install()

@@ -15,6 +15,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
@@ -25,7 +26,7 @@ import (
 )
 
 // PR #431 round 1 review: the stale-prefix guard extract_llm_sweep added hashed req.Input AT THE
-// SWEEP'S OWN PIPELINE POSITION, while CoversSpan (proxy's sentStash, via components.PrefixCoverage)
+// SWEEP'S OWN PIPELINE POSITION, while CoversSpan (the body stash, bodystash.Stash, via components.PrefixCoverage)
 // compares against the stashed PRE-pipeline body — the same confusion #414's review already found
 // and fixed for cache_aware_summarizer. Any component that runs BEFORE the sweep and rewrites a
 // cached message (textclean strips terminal noise on every turn it sees it) makes the two hashes
@@ -39,15 +40,15 @@ import (
 // components/offload/stale_prefix.go.
 
 // sweepGuardAsker is the components.PrefixAsker + components.PrefixCoverage pair this file drives
-// turn 2 through: Ask reads the real sentStash (so Offload's own ErrNoPrefix/coverage behavior runs
+// turn 2 through: Ask reads the real body stash (so Offload's own ErrNoPrefix/coverage behavior runs
 // unmodified) and appends to the real forwarded body, exactly as the production prefixAsker does.
 type sweepGuardAsker struct {
-	stash *sentStash
+	stash *bodystash.Stash
 	cli   cheapmodel.Anthropic
 }
 
 func (a sweepGuardAsker) Ask(ctx context.Context, session, ask string) (string, components.PrefixUsage, error) {
-	body := a.stash.get(session)
+	body := a.stash.Get(session)
 	if len(body) == 0 {
 		return "", components.PrefixUsage{}, components.ErrNoPrefix
 	}
@@ -60,7 +61,7 @@ func (a sweepGuardAsker) CoversSpan(session string, count int, hash string) bool
 }
 
 // sweepGuardTurn1 drives one real request through h.serve() (the full proxy stack: it stashes BOTH
-// preBody and the forwarded body under the scoped session key sentStash uses) and returns that
+// preBody and the forwarded body under the scoped session key the body stash uses) and returns that
 // scoped session id.
 func sweepGuardTurn1(t *testing.T, h *Handler, srv *httptest.Server, msgs []any) string {
 	t.Helper()
@@ -83,17 +84,16 @@ func sweepGuardTurn1(t *testing.T, h *Handler, srv *httptest.Server, msgs []any)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("turn 1 proxy returned %d", resp.StatusCode)
 	}
-	h.sent.mu.Lock()
-	defer h.sent.mu.Unlock()
-	for k := range h.sent.m {
+	keys := h.sent.Keys()
+	for _, k := range keys {
 		if strings.HasPrefix(k, session) || strings.Contains(k, session) {
 			return k
 		}
 	}
 	// Fallback: a scoped key that does not literally contain the explicit session id (the
 	// derived-hash path). There is exactly one entry after one request to a fresh handler.
-	for k := range h.sent.m {
-		return k
+	if len(keys) > 0 {
+		return keys[0]
 	}
 	t.Fatal("turn 1 stashed nothing")
 	return ""
@@ -125,7 +125,7 @@ func toolTurn1Messages(firstToolOut string) []any {
 // (RawInput included — this bypasses apply, so nothing sets RawInput unless the test does), and
 // runs it through the real pipeline built from pipelineYAML. It returns the gates/events the sweep
 // reported and how many of those upstream calls were the prefix ask itself.
-func runSweepGuardTurn2(t *testing.T, pipelineYAML string, upstreamURL string, stash *sentStash,
+func runSweepGuardTurn2(t *testing.T, pipelineYAML string, upstreamURL string, stash *bodystash.Stash,
 	session string, msgs2 []any, maxCachedIdx int, upstreamCalls *atomic.Int64, turn2Stashed bool) (gates, events map[string]int) {
 	t.Helper()
 	cfg, err := config.LoadBytes([]byte(pipelineYAML))
@@ -176,7 +176,7 @@ func runSweepGuardTurn2(t *testing.T, pipelineYAML string, upstreamURL string, s
 	// turn, so its body is in the stash: turn2Stashed puts it there. Left false it is the stale-stash
 	// case, which is what the control test asserts the guard still catches.
 	if turn2Stashed {
-		stash.put(session, bschemas.Anthropic, body2, body2)
+		stash.Put(session, bschemas.Anthropic, body2, body2)
 	}
 	t.Cleanup(func() { offload.ClearKeepAliveCandidate(session) })
 	gatesBefore := offload.SweepPingCounters().Gates
