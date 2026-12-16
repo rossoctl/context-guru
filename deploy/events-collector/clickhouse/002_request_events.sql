@@ -355,12 +355,17 @@ SELECT
     LogAttributes['event_id']                                   AS event_id,
     LogAttributes['hash_key_id']                                 AS hash_key_id,
     toUInt64OrZero(LogAttributes['producer.seq'])                AS producer_seq,
-    ResourceAttributes['producer.id']                             AS producer_id,
+    -- events.md §6.1's resource table: the OTel-standard `service.*` names are used where OTel
+    -- defines one, not an accountant-specific name (round-5 review finding 3).
+    ResourceAttributes['service.instance.id']                     AS producer_id,
     ResourceAttributes['producer.run_id']                          AS producer_run_id,
-    ResourceAttributes['producer.kind']                             AS producer_kind,
-    ResourceAttributes['producer.version']                           AS producer_version,
-    ResourceAttributes['producer.accountant_version']                 AS producer_accountant_version,
-    nullIf(LogAttributes['cg.engine.config_hash'], '')                 AS cg_engine_version,
+    ResourceAttributes['service.name']                              AS producer_kind,
+    ResourceAttributes['service.version']                            AS producer_version,
+    ResourceAttributes['producer.accountant.version']                 AS producer_accountant_version,
+    -- cg_engine_version is the resource attribute `cg.engine.version` (the engine's version
+    -- string), not the record attribute `cg.engine.config_hash` (a config hash) -- two different
+    -- fields the original column conflated (round-5 review finding 4).
+    nullIf(ResourceAttributes['cg.engine.version'], '')                AS cg_engine_version,
 
     nullIf(LogAttributes['user_hash'], '')               AS user_hash,
     LogAttributes['session_hash']                         AS session_hash,
@@ -405,39 +410,48 @@ SELECT
     toUInt32OrNull(LogAttributes['time.response_end_ms'])          AS time_response_end_ms,
     toUInt32OrZero(LogAttributes['time.total_ms'])                  AS time_total_ms,
 
-    toUInt32OrZero(LogAttributes['tools.in.count'])  AS tools_in_count,  toUInt32OrZero(LogAttributes['tools.in.bytes'])  AS tools_in_bytes,  toUInt32OrZero(LogAttributes['tools.in.media_bytes'])  AS tools_in_media_bytes,  toUInt32OrNull(LogAttributes['tools.in.tokens'])  AS tools_in_tokens,  toUInt32OrZero(LogAttributes['tools.in.max_bytes'])  AS tools_in_max_bytes,
-    toUInt32OrZero(LogAttributes['tools.out.count']) AS tools_out_count, toUInt32OrZero(LogAttributes['tools.out.bytes']) AS tools_out_bytes, toUInt32OrZero(LogAttributes['tools.out.media_bytes']) AS tools_out_media_bytes, toUInt32OrNull(LogAttributes['tools.out.tokens']) AS tools_out_tokens, toUInt32OrZero(LogAttributes['tools.out.max_bytes']) AS tools_out_max_bytes,
-    toUInt32OrZero(LogAttributes['system.in.count'])  AS system_in_count,  toUInt32OrZero(LogAttributes['system.in.bytes'])  AS system_in_bytes,  toUInt32OrZero(LogAttributes['system.in.media_bytes'])  AS system_in_media_bytes,  toUInt32OrNull(LogAttributes['system.in.tokens'])  AS system_in_tokens,  toUInt32OrZero(LogAttributes['system.in.max_bytes'])  AS system_in_max_bytes,
-    toUInt32OrZero(LogAttributes['system.out.count']) AS system_out_count, toUInt32OrZero(LogAttributes['system.out.bytes']) AS system_out_bytes, toUInt32OrZero(LogAttributes['system.out.media_bytes']) AS system_out_media_bytes, toUInt32OrNull(LogAttributes['system.out.tokens']) AS system_out_tokens, toUInt32OrZero(LogAttributes['system.out.max_bytes']) AS system_out_max_bytes,
-    toUInt32OrZero(LogAttributes['messages.in.count'])  AS messages_in_count,  toUInt32OrZero(LogAttributes['messages.in.bytes'])  AS messages_in_bytes,  toUInt32OrZero(LogAttributes['messages.in.media_bytes'])  AS messages_in_media_bytes,  toUInt32OrNull(LogAttributes['messages.in.tokens'])  AS messages_in_tokens,  toUInt32OrZero(LogAttributes['messages.in.max_bytes'])  AS messages_in_max_bytes,
-    toUInt32OrZero(LogAttributes['messages.out.count']) AS messages_out_count, toUInt32OrZero(LogAttributes['messages.out.bytes']) AS messages_out_bytes, toUInt32OrZero(LogAttributes['messages.out.media_bytes']) AS messages_out_media_bytes, toUInt32OrNull(LogAttributes['messages.out.tokens']) AS messages_out_tokens, toUInt32OrZero(LogAttributes['messages.out.max_bytes']) AS messages_out_max_bytes,
-    nullIf(LogAttributes['messages.in.tokens_basis'], '')   AS messages_in_tokens_basis,
-    nullIf(LogAttributes['messages.out.tokens_basis'], '')  AS messages_out_tokens_basis,
+    -- events.md §6.5: the sender's real prefix is "body.in"/"body.out", not the section name
+    -- (round-5 review finding 1).
+    toUInt32OrZero(LogAttributes['body.in.tools.count'])  AS tools_in_count,  toUInt32OrZero(LogAttributes['body.in.tools.bytes'])  AS tools_in_bytes,  toUInt32OrZero(LogAttributes['body.in.tools.media_bytes'])  AS tools_in_media_bytes,  toUInt32OrNull(LogAttributes['body.in.tools.tokens'])  AS tools_in_tokens,  toUInt32OrZero(LogAttributes['body.in.tools.max_bytes'])  AS tools_in_max_bytes,
+    toUInt32OrZero(LogAttributes['body.out.tools.count']) AS tools_out_count, toUInt32OrZero(LogAttributes['body.out.tools.bytes']) AS tools_out_bytes, toUInt32OrZero(LogAttributes['body.out.tools.media_bytes']) AS tools_out_media_bytes, toUInt32OrNull(LogAttributes['body.out.tools.tokens']) AS tools_out_tokens, toUInt32OrZero(LogAttributes['body.out.tools.max_bytes']) AS tools_out_max_bytes,
+    toUInt32OrZero(LogAttributes['body.in.system.count'])  AS system_in_count,  toUInt32OrZero(LogAttributes['body.in.system.bytes'])  AS system_in_bytes,  toUInt32OrZero(LogAttributes['body.in.system.media_bytes'])  AS system_in_media_bytes,  toUInt32OrNull(LogAttributes['body.in.system.tokens'])  AS system_in_tokens,  toUInt32OrZero(LogAttributes['body.in.system.max_bytes'])  AS system_in_max_bytes,
+    toUInt32OrZero(LogAttributes['body.out.system.count']) AS system_out_count, toUInt32OrZero(LogAttributes['body.out.system.bytes']) AS system_out_bytes, toUInt32OrZero(LogAttributes['body.out.system.media_bytes']) AS system_out_media_bytes, toUInt32OrNull(LogAttributes['body.out.system.tokens']) AS system_out_tokens, toUInt32OrZero(LogAttributes['body.out.system.max_bytes']) AS system_out_max_bytes,
+    toUInt32OrZero(LogAttributes['body.in.messages.count'])  AS messages_in_count,  toUInt32OrZero(LogAttributes['body.in.messages.bytes'])  AS messages_in_bytes,  toUInt32OrZero(LogAttributes['body.in.messages.media_bytes'])  AS messages_in_media_bytes,  toUInt32OrNull(LogAttributes['body.in.messages.tokens'])  AS messages_in_tokens,  toUInt32OrZero(LogAttributes['body.in.messages.max_bytes'])  AS messages_in_max_bytes,
+    toUInt32OrZero(LogAttributes['body.out.messages.count']) AS messages_out_count, toUInt32OrZero(LogAttributes['body.out.messages.bytes']) AS messages_out_bytes, toUInt32OrZero(LogAttributes['body.out.messages.media_bytes']) AS messages_out_media_bytes, toUInt32OrNull(LogAttributes['body.out.messages.tokens']) AS messages_out_tokens, toUInt32OrZero(LogAttributes['body.out.messages.max_bytes']) AS messages_out_max_bytes,
+    -- tokens_basis is one field per COPY, not per section (events.md §6.5's "one field for each
+    -- copy, not for each section") -- "body.in.tokens_basis", never "messages.in.tokens_basis".
+    nullIf(LogAttributes['body.in.tokens_basis'], '')   AS messages_in_tokens_basis,
+    nullIf(LogAttributes['body.out.tokens_basis'], '')  AS messages_out_tokens_basis,
 
-    toUInt32OrNull(LogAttributes['messages.msg.user'])       AS msg_user,
-    toUInt32OrNull(LogAttributes['messages.msg.assistant'])   AS msg_assistant,
-    toUInt32OrNull(LogAttributes['messages.blk.text'])          AS blk_text,
-    toUInt32OrNull(LogAttributes['messages.blk.tool_use'])        AS blk_tool_use,
-    toUInt32OrNull(LogAttributes['messages.blk.tool_result'])       AS blk_tool_result,
-    toUInt32OrNull(LogAttributes['messages.blk.thinking'])            AS blk_thinking,
-    toUInt32OrNull(LogAttributes['messages.blk.image.base64'])          AS blk_image_base64,
-    toUInt32OrNull(LogAttributes['messages.blk.image.url'])               AS blk_image_url,
-    toUInt32OrNull(LogAttributes['messages.blk.image.file'])                AS blk_image_file,
-    toUInt32OrNull(LogAttributes['messages.blk.document.base64'])            AS blk_document_base64,
-    toUInt32OrNull(LogAttributes['messages.blk.document.url'])                 AS blk_document_url,
-    toUInt32OrNull(LogAttributes['messages.blk.document.file'])                  AS blk_document_file,
-    toUInt32OrNull(LogAttributes['messages.blk.document.text'])                   AS blk_document_text,
-    toUInt32OrNull(LogAttributes['messages.tool_result.bytes'])                    AS tool_result_bytes,
-    toUInt32OrNull(LogAttributes['messages.tool_result.max_bytes'])                 AS tool_result_max_bytes,
-    toUInt32OrNull(LogAttributes['messages.opaque_bytes'])                           AS opaque_bytes,
+    -- Message-shape counts are per-copy too; these columns keep the "in" copy only (the existing
+    -- scoping choice this table already made, not expanded here -- see the round-5 review).
+    toUInt32OrNull(LogAttributes['body.in.msg.user'])       AS msg_user,
+    toUInt32OrNull(LogAttributes['body.in.msg.assistant'])   AS msg_assistant,
+    toUInt32OrNull(LogAttributes['body.in.blk.text'])          AS blk_text,
+    toUInt32OrNull(LogAttributes['body.in.blk.tool_use'])        AS blk_tool_use,
+    toUInt32OrNull(LogAttributes['body.in.blk.tool_result'])       AS blk_tool_result,
+    toUInt32OrNull(LogAttributes['body.in.blk.thinking'])            AS blk_thinking,
+    toUInt32OrNull(LogAttributes['body.in.blk.image.base64'])          AS blk_image_base64,
+    toUInt32OrNull(LogAttributes['body.in.blk.image.url'])               AS blk_image_url,
+    toUInt32OrNull(LogAttributes['body.in.blk.image.file'])                AS blk_image_file,
+    toUInt32OrNull(LogAttributes['body.in.blk.document.base64'])            AS blk_document_base64,
+    toUInt32OrNull(LogAttributes['body.in.blk.document.url'])                 AS blk_document_url,
+    toUInt32OrNull(LogAttributes['body.in.blk.document.file'])                  AS blk_document_file,
+    toUInt32OrNull(LogAttributes['body.in.blk.document.text'])                   AS blk_document_text,
+    toUInt32OrNull(LogAttributes['body.in.tool_result.bytes'])                    AS tool_result_bytes,
+    toUInt32OrNull(LogAttributes['body.in.tool_result.max_bytes'])                 AS tool_result_max_bytes,
+    toUInt32OrNull(LogAttributes['body.in.opaque_bytes'])                           AS opaque_bytes,
 
-    -- Nested lists/tuples are sent as JSON text inside one LogAttributes string value (see the
-    -- OTel-side encoding note in events/*.go) -- JSONExtract walks that text.
-    JSONExtract(LogAttributes['cache.breakpoints'], 'Array(Tuple(section String, index UInt32, ttl String))')             AS breakpoints,
-    JSONExtract(LogAttributes['cache.prefix_at_breakpoints'], 'Array(String)')                                             AS prefix_at_breakpoints,
-    nullIf(JSONExtractString(LogAttributes['cache.common_prefix'], 'section'), '')                                          AS common_prefix_section,
-    JSONExtractUInt(LogAttributes['cache.common_prefix'], 'index')                                                           AS common_prefix_index,
-    JSONExtractUInt(LogAttributes['cache.common_prefix'], 'bytes')                                                            AS common_prefix_bytes,
+    -- breakpoints/prefix_at_breakpoints are each sent as ONE JSON-string attribute per copy
+    -- (events/structure.go's encodeBreakpoints/encodePrefixAtBreakpoints); JSONExtract walks that
+    -- text. common_prefix, unlike those two, is sent as three separate flat attributes, one per
+    -- member (encodeCommonPrefix) -- not a JSON blob, so it reads like cache.boundary/
+    -- cache.shared_warm below, not like breakpoints (round-5 review findings 1 and 2).
+    JSONExtract(LogAttributes['body.in.breakpoints'], 'Array(Tuple(section String, index UInt32, ttl String))')             AS breakpoints,
+    JSONExtract(LogAttributes['body.in.prefix_at_breakpoints'], 'Array(String)')                                             AS prefix_at_breakpoints,
+    nullIf(LogAttributes['body.in.common_prefix.section'], '')                                                                AS common_prefix_section,
+    toUInt32OrNull(LogAttributes['body.in.common_prefix.index'])                                                               AS common_prefix_index,
+    toUInt32OrNull(LogAttributes['body.in.common_prefix.bytes'])                                                                AS common_prefix_bytes,
 
     LogAttributes['trigger.kind']   AS trigger_kind,
     LogAttributes['trigger.basis']   AS trigger_basis,
@@ -488,10 +502,12 @@ SELECT
     toUInt32OrNull(LogAttributes['cache.entry_ttl_s'])          AS cache_entry_ttl_s,
     LogAttributes['cache.lifetime']                              AS cache_lifetime,
     toUInt32OrNull(LogAttributes['cache.min_cacheable'])           AS cache_min_cacheable,
-    nullIf(JSONExtractString(LogAttributes['cache.boundary'], 'section'), '')    AS cache_boundary_section,
-    JSONExtractUInt(LogAttributes['cache.boundary'], 'index')                     AS cache_boundary_index,
-    nullIf(JSONExtractString(LogAttributes['cache.shared_warm'], 'section'), '')  AS cache_shared_warm_section,
-    JSONExtractUInt(LogAttributes['cache.shared_warm'], 'index')                   AS cache_shared_warm_index,
+    -- The sender emits each member as its own flat attribute (events/cacheacct.go), never a JSON
+    -- blob under the bare name -- round-5 review finding 2.
+    nullIf(LogAttributes['cache.boundary.section'], '')           AS cache_boundary_section,
+    toUInt32OrNull(LogAttributes['cache.boundary.index'])          AS cache_boundary_index,
+    nullIf(LogAttributes['cache.shared_warm.section'], '')         AS cache_shared_warm_section,
+    toUInt32OrNull(LogAttributes['cache.shared_warm.index'])        AS cache_shared_warm_index,
     JSONExtract(LogAttributes['cache.effects'], 'Array(Tuple(kind String, cause Nullable(String), ttl Nullable(String), in_baseline Bool, estimated Bool, from Nullable(String), to Nullable(String), saved Tuple(input UInt32, cache_write_5m UInt32, cache_write_1h UInt32, cache_read UInt32), caused Tuple(input UInt32, cache_write_5m UInt32, cache_write_1h UInt32, cache_read UInt32), change String))') AS cache_effects,
     (LogAttributes['acct.recomputed'] IN ('true','1')) AS acct_recomputed,
     JSONExtract(LogAttributes['acct.failed_checks'], 'Array(Tuple(name String, fatal Bool, operator Nullable(String), section Nullable(String), idx Nullable(UInt32), unit Nullable(String), want Nullable(Float64), want_after Nullable(Float64), got Nullable(Float64), got_after Nullable(Float64), claims Nullable(String), ratio_min Nullable(Float64), ratio_max Nullable(Float64)))') AS acct_failed_checks,

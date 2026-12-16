@@ -55,12 +55,15 @@ SELECT
     LogAttributes['event_id']                            AS event_id,
     LogAttributes['hash_key_id']                          AS hash_key_id,
     toUInt64OrZero(LogAttributes['producer.seq'])          AS producer_seq,
-    ResourceAttributes['producer.id']                        AS producer_id,
+    -- events.md §6.1's resource table: OTel-standard `service.*` names, not an
+    -- accountant-specific one (round-5 review finding 3); cg_engine_version is the resource
+    -- attribute `cg.engine.version`, not the record attribute `cg.engine.config_hash` (finding 4).
+    ResourceAttributes['service.instance.id']                AS producer_id,
     ResourceAttributes['producer.run_id']                     AS producer_run_id,
-    ResourceAttributes['producer.kind']                        AS producer_kind,
-    ResourceAttributes['producer.version']                       AS producer_version,
-    ResourceAttributes['producer.accountant_version']               AS producer_accountant_version,
-    nullIf(LogAttributes['cg.engine.config_hash'], '')                AS cg_engine_version,
+    ResourceAttributes['service.name']                         AS producer_kind,
+    ResourceAttributes['service.version']                        AS producer_version,
+    ResourceAttributes['producer.accountant.version']               AS producer_accountant_version,
+    nullIf(ResourceAttributes['cg.engine.version'], '')               AS cg_engine_version,
 
     LogAttributes['session_hash']                   AS session_hash,
     nullIf(LogAttributes['request_hash'], '')         AS request_hash,
