@@ -1,7 +1,12 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
+	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/config"
+	"github.com/rossoctl/context-guru/store"
 	"strings"
 	"testing"
 	"time"
@@ -190,3 +195,88 @@ func TestFPFirstRequestBooksTheSameFigures(t *testing.T) {
 }
 
 func init() { accwire.SetFingerprints(true) }
+
+// foldRun runs a body through apply with searchfold and, when oneHour is true, the 1-hour relabel. It returns the
+// forwarded body and every operation the proxy would report (messages, and the envelope diff).
+func foldRun(t *testing.T, client []byte, oneHour bool) ([]byte, []accountant.Operation) {
+	t.Helper()
+	cfg, err := config.LoadBytes([]byte("pipeline: [searchfold]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := cfg.Build(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := apply.BodyOpts(context.Background(), p, store.NewMemory(store.Options{}), apply.Opts{
+		Provider: bschemas.Anthropic, Body: client, Session: "s",
+		ThreadOf:     func(string) thread.Result { return thread.Result{ID: thread.Primary, Source: thread.SourceHeader} },
+		OneHourFirst: func(_, _, _ string, _ bool) bool { return oneHour },
+	})
+	fwd := res.Body
+	if fwd == nil {
+		fwd = client
+	}
+	return fwd, append(envelopeOps(client, fwd), res.Trace.Ops...)
+}
+
+// fpRg is search output with a repeated path prefix: searchfold folds it.
+func fpRg(n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		b.WriteString("internal/some/deep/package/file_with_a_long_name.go:" + strings.Repeat("1", 1+i%3) + ":match of the pattern\\n")
+	}
+	return b.String()
+}
+
+// fpFoldBody is a transcript whose message 2 holds 2 tool results that searchfold folds (2 operations on one
+// message). The client's cache mark sits on tool result markAt of message 2.
+func fpFoldBody(extraTurns, markAt int) []byte {
+	tu := `{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"rg x"}},{"type":"tool_use","id":"b","name":"Bash","input":{"command":"rg y"}}]}`
+	mark := func(i int) string {
+		if i == markAt {
+			return `,"cache_control":{"type":"ephemeral"}`
+		}
+		return ""
+	}
+	tr := `{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"` + fpRg(60) + `"` + mark(0) + `},{"type":"tool_result","tool_use_id":"b","content":"` + fpRg(50) + `"` + mark(1) + `}]}`
+	msgs := []string{`{"role":"user","content":"TASK: search"}`, tu, tr, `{"role":"assistant","content":[{"type":"text","text":"ok"}]}`}
+	for i := 0; i < extraTurns; i++ {
+		msgs = append(msgs, `{"role":"user","content":"more"}`, `{"role":"assistant","content":[{"type":"text","text":"done"}]}`)
+	}
+	msgs = append(msgs, `{"role":"user","content":"last"}`)
+	return []byte(`{"model":"aws/claude-opus-5","system":[{"type":"text","text":"head","cache_control":{"type":"ephemeral"}}],"messages":[` + strings.Join(msgs, ",") + `]}`)
+}
+
+// The owner's live failure: a 1-hour relabel is carried (the next request does not repeat it) on a message that searchfold
+// changed twice in one request, after the client moved its cache mark. With the fingerprint there is no check failure
+// and the changes end or stay exactly.
+func TestFPCarriedRelabelOnAMessageSearchfoldChangedTwice(t *testing.T) {
+	c1, c2 := fpFoldBody(1, 0), fpFoldBody(2, 1)
+	f1, ops1 := foldRun(t, c1, true)
+	f2, ops2 := foldRun(t, c2, false)
+	var onMsg2, relabel int
+	for _, o := range ops1 {
+		if o.At.Section == accountant.SectionMessages && o.At.Index == 2 {
+			onMsg2++
+			if o.BeforeHash == 0 || o.AfterHash == 0 {
+				t.Errorf("op on the folded message has no hashes: %+v", o)
+			}
+			if o.SetsTTL == "1h" {
+				relabel++
+			}
+		}
+	}
+	if onMsg2 < 3 || relabel != 1 {
+		t.Fatalf("precondition: want 2 searchfold ops and a relabel on message 2, got %d ops, %d relabel: %+v", onMsg2, relabel, ops1)
+	}
+	u1, u2 := Usage{CacheWrite: 3000, CacheWrite1h: 3000}, Usage{CacheRead: 3000}
+	steps := []fpStep{{c1, f1, ops1, u1}, {c2, f2, ops2, u2}}
+	with, without := runSteps(t, true, steps), runSteps(t, false, steps)
+	t.Logf("with fp: active %d checks %+v | without fp: active %d checks %+v", with[1].ActiveOps, with[1].Checks, without[1].ActiveOps, without[1].Checks)
+	for i, r := range with {
+		for _, c := range r.Checks {
+			t.Errorf("request %d: check %s failed with the fingerprint: %s", i, c.Check, c.Detail)
+		}
+	}
+}

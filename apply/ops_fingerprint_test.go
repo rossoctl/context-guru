@@ -6,8 +6,15 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 
+	"context"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/components/offload"
+	"github.com/rossoctl/context-guru/store"
+	"github.com/tidwall/gjson"
+	"time"
 )
 
 // itemOf is the hash the accountant keeps for message i of a body: PosHash.Item of the Body the host builds.
@@ -92,5 +99,81 @@ func TestFingerprintOfASummarySplice(t *testing.T) {
 	}
 	if r.ActiveOps != 0 {
 		t.Errorf("a stopped summary stays active: %d", r.ActiveOps)
+	}
+}
+
+// A summary after an earlier operation on a removed message sends the message as the summary READ it.
+func TestSummaryAfterSearchfoldSendsWhatItRead(t *testing.T) {
+	body := summSearchfoldBody(t)
+	mk := func(order string) *apply.Result {
+		cfg := pipe(t, "pipeline: ["+order+"]\ncomponents:\n  cache_aware_summarizer:\n"+
+			"    keep_last_turns: 2\n    min_tokens: 1\n"+
+			"    trigger:\n      min_messages: 1\n      min_request_tokens: 1\n      min_request_frac: 0\n")
+		p, err := cfg.Build(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := store.NewMemory(store.Options{})
+		model := &recordingModel{reply: "<summary>SUMMARY-MARKER of the early turns</summary>"}
+		run := func() apply.Result {
+			return apply.BodyOpts(context.Background(), p, st, apply.Opts{Provider: bschemas.Anthropic, Body: body, Models: components.ModelSpec{Incoming: model}})
+		}
+		run()
+		offload.WaitForAllSummariesForTest(5 * time.Second)
+		r := run()
+		return &r
+	}
+	res := mk("searchfold, cache_aware_summarizer")
+	ref := mk("searchfold")
+	var sp *accountant.Operation
+	for i := range res.Trace.Ops {
+		if res.Trace.Ops[i].MessageSplice != nil {
+			sp = &res.Trace.Ops[i]
+		}
+	}
+	if sp == nil || !strings.Contains(string(res.Body), "SUMMARY-MARKER") {
+		t.Fatalf("no summary: ops %+v", res.Trace.Ops)
+	}
+	s := sp.MessageSplice
+	if len(sp.RemovedHashes) != s.Removed || len(sp.RemovedSizes) != s.Removed {
+		t.Fatalf("no lists: %+v", sp)
+	}
+	differs := 0
+	for i := 0; i < s.Removed; i++ {
+		if sp.RemovedHashes[i] != itemOf(ref.Body, s.At+i) {
+			t.Errorf("removed %d: %x, searchfold alone gives %x", i, sp.RemovedHashes[i], itemOf(ref.Body, s.At+i))
+		}
+		if sp.RemovedHashes[i] != itemOf(body, s.At+i) {
+			differs++
+		}
+		if int(sp.RemovedSizes[i]) != len(gjson.GetBytes(ref.Body, "messages").Array()[s.At+i].Raw) {
+			t.Errorf("removed %d: size %d", i, sp.RemovedSizes[i])
+		}
+	}
+	if differs == 0 {
+		t.Fatal("precondition: searchfold changed no removed message")
+	}
+	r := libraryResult(body, res.Body, res.Trace.Ops)
+	for _, c := range r.Checks {
+		t.Errorf("check %s failed: %s", c.Check, c.Detail)
+	}
+}
+
+// One component changes 2 tool results of one message: the 2 ops are a chain. The first AfterHash is the second
+// BeforeHash, the first BeforeHash is the client's message and the last AfterHash is the forwarded one.
+func TestFingerprintOfAChainOfTwoSlots(t *testing.T) {
+	long := strings.Repeat("a long original tool output line that the component will rewrite\\n", 8)
+	body := []byte(`{"model":"claude-x","messages":[
+		{"role":"user","content":"go"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"R","input":{}},{"type":"tool_use","id":"b","name":"R","input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"` + long + `"},{"type":"tool_result","tool_use_id":"b","content":"` + long + `x"}]}
+	]}`)
+	res := traceOf(t, "attr1", bschemas.Anthropic, string(body))
+	if len(res.Trace.Ops) != 2 {
+		t.Fatalf("ops %+v", res.Trace.Ops)
+	}
+	a, b := res.Trace.Ops[0], res.Trace.Ops[1]
+	if a.BeforeHash != itemOf(body, 2) || b.AfterHash != itemOf(res.Body, 2) || a.AfterHash != b.BeforeHash || a.AfterHash == 0 || a.BeforeHash == a.AfterHash {
+		t.Errorf("chain %x -> %x, %x -> %x (client %x, forwarded %x)", a.BeforeHash, a.AfterHash, b.BeforeHash, b.AfterHash, itemOf(body, 2), itemOf(res.Body, 2))
 	}
 }

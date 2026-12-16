@@ -513,8 +513,13 @@ type CutFracProvider interface {
 
 // Ctx is the per-request runtime handed to every component.
 type Ctx struct {
-	Ctx     context.Context
-	Session string
+	// OnSpliceInput, when set, is called once by the pipeline for a component that replaced a run of messages (a
+	// summary), before the pipeline goes on. at is the req.Input index where the run starts. removed are the messages of
+	// the run as the component READ them, after every earlier component. The slice is the pipeline's own: the hook reads
+	// it at once and keeps no reference. A host uses it to fingerprint what the splice read (accountant#200).
+	OnSpliceInput func(at int, removed []schemas.ChatMessage)
+	Ctx           context.Context
+	Session       string
 	// Thread is the thread of the session this request belongs to (main agent, a subagent, a
 	// fork): "" for the primary thread. A component that keeps per-CONVERSATION state between
 	// requests, outside the Store's session keys, keys it by thread.Key(Session, Thread) — each

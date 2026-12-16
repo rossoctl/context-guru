@@ -941,6 +941,12 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			return schema.MessagesTokens(chat), attemptedTokens(norm, c)
 		}
 	}
+	// What the fingerprint needs beyond the two bodies (ops_fingerprint.go): the bytes a splice read, and the final
+	// edit of each slot. Set only while the fingerprint is on.
+	fpx := &fpExtra{}
+	if accwire.FingerprintsOn() {
+		c.OnSpliceInput = spliceReadHook(msgs, slots, fpx)
+	}
 	rr := pipe.Run(chat, c)
 	tr.Run = rr
 	// Operations are published only once the writeback has settled and we know which rewrites
@@ -987,7 +993,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			if !wireSizes(tr.Ops, rawLen(msgs), rawLen(outMsgs), rawTotal(msgs), rawTotal(outMsgs)) {
 				giveUp()
 			} else {
-				fingerprintOps(tr.Ops, rawAt(msgs), rawAt(outMsgs))
+				fingerprintOps(tr.Ops, rawAt(msgs), rawAt(outMsgs), fpx)
 			}
 		} else {
 			giveUp()
@@ -1045,6 +1051,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	}
 	// written: the req.Input indices whose content change really went into an edit.
 	written := map[int]bool{}
+	slotEdits := map[int]slotEdit{} // the final edit of each slot, for the fingerprint of a chain
 	for i := range chat.Input {
 		s := slots[i]
 		switch s.kind {
@@ -1071,6 +1078,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 				return res
 			}
 			edits[bi] = nb
+			slotEdits[i] = slotEdit{rel: rel, text: newText}
 			changed = true
 			written[i] = true
 			changes = append(changes, mkChange(s.path, s.preText, newText, touched[i]))
@@ -1118,6 +1126,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			// sjson.SetRawBytes(body, "messages.<i>", post) this replaces did exactly
 			// that splice, at the cost of copying the whole body.
 			edits[bi] = post
+			slotEdits[i] = slotEdit{whole: post}
 			changed = true
 			written[i] = true
 			var pm bschemas.ChatMessage
@@ -1173,12 +1182,13 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		if shiftingSplice(tr.Ops) || !wireSizes(tr.Ops, rawLen(msgs), outLen, inTotal, outTotal) {
 			giveUp()
 		} else {
+			fpx.edits = slotEdits
 			fingerprintOps(tr.Ops, rawAt(msgs), func(i int) ([]byte, bool) {
 				if e, ok := edits[i]; ok {
 					return e, true
 				}
 				return rawAt(msgs)(i)
-			})
+			}, fpx)
 		}
 	}
 	tr.Changes = changes

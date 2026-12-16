@@ -177,3 +177,12 @@ func SpliceListsAllOrNothing(ops []accountant.Operation) bool {
 	}
 	return false
 }
+
+// FingerprintStats counts, for the life of the process, what the host could and could not fingerprint. A test or
+// a debug page reads them to see how often the lists are sent. They are counts only.
+var FingerprintStats struct {
+	SpliceListed atomic.Int64 // a splice that got its lists
+	SpliceBare   atomic.Int64 // a splice that could not get them (the lists are then off for its request)
+	ChainHashed  atomic.Int64 // a chain of 2 or more ops on one message that got hashes on every link
+	ChainBare    atomic.Int64 // a chain that did not
+}

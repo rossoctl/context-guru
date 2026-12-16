@@ -651,7 +651,7 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 				if !wireSizes(res.Ops, rawLen(in), rawLen(out), rawTotal(in), rawTotal(out)) {
 					giveUp()
 				} else {
-					fingerprintOps(res.Ops, rawAt(in), rawAt(out))
+					fingerprintOps(res.Ops, rawAt(in), rawAt(out), nil)
 				}
 			}
 			res = finishRestore(res, restore, "responses", o.Body, gjson.GetBytes(o.Body, "input").Array(), mode == components.ModeObserve)
@@ -694,7 +694,7 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 		if len(in) != len(out) || shiftingSplice(res.Ops) || !wireSizes(res.Ops, rawLen(in), rawLen(out), rawTotal(in), rawTotal(out)) {
 			giveUp()
 		} else {
-			fingerprintOps(res.Ops, rawAt(in), rawAt(out))
+			fingerprintOps(res.Ops, rawAt(in), rawAt(out), nil)
 		}
 	}
 	return finishRestore(res, restore, "responses", o.Body, gjson.GetBytes(o.Body, "input").Array(), mode == components.ModeObserve)

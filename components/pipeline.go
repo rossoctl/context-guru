@@ -234,8 +234,14 @@ func (p *Pipeline) runOne(comp Component, req *schemas.BifrostChatRequest, c *Ct
 		rep.CountChanged = len(before) != len(req.Input)
 		rep.Changes = changesOf(before, req.Input, rep.ChangedIdx, clientHash)
 		if rep.CountChanged {
-			if c, ok := spliceOf(before, req.Input); ok {
-				rep.Changes = []Change{c}
+			if sc, ok := spliceOf(before, req.Input); ok {
+				rep.Changes = []Change{sc}
+				if c.OnSpliceInput != nil && sc.Splice != nil && sc.Splice.At+sc.Splice.Removed <= len(before) {
+					func() {
+						defer func() { _ = recover() }() // a host hook never breaks a request
+						c.OnSpliceInput(sc.Splice.At, before[sc.Splice.At:sc.Splice.At+sc.Splice.Removed])
+					}()
+				}
 			}
 			// Indices before and after a count change do not line up, so the client hashes no
 			// longer name the right messages. A later change on a message the splice kept is placed

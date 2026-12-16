@@ -79,13 +79,13 @@ func TestSpliceListsLeftOutWhenAnEarlierOpTouchedARemovedMessage(t *testing.T) {
 			SizeBefore:    accountant.Size{Bytes: len(msgs[1]) + len(msgs[2])},
 			MessageSplice: &accountant.MessageSplice{At: 1, Removed: 2, Inserted: 1}},
 	}
-	fingerprintOps(ops, in, out)
+	fingerprintOps(ops, in, out, nil)
 	if ops[1].RemovedHashes != nil || ops[1].InsertedHashes != nil {
 		t.Errorf("lists on a splice that read a changed message: %+v", ops[1])
 	}
 	// Without the earlier op the same splice gets its lists.
 	ops = ops[1:]
-	fingerprintOps(ops, in, out)
+	fingerprintOps(ops, in, out, nil)
 	if len(ops[0].RemovedHashes) != 2 || len(ops[0].InsertedHashes) != 1 {
 		t.Errorf("no lists: %+v", ops[0])
 	}
