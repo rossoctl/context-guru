@@ -139,7 +139,7 @@ func DedupKey(base string, auth http.Header) string {
 	for _, name := range names {
 		h.Write([]byte{0})
 		h.Write([]byte(name))
-		vs := append([]string(nil), auth[name]...)
+		vs := append([]string(nil), auth[name]...) //arch:ok c2 hashes every header the host passed, by name in sort order; it reads no header for client detection
 		sort.Strings(vs)
 		for _, v := range vs {
 			h.Write([]byte{0})
