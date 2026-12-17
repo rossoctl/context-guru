@@ -154,7 +154,23 @@ def dashboard() -> dict:
         "refresh": "30s",
         "time": {"from": "now-24h", "to": "now"},
         "timezone": "browser",
+        "links": [spec_link()],
         "panels": panels,
+    }
+
+
+def spec_link() -> dict:
+    """A dashboard-level link to the wire schema every panel's query and column name comes from
+    (accountant/docs/events/events.md), so a reader of a panel title/column can go straight to the
+    field's own definition."""
+    return {
+        "title": "Event schema spec (events.md)",
+        "type": "link",
+        "url": "https://github.com/rossoctl/accountant/blob/main/docs/events/events.md",
+        "icon": "external link",
+        "targetBlank": True,
+        "tooltip": "accountant's structural-events wire schema -- every field this dashboard "
+                   "queries is defined there.",
     }
 
 
