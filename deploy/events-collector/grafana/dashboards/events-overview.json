@@ -15,6 +15,16 @@
     "to": "now"
   },
   "timezone": "browser",
+  "links": [
+    {
+      "title": "Event schema spec (events.md)",
+      "type": "link",
+      "url": "https://github.com/rossoctl/accountant/blob/main/docs/events/events.md",
+      "icon": "external link",
+      "targetBlank": true,
+      "tooltip": "accountant's structural-events wire schema -- every field this dashboard queries is defined there."
+    }
+  ],
   "panels": [
     {
       "id": 1,
