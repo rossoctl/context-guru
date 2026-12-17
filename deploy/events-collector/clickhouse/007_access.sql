@@ -30,6 +30,23 @@ CREATE SETTINGS PROFILE IF NOT EXISTS events_researcher_profile SETTINGS
     readonly = 1                             -- belt-and-braces: no DDL/DML even if a GRANT is wrong
     TO NONE;
 
+-- The dashboard's own profile. readonly = 2, not 1: confirmed live that the Grafana ClickHouse
+-- plugin's health/connection check sends a per-query `max_execution_time` setting on every
+-- query, and ClickHouse's readonly = 1 refuses ANY settings change in a query, even one that
+-- matches the profile's own value -- every query from the plugin failed with "Cannot modify
+-- 'max_execution_time' setting in readonly mode" until this was added. readonly = 2 still
+-- refuses every DDL/DML statement (the actual belt-and-braces goal above); it only additionally
+-- allows a query to set its OWN session settings. A separate profile, not a change to
+-- events_researcher_profile: a human researcher's own tool (clickhouse-client, DataGrip) has not
+-- been seen needing this, and there is no reason to loosen everyone's profile for one tool's
+-- behaviour.
+CREATE SETTINGS PROFILE IF NOT EXISTS events_grafana_profile SETTINGS
+    max_execution_time = 60,
+    max_memory_usage = 4000000000,
+    max_result_rows = 1000000,
+    readonly = 2
+    TO NONE;
+
 -- One query quota, shared by every researcher account via the role: 200 queries/hour, no
 -- row/result-size tracking beyond the profile's own max_result_rows above. Assigned `TO
 -- events_researcher`, not `TO NONE`: a quota only enforces against the users/roles in its own

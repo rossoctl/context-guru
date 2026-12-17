@@ -1,0 +1,26 @@
+# ClickHouse datasource for the events-collector dashboard. The uid is pinned because the
+# dashboard JSON names it (grafana/gen_dashboards.py); change it here and every panel loses its
+# data. `grafana-clickhouse-datasource` is Grafana Labs' own, signed plugin -- no
+# GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS is needed, only GF_INSTALL_PLUGINS (compose.yaml /
+# install.sh).
+#
+# The account below is the dashboard's OWN account, read-only, SELECT on the curated views only
+# (events_researcher, clickhouse/007_access.sql) -- the same grant any human researcher's account
+# gets, never otel_logs or the 4 typed tables. See README.md, "Dashboard and event download".
+
+apiVersion: 1
+
+datasources:
+  - name: events-clickhouse
+    uid: events-clickhouse
+    type: grafana-clickhouse-datasource
+    access: proxy
+    isDefault: true
+    jsonData:
+      host: clickhouse
+      port: 8123
+      protocol: http
+      defaultDatabase: default
+      username: grafana
+    secureJsonData:
+      password: ${EVENTS_GRAFANA_PASSWORD}
