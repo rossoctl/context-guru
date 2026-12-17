@@ -162,6 +162,7 @@ cmd_install() {
   start_clickhouse
   wait_for_clickhouse
   apply_ddl
+  add_missing_indexes
   create_collector_account
   start_collector
   create_download_account
@@ -217,6 +218,27 @@ apply_ddl() {
     fi
   done
   rm -f /tmp/ec-ddl-err
+  return_fails
+}
+
+# idx_event_id (clickhouse/001_otel_logs.sql) lives inside CREATE TABLE IF NOT EXISTS, so
+# apply_ddl's re-run is a no-op for it on a server that already has otel_logs -- any install from
+# before this index existed. ADD INDEX IF NOT EXISTS makes the first statement idempotent; MATERIALIZE
+# INDEX has no IF NOT EXISTS of its own (ClickHouse's grammar refuses it -- confirmed against a real
+# 25.12 server), but re-materializing an index that is already current is itself a cheap no-op, so
+# running it unconditionally on every install, fresh or upgraded, is still safe.
+add_missing_indexes() {
+  say "Indexes"
+  if $OCI exec -i ec-clickhouse clickhouse-client --multiquery >/dev/null 2>/tmp/ec-idx-err <<'SQL'
+ALTER TABLE otel_logs ADD INDEX IF NOT EXISTS idx_event_id LogAttributes['event_id'] TYPE bloom_filter(0.01) GRANULARITY 1;
+ALTER TABLE otel_logs MATERIALIZE INDEX idx_event_id;
+SQL
+  then
+    ok "otel_logs.idx_event_id"
+  else
+    no "could not add/materialize idx_event_id: $(tail -5 /tmp/ec-idx-err)"
+  fi
+  rm -f /tmp/ec-idx-err
   return_fails
 }
 
