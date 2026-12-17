@@ -195,7 +195,15 @@ single internal service account, not derived from a measured usage figure). `ote
 carries a dedicated secondary index on this lookup (`idx_event_id` in
 `clickhouse/001_otel_logs.sql`, a bloom filter on the `event_id` VALUE, not just attribute names
 the way the table's other map indexes are) -- without it, every download click scans the whole
-7-day table. The link never carries a ClickHouse credential: `download-event.py` holds one,
+7-day table. `install.sh`'s `add_missing_indexes` runs `ALTER TABLE ... ADD INDEX IF NOT EXISTS`,
+then `MATERIALIZE INDEX` (no `IF NOT EXISTS` of its own -- ClickHouse's grammar refuses it -- but
+re-materializing an already-current index is a cheap no-op, so running it on every install is
+still safe), on every install, fresh or upgraded, since the index inside `CREATE TABLE IF NOT
+EXISTS` is a no-op on a server that already has the table. `MATERIALIZE` only reaches data
+already on disk when it runs; any part written before that still has no index
+until its own 7-day TTL ages it out -- an upgraded server's download links stay slow for existing
+events for up to 7 days after the upgrade, not instantly. The link never carries a ClickHouse
+credential: `download-event.py` holds one,
 server-side, and the browser only ever sees `/events/download?id=<event_id>`, answered with
 `Content-Disposition: attachment` so the browser downloads rather than renders it.
 
