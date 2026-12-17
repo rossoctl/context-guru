@@ -53,7 +53,7 @@ TARGET="$1"; CMD="$2"; shift 2
 
 ENV_PASS=(EVENTS_HOST TLS_CERT TLS_KEY BIND EVENTS_PORT OTELCOL_IMAGE CLICKHOUSE_IMAGE
           REQUEST_EVENTS_RETENTION_DAYS PING_EVENTS_RETENTION_DAYS SIGNAL_EVENTS_RETENTION_DAYS
-          STATS_EVENTS_RETENTION_DAYS)
+          STATS_EVENTS_RETENTION_DAYS EVENTS_DOWNLOAD_PORT GRAFANA_PORT PYTHON_IMAGE GRAFANA_IMAGE)
 env_args() {
   local v out=()
   for v in "${ENV_PASS[@]}"; do
@@ -146,7 +146,7 @@ case "$CMD" in
     ;;
   logs)
     c="${1:-collector}"
-    case "$c" in collector|clickhouse) ;; *) die "logs: one of collector, clickhouse" ;; esac
+    case "$c" in collector|clickhouse|download|grafana) ;; *) die "logs: one of collector, clickhouse, download, grafana" ;; esac
     run_remote "sudo \$(command -v podman || command -v docker) logs --tail 100 ec-$c"
     ;;
   check)

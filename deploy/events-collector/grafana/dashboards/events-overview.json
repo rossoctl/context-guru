@@ -1,0 +1,228 @@
+{
+  "uid": "events-collector-overview",
+  "title": "Events collector \u2014 overview",
+  "description": "Structural events (accountant#85/#150 Phase 4): request volume, cache behaviour and token savings, from the requests curated view.",
+  "tags": [
+    "events-collector",
+    "accountant"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "links": [
+    {
+      "title": "Event schema spec (events.md)",
+      "type": "link",
+      "url": "https://github.com/rossoctl/accountant/blob/main/docs/events/events.md",
+      "icon": "external link",
+      "targetBlank": true,
+      "tooltip": "accountant's structural-events wire schema -- every field this dashboard queries is defined there."
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Requests over time",
+      "description": "One point per minute, over the dashboard's own time range.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT toStartOfMinute(at) AS time, count() AS requests FROM requests WHERE $__timeFilter(at) GROUP BY time ORDER BY time",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "piechart",
+      "title": "Requests by cache phase",
+      "description": "cache.phase (events.md Sec6.8): hot, cold or unknown.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT cache_phase, count() AS requests FROM requests WHERE $__timeFilter(at) GROUP BY cache_phase",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "type": "bargauge",
+      "title": "Requests by trigger kind",
+      "description": "trigger.kind (events.md Sec6.5.1): what made the client send this request.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 8,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT trigger_kind, count() AS requests FROM requests WHERE $__timeFilter(at) GROUP BY trigger_kind ORDER BY requests DESC",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Net tokens saved (cg, unique)",
+      "description": "cg.saved_unique summed over the range: tokens context-guru removed, deduplicated across overlapping operations.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 8,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT sum(cg_saved_unique) AS tokens_saved FROM requests WHERE $__timeFilter(at)",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "no data"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Recent requests",
+      "description": "Click a row's event_id to download that event's full raw attributes (while it is still inside otel_logs' 7-day TTL).",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT at, event_id, producer_kind, model_sent, cache_phase, trigger_kind, cg_saved_unique, cost_amount FROM requests WHERE $__timeFilter(at) ORDER BY at DESC LIMIT 100",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "event_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Download this event (otel_logs, 7-day TTL)",
+                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ]
+}

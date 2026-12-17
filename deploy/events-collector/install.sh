@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Install the events-collector stack on a server: an OpenTelemetry Collector and ClickHouse, in
-# containers. Idempotent: safe to re-run after a change to a config file. This is a DIFFERENT
-# stack from deploy/central/ (push-based metrics) -- it carries accountant#85 structural events
-# (one record per request/ping/signal/stats), stored for research queries, not dashboards.
+# Install the events-collector stack on a server: an OpenTelemetry Collector, ClickHouse, a
+# Grafana dashboard and a small event-download service, in containers. Idempotent: safe to
+# re-run after a change to a config file. This is a DIFFERENT stack from deploy/central/
+# (push-based metrics) -- it carries accountant#85 structural events (one record per
+# request/ping/signal/stats), stored for research queries.
 #
 #   sudo ./install.sh install                       write the config, make the state, start the stack
 #   sudo ./install.sh status                         containers, table row counts, who has a token
@@ -16,10 +17,13 @@
 # its own bearer token (`token add`). The collector speaks plain HTTP; a host refuses plain http
 # to a remote address, so put TLS in front (nginx.example.conf) for any remote host.
 #
-# NOTHING here is published except the collector's OTLP port. ClickHouse sits on a private
-# container network; its HTTP/native ports are not exposed beyond loopback (a researcher reaches
-# it through their own account's client, using an ssh tunnel or a VPN/SSO front end -- see
-# README.md, "Access").
+# NOTHING here is published except the collector's OTLP port, the download service's port and
+# Grafana (loopback only, same as deploy/central/'s). ClickHouse itself sits on a private
+# container network; a researcher reaches it through their own account's client, using an ssh
+# tunnel or a VPN/SSO front end (see README.md, "Access" and "Dashboard and event download").
+# Grafana's own ClickHouse account (read-only, the curated views only) is created and kept the
+# same automatic way the collector's and the download service's accounts are -- no `account add`
+# step needed for it.
 
 set -euo pipefail
 
@@ -35,6 +39,15 @@ CLICKHOUSE_IMAGE="${CLICKHOUSE_IMAGE:-docker.io/clickhouse/clickhouse-server:25.
 # The collector's one OTLP port on the host. Change it if something else holds it. 4320 is chosen
 # to not collide with deploy/central/'s 4318 (Cortex)/4319 (context-guru) on a shared machine.
 EVENTS_PORT="${EVENTS_PORT:-4320}"
+# The download-event service's port on the host (dashboard download link, see README.md). Not
+# meant to be reached directly: nginx.example.conf's /events/download location is the real front
+# door for a remote browser.
+EVENTS_DOWNLOAD_PORT="${EVENTS_DOWNLOAD_PORT:-8124}"
+PYTHON_IMAGE="${PYTHON_IMAGE:-docker.io/python:3.12-slim}"
+GRAFANA_IMAGE="${GRAFANA_IMAGE:-docker.io/grafana/grafana:11.6.0}"
+# deploy/central/'s own Grafana uses 3001 by default; this stack's default keeps the two apart on
+# a machine that runs both.
+GRAFANA_PORT="${GRAFANA_PORT:-3002}"
 # Where the collector listens on the host. Loopback by default: a TLS front end on this host
 # forwards to it. Set to 0.0.0.0 only if the front end is on another machine.
 BIND="${BIND:-127.0.0.1}"
@@ -115,9 +128,14 @@ cmd_install() {
   ok "$OCI ($($OCI --version 2>/dev/null | head -1))"
 
   say "Configuration"
-  install -d -m0755 "$ETC" "$ETC/tokens"
+  install -d -m0755 "$ETC" "$ETC/tokens" "$ETC/grafana/dashboards" \
+    "$ETC/grafana/provisioning/datasources" "$ETC/grafana/provisioning/dashboards"
   install -m0644 "$EC_DIR/otel-collector.yml" "$ETC/otel-collector.yml"
   render_ddl "$ETC/clickhouse"
+  install -m0644 "$EC_DIR"/grafana/provisioning/datasources/*.yml "$ETC/grafana/provisioning/datasources/"
+  install -m0644 "$EC_DIR"/grafana/provisioning/dashboards/*.yml "$ETC/grafana/provisioning/dashboards/"
+  install -m0644 "$EC_DIR"/grafana/dashboards/*.json "$ETC/grafana/dashboards/"
+  install -m0644 "$EC_DIR/download-event.py" "$ETC/download-event.py"
   ok "$ETC"
 
   say "Authentication"
@@ -130,10 +148,12 @@ cmd_install() {
 
   say "State"
   install -d -m0755 "$STATE"
-  # The ClickHouse image's own entrypoint chowns its data dir; no fixed uid needed here, unlike
-  # central's prometheus/grafana (which never chown their own volumes).
+  # The ClickHouse image's own entrypoint chowns its data dir; no fixed uid needed here.
   install -d -m0755 "$STATE/clickhouse"
-  ok "$STATE/clickhouse"
+  # Grafana's image does not chown its own volume (same as deploy/central/'s): 472:0 is its
+  # own image's fixed uid/gid.
+  install -d -m0755 -o 472 -g 0 "$STATE/grafana"
+  ok "$STATE/clickhouse, $STATE/grafana"
 
   say "Network"
   $OCI network inspect "$NET" >/dev/null 2>&1 || $OCI network create "$NET" >/dev/null
@@ -142,15 +162,23 @@ cmd_install() {
   start_clickhouse
   wait_for_clickhouse
   apply_ddl
+  add_missing_indexes
   create_collector_account
   start_collector
+  create_download_account
+  start_download
+  create_grafana_account
+  start_grafana
 
   say "Next"
   echo "  sudo $0 status"
   echo "  sudo $0 token add cortex        # bearer token for the Cortex export"
   echo "  sudo $0 token add context-guru  # bearer token for the context-guru export"
   echo "  sudo $0 account add <researcher-name>"
-  echo "  Put TLS in front of $BIND:$EVENTS_PORT (nginx.example.conf)."
+  echo "  Reach the dashboard at $BIND:$GRAFANA_PORT (ssh -L, or your own VPN/SSO front end)."
+  echo "  Tunnel $BIND:$EVENTS_DOWNLOAD_PORT too, to local port 8124: the dashboard's download"
+  echo "  link is hardcoded to http://localhost:8124 (see README.md, \"Dashboard and event download\")."
+  echo "  Put TLS in front of $BIND:$EVENTS_PORT and $BIND:$EVENTS_DOWNLOAD_PORT (nginx.example.conf)."
   return_fails
 }
 
@@ -190,6 +218,27 @@ apply_ddl() {
     fi
   done
   rm -f /tmp/ec-ddl-err
+  return_fails
+}
+
+# idx_event_id (clickhouse/001_otel_logs.sql) lives inside CREATE TABLE IF NOT EXISTS, so
+# apply_ddl's re-run is a no-op for it on a server that already has otel_logs -- any install from
+# before this index existed. ADD INDEX IF NOT EXISTS makes the first statement idempotent; MATERIALIZE
+# INDEX has no IF NOT EXISTS of its own (ClickHouse's grammar refuses it -- confirmed against a real
+# 25.12 server), but re-materializing an index that is already current is itself a cheap no-op, so
+# running it unconditionally on every install, fresh or upgraded, is still safe.
+add_missing_indexes() {
+  say "Indexes"
+  if $OCI exec -i ec-clickhouse clickhouse-client --multiquery >/dev/null 2>/tmp/ec-idx-err <<'SQL'
+ALTER TABLE otel_logs ADD INDEX IF NOT EXISTS idx_event_id LogAttributes['event_id'] TYPE bloom_filter(0.01) GRANULARITY 1;
+ALTER TABLE otel_logs MATERIALIZE INDEX idx_event_id;
+SQL
+  then
+    ok "otel_logs.idx_event_id"
+  else
+    no "could not add/materialize idx_event_id: $(tail -5 /tmp/ec-idx-err)"
+  fi
+  rm -f /tmp/ec-idx-err
   return_fails
 }
 
@@ -259,6 +308,133 @@ restart_collector_if_running() {
   if $OCI inspect ec-collector >/dev/null 2>&1; then
     start_collector
     echo "  collector restarted to load the token list" >&2
+  fi
+}
+
+# The download-event service's own ClickHouse account: SELECT-only on otel_logs (never the
+# curated views, never INSERT anywhere) -- a THIRD credential, separate from both
+# events_collector (write-only) and events_researcher (the curated views only, never otel_logs).
+# Same persisted-password idiom as create_collector_account, above. SETTINGS PROFILE
+# events_download_profile caps execution time/memory/rows (clickhouse/007_access.sql); the quota
+# there is `TO NONE` for the same reason -- events_download doesn't exist yet when 007 runs, so
+# the ALTER QUOTA below attaches it here instead, once the user does exist.
+download_credentials_file() { echo "$ETC/clickhouse-download-credentials"; }
+
+create_download_account() {
+  say "Download service's ClickHouse account"
+  local f; f=$(download_credentials_file)
+  local pw
+  if [ -s "$f" ]; then
+    pw=$(cat "$f")
+    ok "reusing the existing password at $f"
+  else
+    pw=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
+    local new; new=$(mktemp "$f.XXXXXX")
+    printf '%s' "$pw" > "$new" && chmod 0600 "$new" && mv -f "$new" "$f"
+    ok "generated a new password, saved at $f"
+  fi
+  printf '%s' "CREATE USER IF NOT EXISTS events_download IDENTIFIED WITH sha256_password BY '$pw' SETTINGS PROFILE events_download_profile" \
+    | $OCI exec -i ec-clickhouse clickhouse-client
+  $OCI exec ec-clickhouse clickhouse-client --query "GRANT SELECT ON default.otel_logs TO events_download"
+  $OCI exec ec-clickhouse clickhouse-client --query "ALTER QUOTA events_download_quota TO events_download"
+  ok "events_download: SELECT on otel_logs only, capped profile and quota"
+}
+
+# The download service reads its ClickHouse password once, at start. A change needs a restart,
+# same as start_collector. download-event.py is mounted from $ETC (installed by cmd_install),
+# not $EC_DIR (the repo checkout): deploy.sh's release staging/pruning can make an $EC_DIR-sourced
+# bind mount point at a release directory that no longer exists.
+start_download() {
+  say "Download service"
+  $OCI rm -f ec-download >/dev/null 2>&1 || true
+  local envfile; envfile=$(mktemp /run/ec-download-env.XXXXXX)
+  chmod 0600 "$envfile"
+  {
+    printf 'EVENTS_DOWNLOAD_PASSWORD=%s\n' "$(cat "$(download_credentials_file)")"
+    printf 'CLICKHOUSE_URL=http://clickhouse:8123\n'
+    printf 'CLICKHOUSE_USER=events_download\n'
+  } > "$envfile"
+  if ! $OCI run -d --name ec-download --network "$NET" --restart=unless-stopped \
+    -p "$BIND:$EVENTS_DOWNLOAD_PORT:8124" --env-file "$envfile" \
+    -v "$ETC/download-event.py:/app/download-event.py:ro,Z" \
+    "$PYTHON_IMAGE" python3 /app/download-event.py >/dev/null; then
+    rm -f "$envfile"
+    no "ec-download failed to start: $OCI logs ec-download"
+    return_fails
+    exit 1
+  fi
+  rm -f "$envfile"
+  ok "ec-download on $BIND:$EVENTS_DOWNLOAD_PORT"
+}
+
+# The dashboard's own ClickHouse account: read-only, the curated views only -- events_grafana
+# (clickhouse/007_access.sql), the exact same SELECT grants any human researcher's events_researcher
+# account gets, never otel_logs or the 4 typed tables. A SEPARATE role from events_researcher, not
+# a difference in access: events_grafana carries its own quota (events_grafana_quota), so the
+# dashboard's own refresh traffic cannot starve a human researcher's query, and a human researcher
+# opening many sessions cannot starve the dashboard either. A FOURTH credential overall
+# (events_collector write-only, events_download otel_logs-only, one per human researcher, and this
+# one), kept separate from a human researcher's own account so revoking one dashboard does not
+# touch anyone's own access. Persisted the same way as the collector's and the download service's
+# passwords.
+grafana_credentials_file() { echo "$ETC/clickhouse-grafana-credentials"; }
+
+create_grafana_account() {
+  say "Dashboard's ClickHouse account"
+  local f; f=$(grafana_credentials_file)
+  local pw
+  if [ -s "$f" ]; then
+    pw=$(cat "$f")
+    ok "reusing the existing password at $f"
+  else
+    pw=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
+    local new; new=$(mktemp "$f.XXXXXX")
+    printf '%s' "$pw" > "$new" && chmod 0600 "$new" && mv -f "$new" "$f"
+    ok "generated a new password, saved at $f"
+  fi
+  printf '%s' "CREATE USER IF NOT EXISTS \`grafana\` IDENTIFIED WITH sha256_password BY '$pw' SETTINGS PROFILE events_grafana_profile" \
+    | $OCI exec -i ec-clickhouse clickhouse-client
+  $OCI exec ec-clickhouse clickhouse-client --query "GRANT events_grafana TO \`grafana\`"
+  ok "grafana: events_grafana (the curated views only, its own quota)"
+}
+
+# Same idiom as deploy/central/install.sh's own Grafana admin password: a first install seeds the
+# built-in admin with a random value that is never printed and never written down (see
+# README.md). Passed in an env FILE, not `-e`: argv is visible in /proc/<pid>/cmdline.
+start_grafana() {
+  say "Grafana"
+  local pw="${GRAFANA_ADMIN_PASSWORD:-}"
+  if [ -z "$pw" ] && [ ! -f "$STATE/grafana/grafana.db" ]; then
+    pw=$(head -c 32 /dev/urandom | base64 | tr -d '/+=')
+  fi
+  local envfile; envfile=$(mktemp /run/ec-grafana-env.XXXXXX)
+  chmod 0600 "$envfile"
+  {
+    echo "GF_SERVER_HTTP_ADDR=0.0.0.0"
+    echo "GF_AUTH_ANONYMOUS_ENABLED=false"
+    echo "GF_USERS_ALLOW_SIGN_UP=false"
+    echo "GF_ANALYTICS_REPORTING_ENABLED=false"
+    echo "GF_INSTALL_PLUGINS=grafana-clickhouse-datasource"
+    echo "EVENTS_GRAFANA_PASSWORD=$(cat "$(grafana_credentials_file)")"
+    [ -z "$pw" ] || echo "GF_SECURITY_ADMIN_PASSWORD=$pw"
+  } > "$envfile"
+  $OCI rm -f ec-grafana >/dev/null 2>&1 || true
+  if ! $OCI run -d --name ec-grafana --network "$NET" --network-alias grafana --restart=unless-stopped \
+    -p "$BIND:$GRAFANA_PORT:3000" --env-file "$envfile" \
+    -v "$ETC/grafana/provisioning:/etc/grafana/provisioning:ro,Z" \
+    -v "$ETC/grafana/dashboards:/var/lib/grafana/dashboards/events-collector:ro,Z" \
+    -v "$STATE/grafana:/var/lib/grafana:Z" \
+    "$GRAFANA_IMAGE" >/dev/null; then
+    rm -f "$envfile"
+    no "ec-grafana failed to start: $OCI logs ec-grafana"
+    return_fails
+    exit 1
+  fi
+  rm -f "$envfile"
+  ok "ec-grafana on $BIND:$GRAFANA_PORT"
+  if [ -z "${GRAFANA_ADMIN_PASSWORD:-}" ] && [ -n "$pw" ]; then
+    warn "the built-in 'admin' account has a random password that was NOT saved."
+    warn "Set your own: $OCI exec ec-grafana grafana cli admin reset-admin-password '<new>'"
   fi
 }
 
@@ -357,7 +533,7 @@ cmd_status() {
   need_root
   require_oci
   say "Containers"
-  for c in ec-collector ec-clickhouse; do
+  for c in ec-collector ec-clickhouse ec-download ec-grafana; do
     if [ "$($OCI inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ]; then ok "$c running"; else no "$c is not running: $OCI logs $c"; fi
   done
 
@@ -470,7 +646,7 @@ cmd_nginx() {
 cmd_remove() {
   need_root
   require_oci
-  for c in ec-collector ec-clickhouse; do $OCI rm -f "$c" >/dev/null 2>&1 || true; done
+  for c in ec-collector ec-clickhouse ec-download ec-grafana; do $OCI rm -f "$c" >/dev/null 2>&1 || true; done
   $OCI network rm "$NET" >/dev/null 2>&1 || true
   ok "containers dropped. The data in $STATE and the config in $ETC are kept."
 }
