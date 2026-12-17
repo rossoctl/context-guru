@@ -68,3 +68,14 @@ Researchers query only the curated views (`requests`, `pings`, `signals`, etc.),
 or the typed tables directly, through a read-only account with a query quota. No new field leaves
 the machine that this row did not already describe; this entry only records where the same fields
 are kept and for how long.
+
+The committed dashboard and its download link (`deploy/events-collector/grafana/`,
+`download-event.py`, rossoctl/context-guru#1776, 2026-12-17) are two new internal READ paths onto
+this same already-described data, not a new field leaving a client machine — `kind: metadata` and
+the `off`/`metadata_only`/`everything` lines above are unchanged. The dashboard's own ClickHouse
+account (`grafana`, role `events_grafana`) reaches the same curated views a human researcher's
+own account does, nothing more. The download link's own account (`events_download`) is the one
+place besides the collector itself that reads `otel_logs`'s raw attributes, reachable only by
+whoever already holds a specific `event_id` — this row's own description of what each field is
+and when it leaves the machine still applies; only where it can now be READ, inside this stack,
+has grown by these two accounts.
