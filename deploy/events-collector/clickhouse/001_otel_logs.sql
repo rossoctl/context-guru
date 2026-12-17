@@ -29,7 +29,11 @@ CREATE TABLE IF NOT EXISTS otel_logs
 
     INDEX idx_event_name EventName TYPE set(10) GRANULARITY 4,
     INDEX idx_res_attr_key mapKeys(ResourceAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
-    INDEX idx_log_attr_key mapKeys(LogAttributes) TYPE bloom_filter(0.01) GRANULARITY 1
+    INDEX idx_log_attr_key mapKeys(LogAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    -- download-event.py's own lookup needs this: idx_log_attr_key only prunes on attribute
+    -- NAMES (mapKeys), not this VALUE, so a lookup by event_id without this index scans the
+    -- whole 7-day table.
+    INDEX idx_event_id LogAttributes['event_id'] TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toDate(Timestamp)

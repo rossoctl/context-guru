@@ -46,7 +46,7 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `dev-grafana-account.sql`, `dev-download-account.sql` | Dev-only: same idiom as `dev-collector-account.sql`, for the dashboard's and the download service's own ClickHouse accounts. |
 | `grafana/gen_dashboards.py`, `grafana/dashboards/events-overview.json` | Generates (and checks) the committed dashboard. Never hand-edit the JSON. |
 | `grafana/provisioning/` | Grafana's datasource (ClickHouse) and dashboard-provider config, auto-loaded on startup. |
-| `download-event.py` | Small stdlib-only HTTP server: the dashboard's "download this event" link. See "Dashboard and event download". |
+| `download-event.py`, `download-event_test.py` | Small stdlib-only HTTP server: the dashboard's "download this event" link, and its functional tests. See "Dashboard and event download". |
 
 ## What is stored
 
@@ -140,11 +140,12 @@ its own named token, shown exactly once at creation.
    instance's quota budget can serve.
 4. ClickHouse itself sits on a private container network; a researcher reaches it through an ssh
    tunnel or your own VPN/SSO front end -- this stack ships no public ClickHouse port.
-5. The dashboard's own ClickHouse account (`grafana`) and the download service's own account
-   (`events_download`) are TWO MORE credentials, created automatically at install time, never
-   handed to a researcher and never usable as a researcher's own login. See "Dashboard and event
-   download", below, for what each is allowed to read and why they are kept apart from each other
-   and from a human researcher's own account.
+5. The dashboard's own ClickHouse account (`grafana`, role `events_grafana`) and the download
+   service's own account (`events_download`) are TWO MORE credentials, created automatically at
+   install time, never handed to a researcher and never usable as a researcher's own login. See
+   "Dashboard and event download", below, for what each is allowed to read, their own settings
+   profiles and quotas, and why they are kept apart from each other and from a human researcher's
+   own account.
 
 A researcher connects with any ClickHouse client: `clickhouse-client`, DataGrip, DBeaver, or
 `clickhouse-connect` from Python (pandas/Polars) -- or the committed Grafana dashboard, for the
@@ -165,25 +166,63 @@ JSON. `grafana/provisioning/dashboards/events.yml` sets `allowUiUpdates: false` 
 edited in Grafana's own UI is overwritten on the next deploy; the files are the source of truth.
 
 Every panel queries the `requests` curated view, through the dashboard's OWN ClickHouse account
-(`grafana`, created automatically at install time). That account carries the exact same
-`events_researcher` role every human researcher's account gets -- `SELECT` on the curated views
-only, same as "Access" above -- so the dashboard can see nothing a researcher's own account
-cannot. It carries a DIFFERENT settings profile, `events_grafana_profile`
-(`clickhouse/007_access.sql`): confirmed live that the Grafana ClickHouse plugin sends a
-per-query `max_execution_time` setting on every connection check, and `events_researcher_profile`'s
-`readonly = 1` refuses ANY settings change in a query, even one that matches the profile's own
-value. `events_grafana_profile` uses `readonly = 2` instead (still refuses every DDL/DML
-statement; it additionally allows a query to set its own session settings) -- a separate profile,
-not a change to `events_researcher_profile`, since no human researcher's own tool has needed this.
+(`grafana`, created automatically at install time). That account carries `events_grafana`
+(`clickhouse/007_access.sql`): the exact same `SELECT` grants `events_researcher` has, byte for
+byte, so the dashboard can see nothing a researcher's own account cannot -- but a SEPARATE role,
+not `events_researcher` itself, with its own quota (`events_grafana_quota`, 3000 queries/hour).
+Reusing `events_researcher`'s shared, role-wide `events_researcher_quota` (200/hour, no `KEYED BY`
+-- ClickHouse's default key type `NONE` means one counter shared by every account carrying the
+role) was tried first and confirmed live to fail: the dashboard's own `30s` refresh across 5
+panels is 600 queries/hour from one open browser tab alone, which burns the shared 200/hour
+bucket in about 20 minutes and then starves every human researcher's own query too. The account
+also carries a DIFFERENT settings profile, `events_grafana_profile`: confirmed live that the
+Grafana ClickHouse plugin sends a per-query `max_execution_time` setting on every connection
+check, and `events_researcher_profile`'s `readonly = 1` refuses ANY settings change in a query,
+even one that matches the profile's own value. `events_grafana_profile` uses `readonly = 2`
+instead (still refuses every DDL/DML statement; it additionally allows a query to set its own
+session settings) -- a separate profile, not a change to `events_researcher_profile`, since no
+human researcher's own tool has needed this.
 
 **Downloading one event.** The "Recent requests" panel's `event_id` column carries a link to
 `download-event.py`, a small stdlib-only HTTP server with its OWN, third ClickHouse account
 (`events_download`): `SELECT` on `otel_logs` ONLY, the landing table's raw attributes -- the one
-thing `events_researcher` is explicitly never granted (see "Access", point 1). Nothing else on
-this stack, besides the collector itself, can read `otel_logs`'s raw attributes. The link never
-carries a ClickHouse credential: `download-event.py` holds one, server-side, and the browser only
-ever sees `/events/download?id=<event_id>`, answered with `Content-Disposition: attachment` so
-the browser downloads rather than renders it.
+thing `events_researcher`/`events_grafana` are explicitly never granted (see "Access", point 1).
+Nothing else on this stack, besides the collector itself, can read `otel_logs`'s raw attributes.
+`events_download` carries its own capped settings profile (`events_download_profile`:
+`max_result_rows = 1`, since the query always asks for exactly one row by construction) and its
+own quota (`events_download_quota`, 500 queries/hour -- a judgement-call abuse ceiling for a
+single internal service account, not derived from a measured usage figure). `otel_logs` also
+carries a dedicated secondary index on this lookup (`idx_event_id` in
+`clickhouse/001_otel_logs.sql`, a bloom filter on the `event_id` VALUE, not just attribute names
+the way the table's other map indexes are) -- without it, every download click scans the whole
+7-day table. The link never carries a ClickHouse credential: `download-event.py` holds one,
+server-side, and the browser only ever sees `/events/download?id=<event_id>`, answered with
+`Content-Disposition: attachment` so the browser downloads rather than renders it.
+
+The download link is an ABSOLUTE url, `http://localhost:8124/events/download?id=<event_id>` --
+`download-event.py`'s own default port, hardcoded into the committed dashboard JSON. It is
+deliberately NOT root-relative: a root-relative link resolves against the dashboard's own origin
+(Grafana's), a different port from `download-event.py`'s, and 404s there -- confirmed live, this
+was the shape of the bug in an earlier version of this dashboard. In production, reach BOTH ports
+with one ssh tunnel command, alongside the `$GRAFANA_PORT` tunnel for the dashboard itself:
+
+```
+ssh -L 3002:localhost:$GRAFANA_PORT -L 8124:localhost:$EVENTS_DOWNLOAD_PORT alice@events-host
+```
+
+**Known limitation:** if you change `EVENTS_DOWNLOAD_PORT` away from its default (8124) in
+`install.sh`, the committed dashboard's download link still points at `localhost:8124` -- it is
+not templated per-deployment. Keep `EVENTS_DOWNLOAD_PORT` at its default, or tunnel the real port
+to local `8124` to match the link, until a later change makes this configurable.
+
+**Who the download link trusts.** `download-event.py` checks no caller identity at all -- the
+`event_id` in the URL is the only thing it checks. This is deliberate, not an oversight: an
+`event_id` (events.md §6.1) is a random 128-bit value, effectively a capability, the same
+security model as an unlisted document link -- not independently guessable or enumerable from
+outside, and only ever learned by something that already has `events_researcher`-or-stronger
+access to the `requests` view. The account/index limits above (profile, quota, index) and
+`nginx.example.conf`'s rate limit on `/events/download` are defence in depth on top of that
+model, not a substitute for it; this endpoint has no separate login of its own.
 
 The download link works only while the event is still inside `otel_logs`'s 7-day TTL (see "What is
 stored", above, and the "What is lost when something fails" table, below) -- an older `event_id`
@@ -212,6 +251,7 @@ belt-and-braces against the same class of bug either guard alone would catch.
 | Allowlist/view agreement | `python3 clickhouse/check_allowlist.py` | Every `LogAttributes[...]` key the SQL reads matches `otel-collector.yml`'s E3 allowlist regex -- the two layers cannot silently drift apart. |
 | Dashboard JSON is current | `python3 grafana/gen_dashboards.py --check` | The committed dashboard matches what the generator makes from its own source. |
 | Download service parses | `python3 -m py_compile download-event.py` | The script is at least syntactically valid Python. |
+| Download service behaves | `python3 -m unittest deploy/events-collector/download-event_test.py` | The 400/404/502/200 outcomes, the `Content-Disposition` header, and that the ClickHouse query uses `param_id` rather than string-formatting the id in. |
 
 ## Not built yet
 

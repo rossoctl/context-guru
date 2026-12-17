@@ -201,7 +201,7 @@
                 "value": [
                   {
                     "title": "Download this event (otel_logs, 7-day TTL)",
-                    "url": "/events/download?id=${__value.raw}",
+                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
                     "targetBlank": true
                   }
                 ]

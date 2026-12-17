@@ -72,15 +72,25 @@ def stat(pid: int, title: str, sql: str, x: int, y: int, w: int = 8, h: int = 8,
                  extra={"fieldConfig": {"defaults": {"unit": unit, "noValue": "no data"}}})
 
 
+# download-event.py's own default port (compose.yaml's and install.sh's EVENTS_DOWNLOAD_PORT
+# default). The link below MUST be absolute, not root-relative: a root-relative url resolves
+# against the dashboard's own origin (Grafana's), a different port/host than download-event.py's,
+# and 404s there. Hardcoding this port means the link only works as committed when an operator
+# leaves EVENTS_DOWNLOAD_PORT at its default -- see README.md, "Dashboard and event download", for
+# the second ssh-tunnel leg production needs and this known limitation if that port is changed.
+DOWNLOAD_PORT = 8124
+
+
 def download_link() -> dict:
     """A data link on the `event_id` column: GET /events/download?id=<event_id>, proxied by
     download-event.py (never a direct link to ClickHouse -- see README.md). ${__value.raw} is the
-    clicked cell's own value, so the link always names the row it was opened from."""
+    clicked cell's own value, so the link always names the row it was opened from. The url is
+    absolute (http://localhost:<DOWNLOAD_PORT>/...) -- see that constant's comment for why."""
     return {
         "matcher": {"id": "byName", "options": "event_id"},
         "properties": [{"id": "links", "value": [{
             "title": "Download this event (otel_logs, 7-day TTL)",
-            "url": "/events/download?id=${__value.raw}",
+            "url": f"http://localhost:{DOWNLOAD_PORT}/events/download?id=${{__value.raw}}",
             "targetBlank": True,
         }]}],
     }

@@ -34,7 +34,10 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+# \Z, not $: Python's $ matches just before a trailing \n too, so an id sent with one would
+# wrongly pass this shape check (harmless today since the query is parameterized and no row would
+# match it, but the docstring above claims this check is exact).
+EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
 
 QUERY = (
     "SELECT Timestamp, EventName, ResourceAttributes, LogAttributes FROM otel_logs "
@@ -96,7 +99,9 @@ def make_handler(cfg: Config):
                 return
             try:
                 row = fetch_event(cfg, event_id)
-            except (urllib.error.URLError, TimeoutError):
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                # JSONDecodeError too: a malformed/truncated 200 body from ClickHouse must not
+                # kill the handler thread with a raw traceback instead of the documented 502.
                 self._error(502, "ClickHouse is not reachable")
                 return
             if row is None:

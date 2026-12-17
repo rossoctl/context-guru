@@ -135,6 +135,7 @@ cmd_install() {
   install -m0644 "$EC_DIR"/grafana/provisioning/datasources/*.yml "$ETC/grafana/provisioning/datasources/"
   install -m0644 "$EC_DIR"/grafana/provisioning/dashboards/*.yml "$ETC/grafana/provisioning/dashboards/"
   install -m0644 "$EC_DIR"/grafana/dashboards/*.json "$ETC/grafana/dashboards/"
+  install -m0644 "$EC_DIR/download-event.py" "$ETC/download-event.py"
   ok "$ETC"
 
   say "Authentication"
@@ -173,7 +174,9 @@ cmd_install() {
   echo "  sudo $0 token add cortex        # bearer token for the Cortex export"
   echo "  sudo $0 token add context-guru  # bearer token for the context-guru export"
   echo "  sudo $0 account add <researcher-name>"
-  echo "  Reach the dashboard at 127.0.0.1:$GRAFANA_PORT (ssh -L, or your own VPN/SSO front end)."
+  echo "  Reach the dashboard at $BIND:$GRAFANA_PORT (ssh -L, or your own VPN/SSO front end)."
+  echo "  Tunnel $BIND:$EVENTS_DOWNLOAD_PORT too, to local port 8124: the dashboard's download"
+  echo "  link is hardcoded to http://localhost:8124 (see README.md, \"Dashboard and event download\")."
   echo "  Put TLS in front of $BIND:$EVENTS_PORT and $BIND:$EVENTS_DOWNLOAD_PORT (nginx.example.conf)."
   return_fails
 }
@@ -289,7 +292,10 @@ restart_collector_if_running() {
 # The download-event service's own ClickHouse account: SELECT-only on otel_logs (never the
 # curated views, never INSERT anywhere) -- a THIRD credential, separate from both
 # events_collector (write-only) and events_researcher (the curated views only, never otel_logs).
-# Same persisted-password idiom as create_collector_account, above.
+# Same persisted-password idiom as create_collector_account, above. SETTINGS PROFILE
+# events_download_profile caps execution time/memory/rows (clickhouse/007_access.sql); the quota
+# there is `TO NONE` for the same reason -- events_download doesn't exist yet when 007 runs, so
+# the ALTER QUOTA below attaches it here instead, once the user does exist.
 download_credentials_file() { echo "$ETC/clickhouse-download-credentials"; }
 
 create_download_account() {
@@ -305,14 +311,17 @@ create_download_account() {
     printf '%s' "$pw" > "$new" && chmod 0600 "$new" && mv -f "$new" "$f"
     ok "generated a new password, saved at $f"
   fi
-  printf '%s' "CREATE USER IF NOT EXISTS events_download IDENTIFIED WITH sha256_password BY '$pw'" \
+  printf '%s' "CREATE USER IF NOT EXISTS events_download IDENTIFIED WITH sha256_password BY '$pw' SETTINGS PROFILE events_download_profile" \
     | $OCI exec -i ec-clickhouse clickhouse-client
   $OCI exec ec-clickhouse clickhouse-client --query "GRANT SELECT ON default.otel_logs TO events_download"
-  ok "events_download: SELECT on otel_logs only"
+  $OCI exec ec-clickhouse clickhouse-client --query "ALTER QUOTA events_download_quota TO events_download"
+  ok "events_download: SELECT on otel_logs only, capped profile and quota"
 }
 
 # The download service reads its ClickHouse password once, at start. A change needs a restart,
-# same as start_collector.
+# same as start_collector. download-event.py is mounted from $ETC (installed by cmd_install),
+# not $EC_DIR (the repo checkout): deploy.sh's release staging/pruning can make an $EC_DIR-sourced
+# bind mount point at a release directory that no longer exists.
 start_download() {
   say "Download service"
   $OCI rm -f ec-download >/dev/null 2>&1 || true
@@ -325,7 +334,7 @@ start_download() {
   } > "$envfile"
   if ! $OCI run -d --name ec-download --network "$NET" --restart=unless-stopped \
     -p "$BIND:$EVENTS_DOWNLOAD_PORT:8124" --env-file "$envfile" \
-    -v "$EC_DIR/download-event.py:/app/download-event.py:ro,Z" \
+    -v "$ETC/download-event.py:/app/download-event.py:ro,Z" \
     "$PYTHON_IMAGE" python3 /app/download-event.py >/dev/null; then
     rm -f "$envfile"
     no "ec-download failed to start: $OCI logs ec-download"
@@ -336,19 +345,16 @@ start_download() {
   ok "ec-download on $BIND:$EVENTS_DOWNLOAD_PORT"
 }
 
-restart_download_if_running() {
-  if $OCI inspect ec-download >/dev/null 2>&1; then
-    start_download
-    echo "  download service restarted" >&2
-  fi
-}
-
-# The dashboard's own ClickHouse account: read-only, the curated views only -- events_researcher
-# (clickhouse/007_access.sql), the SAME grant any human researcher's account gets, never
-# otel_logs or the 4 typed tables. A FOURTH credential (events_collector write-only,
-# events_download otel_logs-only, one per human researcher, and this one), kept separate from a
-# human researcher's own account so revoking one dashboard does not touch anyone's own access.
-# Persisted the same way as the collector's and the download service's passwords.
+# The dashboard's own ClickHouse account: read-only, the curated views only -- events_grafana
+# (clickhouse/007_access.sql), the exact same SELECT grants any human researcher's events_researcher
+# account gets, never otel_logs or the 4 typed tables. A SEPARATE role from events_researcher, not
+# a difference in access: events_grafana carries its own quota (events_grafana_quota), so the
+# dashboard's own refresh traffic cannot starve a human researcher's query, and a human researcher
+# opening many sessions cannot starve the dashboard either. A FOURTH credential overall
+# (events_collector write-only, events_download otel_logs-only, one per human researcher, and this
+# one), kept separate from a human researcher's own account so revoking one dashboard does not
+# touch anyone's own access. Persisted the same way as the collector's and the download service's
+# passwords.
 grafana_credentials_file() { echo "$ETC/clickhouse-grafana-credentials"; }
 
 create_grafana_account() {
@@ -366,8 +372,8 @@ create_grafana_account() {
   fi
   printf '%s' "CREATE USER IF NOT EXISTS \`grafana\` IDENTIFIED WITH sha256_password BY '$pw' SETTINGS PROFILE events_grafana_profile" \
     | $OCI exec -i ec-clickhouse clickhouse-client
-  $OCI exec ec-clickhouse clickhouse-client --query "GRANT events_researcher TO \`grafana\`"
-  ok "grafana: events_researcher (the curated views only)"
+  $OCI exec ec-clickhouse clickhouse-client --query "GRANT events_grafana TO \`grafana\`"
+  ok "grafana: events_grafana (the curated views only, its own quota)"
 }
 
 # Same idiom as deploy/central/install.sh's own Grafana admin password: a first install seeds the

@@ -10,5 +10,12 @@
 -- cannot read otel_logs at all, clickhouse/007_access.sql), and no researcher account is ever
 -- granted this. download-event.py is the only thing besides the collector itself that may read
 -- otel_logs' raw attributes; see README.md, "Dashboard and event download".
-CREATE USER IF NOT EXISTS events_download IDENTIFIED WITH sha256_password BY 'dev-only-not-a-secret-download-password';
+--
+-- SETTINGS PROFILE events_download_profile caps execution time/memory/rows. The ALTER QUOTA
+-- line attaches events_download_quota: that quota is `TO NONE` in 007_access.sql because
+-- events_download doesn't exist yet when that DDL runs -- this file (and install.sh's
+-- create_download_account, for production) attaches it afterwards instead.
+CREATE USER IF NOT EXISTS events_download IDENTIFIED WITH sha256_password BY 'dev-only-not-a-secret-download-password'
+    SETTINGS PROFILE events_download_profile;
 GRANT SELECT ON default.otel_logs TO events_download;
+ALTER QUOTA events_download_quota TO events_download;
