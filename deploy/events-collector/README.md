@@ -3,11 +3,14 @@
 This folder holds the server side of the structural-events spec (`docs/events/events.md` in
 `rossoctl/accountant`, accountant#85/#150 Phase 4). Both hosts (Cortex and context-guru) export
 their `accountant.request`/`.ping`/`.signal`/`.stats` events here, over OTLP/HTTP, to one shared
-database. A researcher queries ClickHouse directly; there is no dashboard layer.
+database. A researcher queries ClickHouse directly, with any client, or uses the committed
+Grafana dashboard for the common charts (see "Dashboard and event download", below).
 
-This is a DIFFERENT stack from `deploy/central/` (the push-based metrics/dashboards stack): no
-Prometheus, no Alertmanager, no Grafana. `deploy/central/` carries aggregate counters for
-operational dashboards; this carries one structured record per event, for research queries.
+This is a DIFFERENT stack from `deploy/central/` (the push-based metrics/dashboards stack):
+different Prometheus-vs-ClickHouse storage, a different Grafana instance and a different
+dashboard. `deploy/central/` carries aggregate counters for operational dashboards; this carries
+one structured record per event, for research queries -- the dashboard here is one view onto that
+same per-event data, not a replacement for querying it directly.
 
 ClickHouse must be **25.12 or newer** (`install.sh`/`compose.yaml` pin `25.12`): the typed tables'
 `nullable_serialization_version = 'allow_sparse'` setting (events.md §9.1) does not exist before
@@ -38,8 +41,12 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `compose.yaml` | The whole stack on one machine, for development. |
 | `install.sh` | Installs the stack on a server (also `status`, `token`, `account`, `nginx`, `remove`). |
 | `deploy.sh` | Runs `install.sh` on the server from your laptop, over ssh. |
-| `nginx.example.conf`, `events-proxy.inc` | The TLS front end. |
+| `nginx.example.conf`, `events-proxy.inc` | The TLS front end: the OTLP ingest path, `/events/download`. |
 | `dev-collector-account.sql` | Dev-only: creates the collector's write-only ClickHouse account with a fixed, published password, for `compose.yaml`. Production generates a real one at install time (`install.sh`). |
+| `dev-grafana-account.sql`, `dev-download-account.sql` | Dev-only: same idiom as `dev-collector-account.sql`, for the dashboard's and the download service's own ClickHouse accounts. |
+| `grafana/gen_dashboards.py`, `grafana/dashboards/events-overview.json` | Generates (and checks) the committed dashboard. Never hand-edit the JSON. |
+| `grafana/provisioning/` | Grafana's datasource (ClickHouse) and dashboard-provider config, auto-loaded on startup. |
+| `download-event.py` | Small stdlib-only HTTP server: the dashboard's "download this event" link. See "Dashboard and event download". |
 
 ## What is stored
 
@@ -133,10 +140,57 @@ its own named token, shown exactly once at creation.
    instance's quota budget can serve.
 4. ClickHouse itself sits on a private container network; a researcher reaches it through an ssh
    tunnel or your own VPN/SSO front end -- this stack ships no public ClickHouse port.
+5. The dashboard's own ClickHouse account (`grafana`) and the download service's own account
+   (`events_download`) are TWO MORE credentials, created automatically at install time, never
+   handed to a researcher and never usable as a researcher's own login. See "Dashboard and event
+   download", below, for what each is allowed to read and why they are kept apart from each other
+   and from a human researcher's own account.
 
 A researcher connects with any ClickHouse client: `clickhouse-client`, DataGrip, DBeaver, or
-`clickhouse-connect` from Python (pandas/Polars). There is no bundled dashboard tool here (see
-"What is stored" above for why that's by design, not a gap).
+`clickhouse-connect` from Python (pandas/Polars) -- or the committed Grafana dashboard, for the
+common charts.
+
+## Dashboard and event download
+
+A Grafana dashboard ("Events collector -- overview") is committed here: request volume, cache
+phase, trigger kind, net tokens saved, and a table of recent requests. Dev: `http://localhost:3002`
+(`compose.yaml`'s `GRAFANA_PORT`). Production: behind the TLS front end, the same way a researcher
+reaches ClickHouse (ssh tunnel or your own VPN/SSO) -- `install.sh install` starts Grafana on
+`$BIND:$GRAFANA_PORT` (loopback by default), it is not put behind `nginx.example.conf` by this
+repo.
+
+The dashboard JSON is generated (`grafana/gen_dashboards.py`), never hand-edited, the same reason
+`deploy/central/grafana/gen_dashboards.py` is: a wrong query looks exactly like a right one in raw
+JSON. `grafana/provisioning/dashboards/events.yml` sets `allowUiUpdates: false` -- a dashboard
+edited in Grafana's own UI is overwritten on the next deploy; the files are the source of truth.
+
+Every panel queries the `requests` curated view, through the dashboard's OWN ClickHouse account
+(`grafana`, created automatically at install time). That account carries the exact same
+`events_researcher` role every human researcher's account gets -- `SELECT` on the curated views
+only, same as "Access" above -- so the dashboard can see nothing a researcher's own account
+cannot. It carries a DIFFERENT settings profile, `events_grafana_profile`
+(`clickhouse/007_access.sql`): confirmed live that the Grafana ClickHouse plugin sends a
+per-query `max_execution_time` setting on every connection check, and `events_researcher_profile`'s
+`readonly = 1` refuses ANY settings change in a query, even one that matches the profile's own
+value. `events_grafana_profile` uses `readonly = 2` instead (still refuses every DDL/DML
+statement; it additionally allows a query to set its own session settings) -- a separate profile,
+not a change to `events_researcher_profile`, since no human researcher's own tool has needed this.
+
+**Downloading one event.** The "Recent requests" panel's `event_id` column carries a link to
+`download-event.py`, a small stdlib-only HTTP server with its OWN, third ClickHouse account
+(`events_download`): `SELECT` on `otel_logs` ONLY, the landing table's raw attributes -- the one
+thing `events_researcher` is explicitly never granted (see "Access", point 1). Nothing else on
+this stack, besides the collector itself, can read `otel_logs`'s raw attributes. The link never
+carries a ClickHouse credential: `download-event.py` holds one, server-side, and the browser only
+ever sees `/events/download?id=<event_id>`, answered with `Content-Disposition: attachment` so
+the browser downloads rather than renders it.
+
+The download link works only while the event is still inside `otel_logs`'s 7-day TTL (see "What is
+stored", above, and the "What is lost when something fails" table, below) -- an older `event_id`
+gives a 404, same as one that was never real. A malformed id (not a 32-character hex string) never
+reaches ClickHouse at all: `download-event.py` rejects it with a 400 first, and the query itself is
+parameterized (ClickHouse HTTP's own `{id:String}`/`param_id`), never string-formatted SQL,
+belt-and-braces against the same class of bug either guard alone would catch.
 
 ## What is lost when something fails
 
@@ -145,6 +199,7 @@ A researcher connects with any ClickHouse client: `clickhouse-client`, DataGrip,
 | Collector down for a while | A host's own export queue is in-memory only (events.md §9, non-goal 4: no disk spool). An export that fails while the collector is down is lost; `producer.seq` surfaces the resulting gap (see the `gaps` view) so a researcher can see it happened, rather than silently undercounting. |
 | ClickHouse down for a while | The collector's own retry (`retry_on_failure` in `otel-collector.yml`) holds exports in memory for a bounded time and retries; a longer outage still loses whatever didn't fit in that window. |
 | A host restarts mid-session | `producer.run_id` changes; `producer.seq` restarts at 0 for the new run. No event is corrupted, but a researcher correlating across the restart needs both run ids. |
+| An `event_id` is older than `otel_logs`' 7-day TTL | The download link gives a 404. The event's typed columns are still in the 4 typed tables (180-day default) and the curated views -- only the raw, full-attribute download is gone. |
 
 ## Tests
 
@@ -155,6 +210,8 @@ A researcher connects with any ClickHouse client: `clickhouse-client`, DataGrip,
 | Shell lint | `shellcheck -x install.sh deploy.sh` | No obvious shell bugs. |
 | DDL applies | `docker compose -f compose.yaml up -d`, then check `clickhouse-client --query 'SHOW TABLES'` | The schema in `clickhouse/*.sql` applies cleanly end to end. |
 | Allowlist/view agreement | `python3 clickhouse/check_allowlist.py` | Every `LogAttributes[...]` key the SQL reads matches `otel-collector.yml`'s E3 allowlist regex -- the two layers cannot silently drift apart. |
+| Dashboard JSON is current | `python3 grafana/gen_dashboards.py --check` | The committed dashboard matches what the generator makes from its own source. |
+| Download service parses | `python3 -m py_compile download-event.py` | The script is at least syntactically valid Python. |
 
 ## Not built yet
 
@@ -195,5 +252,7 @@ A researcher connects with any ClickHouse client: `clickhouse-client`, DataGrip,
   automated migration path yet.
 - **A read replica for researcher load.** §9.1 allows one; none is wired here. Add it the same way
   as any other ClickHouse read-replica setup once load data says it's needed.
-- **Dashboards.** By design (see `deploy/central/` for that). A researcher wanting a chart points
-  Grafana or Superset at this same ClickHouse instance themselves (events.md §9.1, "Clients").
+- **A Superset (or any second BI tool) integration.** Only Grafana is committed. A researcher
+  wanting a different tool points it at this same ClickHouse instance themselves, with their own
+  account (events.md §9.1, "Clients") -- the same way a researcher could always do, dashboard or
+  not.
