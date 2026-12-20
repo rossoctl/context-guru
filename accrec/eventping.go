@@ -8,14 +8,18 @@ import (
 	"github.com/rossoctl/context-guru/components"
 )
 
-// BuildPing fills events.Ping from a components.KeepAliveReport
-// (docs/accountant/events-integration-plan.md, Sub-plan C3). Every KeepAliveEmitter.KeepAlivePing
-// call today is for an attempted ping — sent (keepalive/keeper.go's record1, keepalive/manual.go),
-// failed by timeout (keeper.go's recordTimedOut), or a sweep-question substitute
-// (keepalive/substitute.go) — never a decision to refuse a ping without attempting one, which has
-// no call site yet. So this never reports outcome "refused": a known, documented gap, not a
-// silent one.
-func BuildPing(r components.KeepAliveReport) events.Ping {
+// PingFields builds the events.PingHostFields of a keeper report: the ping kind, outcome, index,
+// status, latency and cost (docs/accountant/events-integration-plan.md, Sub-plan C3). BuildPing
+// calls this for the context-guru proxy's own report. A host whose Ping.Ping or Window differs
+// from BuildPing's (Cortex's pingEmitter, core/plugins/contextguru/ping.go, builds its own
+// accountant.Ping because its thread and upstream come from its own accounting, not the report)
+// calls PingFields directly, so the §6.10 fields it fills match the proxy's exactly, with no
+// second copy of this mapping to drift from it. Every KeepAliveEmitter.KeepAlivePing call today is
+// for an attempted ping — sent (keepalive/keeper.go's record1, keepalive/manual.go), failed by
+// timeout (keeper.go's recordTimedOut), or a sweep-question substitute (keepalive/substitute.go)
+// — never a decision to refuse a ping without attempting one, which has no call site yet. So this
+// never reports outcome "refused": a known, documented gap, not a silent one.
+func PingFields(r components.KeepAliveReport) events.PingHostFields {
 	kind := "plain"
 	switch {
 	case r.Manual:
@@ -27,14 +31,6 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 	outcome := "sent"
 	if r.TimedOut || (r.Status != 0 && (r.Status < 200 || r.Status >= 300)) {
 		outcome = "failed"
-	}
-
-	// 0 unless OneHour, the same rule accrec's own pingOf uses: the ping renews the entry at
-	// whatever tier its markers set, not a fixed 5m, and the events module does not encode
-	// Ping.TTL today (Emitter.Ping never reads it), so this value is otherwise inert.
-	var ttl time.Duration
-	if r.OneHour {
-		ttl = time.Hour
 	}
 
 	fields := events.PingHostFields{Kind: kind, Outcome: outcome}
@@ -58,6 +54,19 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 		fields.Cost = &cost
 		fields.Currency = "usd"
 	}
+	return fields
+}
+
+// BuildPing fills events.Ping from a components.KeepAliveReport
+// (docs/accountant/events-integration-plan.md, Sub-plan C3).
+func BuildPing(r components.KeepAliveReport) events.Ping {
+	// 0 unless OneHour, the same rule accrec's own pingOf uses: the ping renews the entry at
+	// whatever tier its markers set, not a fixed 5m, and the events module does not encode
+	// Ping.TTL today (Emitter.Ping never reads it), so this value is otherwise inert.
+	var ttl time.Duration
+	if r.OneHour {
+		ttl = time.Hour
+	}
 
 	return events.Ping{
 		Ping: accountant.Ping{
@@ -74,7 +83,7 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 		Window: accountant.PingWindowID(r.Thread, r.Window),
 		Host: events.PingHostFacts{
 			Identity: events.IdentityFacts{TenantHash: r.Tenant},
-			Fields:   fields,
+			Fields:   PingFields(r),
 		},
 	}
 }
