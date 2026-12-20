@@ -434,6 +434,15 @@ func (c *capture) noteCGKeeperFacts(keeper *keepalive.Keeper, in cgevents.KAInpu
 // Applied=true. Without this correction, a request that panicked in one of those later steps
 // would still report cg.applied=true even though the original, uncompacted body is what actually
 // went upstream. Nil-safe, and a no-op when noteCGEngineFacts never ran.
+//
+// This only corrects Applied/FallbackReason, not the savings figures (cg.saved_gross and the
+// rest) noteCGEngineFacts already set from the real run that happened before the panic -- unlike
+// apply.BodyOpts' own panic path, where the whole Trace is reset to its zero value, zeroing those
+// figures along with everything else. The two paths read differently on purpose: this one's
+// figures describe what the pipeline decided before the later stage panicked, not what reached
+// the wire (accDrop, called right after this, drops the record's own saving entirely, so no
+// saving is double-booked). A reader of cg.saved_gross alongside cg.applied=false on this path
+// should read it as "the pipeline's decision", not "the outcome".
 func (c *capture) noteCGPanic() {
 	defer c.timed("noteCGPanic")()
 	if c == nil || c.cg == nil {

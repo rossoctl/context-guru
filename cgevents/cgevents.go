@@ -322,10 +322,15 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 		// sweep_false_ref_warm is the warm SHARE of sweep_false_ref (extract_sweep_apply.go:786-789
 		// fires it only inside the sweep_false_ref block), so once sweep_false_ref itself feeds
 		// ReferencedLater instead of FalseRef, false_ref_warm has no matching total to be a share
-		// of either. Reporting these as absent (0, since SweepFacts.FalseRef/FalseRefWarm are plain
-		// int, not pointers, there is no other "no data" encoding available) is more honest than
-		// inventing a value from an unrelated counter. A future accountant spec change could add a
-		// distinct post-apply false_ref counter; until then, leave these unset.
+		// of either. SweepFacts.FalseRef/FalseRefWarm are plain int, not pointers, so there is no
+		// "not measured" encoding available: the accountant encoder sends 0 on the wire, the same
+		// bytes a real zero count would send, not an omitted attribute. A researcher reading the
+		// record cannot tell the two apart. Reporting 0 here is still more honest than inventing a
+		// value from an unrelated counter, but it is an approximation of "absent", not the real
+		// thing. A future accountant spec change could add a distinct post-apply false_ref counter
+		// and, if the distinction matters, a pointer type that can encode real absence; until then,
+		// leave these unset and read 0 on the wire as "no engine signal for this", not "measured
+		// zero".
 		sf := &events.SweepFacts{
 			AppliedCold:     ev["sweep_applied_cold"],
 			AppliedWarm:     ev["sweep_applied_warm"],
