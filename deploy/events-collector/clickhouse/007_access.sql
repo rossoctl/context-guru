@@ -30,6 +30,23 @@ CREATE SETTINGS PROFILE IF NOT EXISTS events_researcher_profile SETTINGS
     readonly = 1                             -- belt-and-braces: no DDL/DML even if a GRANT is wrong
     TO NONE;
 
+-- The dashboard's own profile. readonly = 2, not 1: confirmed live that the Grafana ClickHouse
+-- plugin's health/connection check sends a per-query `max_execution_time` setting on every
+-- query, and ClickHouse's readonly = 1 refuses ANY settings change in a query, even one that
+-- matches the profile's own value -- every query from the plugin failed with "Cannot modify
+-- 'max_execution_time' setting in readonly mode" until this was added. readonly = 2 still
+-- refuses every DDL/DML statement (the actual belt-and-braces goal above); it only additionally
+-- allows a query to set its OWN session settings. A separate profile, not a change to
+-- events_researcher_profile: a human researcher's own tool (clickhouse-client, DataGrip) has not
+-- been seen needing this, and there is no reason to loosen everyone's profile for one tool's
+-- behaviour.
+CREATE SETTINGS PROFILE IF NOT EXISTS events_grafana_profile SETTINGS
+    max_execution_time = 60,
+    max_memory_usage = 4000000000,
+    max_result_rows = 1000000,
+    readonly = 2
+    TO NONE;
+
 -- One query quota, shared by every researcher account via the role: 200 queries/hour, no
 -- row/result-size tracking beyond the profile's own max_result_rows above. Assigned `TO
 -- events_researcher`, not `TO NONE`: a quota only enforces against the users/roles in its own
@@ -57,6 +74,66 @@ GRANT SELECT ON default.threads TO events_researcher;
 GRANT SELECT ON default.signals TO events_researcher;
 GRANT SELECT ON default.gaps TO events_researcher;
 GRANT SELECT ON default.savings TO events_researcher;
+
+-- The dashboard's own role. Same SELECT grants as events_researcher, byte for byte -- the
+-- dashboard can see nothing a researcher's own account cannot -- but a SEPARATE role, so the
+-- dashboard never inherits events_researcher_quota. Confirmed live: the committed dashboard
+-- refreshes every 30s across 5 panels (600 queries/hour from one open tab alone, before the
+-- ClickHouse plugin's own per-query connection-check overhead), which blows through the shared
+-- 200/hour researcher bucket in about 20 minutes and then starves every human researcher's own
+-- query too (events_researcher_quota has no KEYED BY, so ClickHouse's default key type NONE means
+-- one shared counter for every account carrying the role). events_grafana_quota below gives the
+-- dashboard its own, separately-sized bucket instead.
+CREATE ROLE IF NOT EXISTS events_grafana;
+
+GRANT SELECT ON default.requests TO events_grafana;
+GRANT SELECT ON default.request_shape TO events_grafana;
+GRANT SELECT ON default.cg_requests TO events_grafana;
+GRANT SELECT ON default.ops TO events_grafana;
+GRANT SELECT ON default.failed_checks TO events_grafana;
+GRANT SELECT ON default.cache_effects TO events_grafana;
+GRANT SELECT ON default.components TO events_grafana;
+GRANT SELECT ON default.plugin_calls TO events_grafana;
+GRANT SELECT ON default.tool_decls TO events_grafana;
+GRANT SELECT ON default.pings TO events_grafana;
+GRANT SELECT ON default.ping_windows TO events_grafana;
+GRANT SELECT ON default.threads TO events_grafana;
+GRANT SELECT ON default.signals TO events_grafana;
+GRANT SELECT ON default.gaps TO events_grafana;
+GRANT SELECT ON default.savings TO events_grafana;
+
+-- Sized for the dashboard's own traffic, not derived from a measured figure: 5 panels x 120
+-- refreshes/hour (30s refresh) = 600/hour from one open tab, times a margin for the ClickHouse
+-- plugin's per-query connection-check overhead and more than one tab open at once.
+CREATE QUOTA IF NOT EXISTS events_grafana_quota
+    FOR INTERVAL 1 HOUR MAX queries = 3000
+    TO events_grafana;
+
+-- The download service's own profile and quota. Unlike events_researcher_profile/
+-- events_grafana_profile, max_result_rows = 1: download-event.py's query always asks for exactly
+-- one row (LIMIT 1) by construction, so 1 is the real ceiling, not a generic cap. readonly = 1 is
+-- enough here (not readonly = 2, the way events_grafana_profile needs): download-event.py sends
+-- no per-query setting override the way the Grafana plugin's own connection check does.
+CREATE SETTINGS PROFILE IF NOT EXISTS events_download_profile SETTINGS
+    max_execution_time = 60,
+    max_memory_usage = 4000000000,
+    max_result_rows = 1,
+    readonly = 1
+    TO NONE;
+
+-- A sane abuse ceiling for a single internal service account, not derived from a measured usage
+-- figure: 500/hour is generous for a human clicking download links from the dashboard, and still
+-- bounds how much load one compromised or misused credential can put on ClickHouse. `TO NONE`,
+-- not `TO events_download` directly: unlike events_researcher/events_grafana (roles that already
+-- exist when this file runs), the plain user `events_download` does not exist yet at DDL-apply
+-- time -- install.sh's create_download_account (and dev-download-account.sql, for compose.yaml)
+-- creates it afterwards and runs `ALTER QUOTA events_download_quota TO events_download` itself.
+-- No role here: there is only ever one `events_download` account, so the per-researcher-account
+-- role indirection above (which exists to avoid a per-account ALTER QUOTA step for MANY named
+-- accounts) buys nothing for a single, fixed-name one.
+CREATE QUOTA IF NOT EXISTS events_download_quota
+    FOR INTERVAL 1 HOUR MAX queries = 500
+    TO NONE;
 
 -- `install.sh account add <name>` runs (as an operator step, not here):
 --   CREATE USER <name> IDENTIFIED WITH sha256_password BY '<random>' SETTINGS PROFILE events_researcher_profile;

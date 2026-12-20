@@ -36,11 +36,19 @@
 #
 # TLS is terminated in front of this (the receiver listens on plain HTTP inside the private
 # network). See README.md.
+#
+# AUTHENTICATION IS OFF, the same choice deploy/central/ already made. The receiver accepts any
+# push that reaches it. The only protection is that it sits behind the TLS front end on a private
+# network. A sender may still send an Authorization header; it is ignored. The design for real
+# authentication (tokens for each install, binding a token to a machine, mutual TLS, and how a
+# consumer is given its credential) is tracked in context-guru#1777. The token block
+# is kept below, switched off, so that work can reuse it -- `install.sh token add|revoke|list` is
+# kept dormant for the same reason (see its own header comment).
 
 extensions:
-  bearertokenauth/events:
-    scheme: Bearer
-    filename: /etc/otelcol/tokens/events.txt
+  # bearertokenauth/events:
+  #   scheme: Bearer
+  #   filename: /etc/otelcol/tokens/events.txt
   health_check:
     endpoint: 0.0.0.0:13134   # deploy/central/ uses 13133; keep the two stacks' health ports apart
 
@@ -49,8 +57,8 @@ receivers:
     protocols:
       http:
         endpoint: 0.0.0.0:4320   # deploy/central/ uses 4318 (Cortex) and 4319 (context-guru)
-        auth:
-          authenticator: bearertokenauth/events
+        # auth:
+        #   authenticator: bearertokenauth/events
 
 processors:
   # First in the chain: a burst from many producers must not stop the collector.
@@ -122,7 +130,7 @@ exporters:
       max_elapsed_time: 300s
 
 service:
-  extensions: [health_check, bearertokenauth/events]
+  extensions: [health_check]   # + bearertokenauth/events when authentication is on
   pipelines:
     logs/events:
       receivers: [otlp/events]

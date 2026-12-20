@@ -5,13 +5,14 @@
 # Production uses install.sh (see README.md): the same images and the same config files. This
 # file differs in one way: it has no TLS. Do not expose it.
 #
-# Only the collector's OTLP port and ClickHouse's HTTP/native ports are published, all on
-# loopback. The DDL files (clickhouse/*.sql) are applied automatically on first start via
-# ClickHouse's own /docker-entrypoint-initdb.d/ mechanism -- they run once, in filename order, the
-# first time the data volume is empty. `dev-collector-account.sql` is mounted alongside them (not
-# copied into `clickhouse/`): it creates the collector's write-only account with a fixed, published
-# dev password, which production's own `install.sh` generates for real instead (see that file's
-# header comment and clickhouse/007_access.sql).
+# Only the collector's OTLP port, ClickHouse's HTTP/native ports, Grafana and the download-event
+# endpoint are published, all on loopback. The DDL files (clickhouse/*.sql) are applied
+# automatically on first start via ClickHouse's own /docker-entrypoint-initdb.d/ mechanism -- they
+# run once, in filename order, the first time the data volume is empty. `dev-collector-account.sql`,
+# `dev-grafana-account.sql` and `dev-download-account.sql` are mounted alongside them (not copied
+# into `clickhouse/`): each creates one fixed-password dev account, which production's own
+# `install.sh` generates for real instead (see each file's header comment and
+# clickhouse/007_access.sql).
 
 name: events-collector
 
@@ -23,9 +24,44 @@ services:
       CLICKHOUSE_COLLECTOR_PASSWORD: dev-only-not-a-secret-clickhouse-password
     volumes:
       - ./otel-collector.yml:/etc/otelcol/config.yml:ro
-      - ./dev-token.txt:/etc/otelcol/tokens/events.txt:ro
     ports:
       - "127.0.0.1:4320:4320"   # both hosts (Cortex, context-guru) push here
+    depends_on: [clickhouse]
+    restart: unless-stopped
+
+  grafana:
+    image: ${GRAFANA_IMAGE:-grafana/grafana:11.6.0}
+    environment:
+      GF_SERVER_HTTP_ADDR: "0.0.0.0"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      # Development only. Production seeds a random password (install.sh), same as deploy/central/.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # The plugin is Grafana Labs' own, signed -- no GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS.
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
+      # Read by grafana/provisioning/datasources/events.yml's ${EVENTS_GRAFANA_PASSWORD}.
+      EVENTS_GRAFANA_PASSWORD: dev-only-not-a-secret-grafana-password
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards/events-collector:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3002}:3000"   # deploy/central/ uses 3001; keep the two apart
+    depends_on: [clickhouse]
+    restart: unless-stopped
+
+  download-event:
+    image: ${PYTHON_IMAGE:-docker.io/python:3.12-slim}
+    command: ["python3", "/app/download-event.py"]
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: events_download
+      EVENTS_DOWNLOAD_PASSWORD: dev-only-not-a-secret-download-password
+    volumes:
+      - ./download-event.py:/app/download-event.py:ro
+    ports:
+      - "127.0.0.1:${EVENTS_DOWNLOAD_PORT:-8124}:8124"
     depends_on: [clickhouse]
     restart: unless-stopped
 
@@ -36,6 +72,8 @@ services:
     volumes:
       - ./clickhouse:/docker-entrypoint-initdb.d:ro
       - ./dev-collector-account.sql:/docker-entrypoint-initdb.d/999_dev_collector_account.sql:ro
+      - ./dev-grafana-account.sql:/docker-entrypoint-initdb.d/999_dev_grafana_account.sql:ro
+      - ./dev-download-account.sql:/docker-entrypoint-initdb.d/999_dev_download_account.sql:ro
       - clickhouse-data:/var/lib/clickhouse
     ports:
       - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
@@ -44,3 +82,4 @@ services:
 
 volumes:
   clickhouse-data:
+  grafana-data:

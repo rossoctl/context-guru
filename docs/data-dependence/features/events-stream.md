@@ -61,10 +61,23 @@ data that read as "empty" now reads as what it really was, on the one path this 
 and `resp.bytes`/`resp.blk.thinking` — a documented gap until now — also leave the machine.
 
 The storage side (`deploy/events-collector/`, accountant#150 Phase 4, rossoctl/context-guru#1748,
-2026-12-16): the records above now have somewhere to land. One shared OTel Collector validates the
-bearer token and the §7 E3 allowlist, then writes into ClickHouse's `otel_logs` landing table
+2026-12-16): the records above now have somewhere to land. One shared OTel Collector enforces the
+§7 E3 allowlist (authentication is off, the same choice `deploy/central/`'s metrics push made --
+see `deploy/events-collector/README.md`, "Authentication is off"), then writes into ClickHouse's
+`otel_logs` landing table
 (7-day TTL) and 4 typed tables built from it by materialized view, with a 180-day default retention.
 Researchers query only the curated views (`requests`, `pings`, `signals`, etc.), never `otel_logs`
 or the typed tables directly, through a read-only account with a query quota. No new field leaves
 the machine that this row did not already describe; this entry only records where the same fields
 are kept and for how long.
+
+The committed dashboard and its download link (`deploy/events-collector/grafana/`,
+`download-event.py`, rossoctl/context-guru#1776, 2026-12-17) are two new internal READ paths onto
+this same already-described data, not a new field leaving a client machine — `kind: metadata` and
+the `off`/`metadata_only`/`everything` lines above are unchanged. The dashboard's own ClickHouse
+account (`grafana`, role `events_grafana`) reaches the same curated views a human researcher's
+own account does, nothing more. The download link's own account (`events_download`) is the one
+place besides the collector itself that reads `otel_logs`'s raw attributes, reachable only by
+whoever already holds a specific `event_id` — this row's own description of what each field is
+and when it leaves the machine still applies; only where it can now be READ, inside this stack,
+has grown by these two accounts.
