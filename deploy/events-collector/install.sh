@@ -53,7 +53,9 @@ GRAFANA_PORT="${GRAFANA_PORT:-3002}"
 # Where the collector listens on the host. Loopback by default: a TLS front end on this host
 # forwards to it. Set to 0.0.0.0 only if the front end is on another machine.
 BIND="${BIND:-127.0.0.1}"
-# The user the collector image runs as. It must be able to read the token file.
+# The user the collector image runs as. It must be able to read the files replace_file writes
+# (the collector config, certs, ...); also used by the dormant token code (cmd_token) for the
+# token file, should authentication ever come back.
 COLLECTOR_UID="${COLLECTOR_UID:-10001}"
 # Retention (days) for each typed table. otel_logs' own TTL is fixed at 7 days in the DDL itself
 # (events.md §9.1) and is never sed'd by this script.

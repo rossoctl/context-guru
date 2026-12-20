@@ -161,6 +161,11 @@ common charts.
 
 ## Dashboard and event download
 
+**Requires [PR #1775](https://github.com/rossoctl/context-guru/pull/1775) (`SQL SECURITY DEFINER`
+on the curated views).** Without it every panel and `download-event.py` query fails with
+`ACCESS_DENIED`, because the `grafana`/`events_download` accounts have no direct table grants --
+only the curated views do, and only once they run as their definer.
+
 A Grafana dashboard ("Events collector -- overview") is committed here: request volume, cache
 phase, trigger kind, net tokens saved, and a table of recent requests. Dev: `http://localhost:3002`
 (`compose.yaml`'s `GRAFANA_PORT`). Production: behind the TLS front end, the same way a researcher
