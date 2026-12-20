@@ -55,8 +55,25 @@ func FillKeeperFacts(cg *events.CGEngineFacts, keeper *keepalive.Keeper, in KAIn
 		return
 	}
 	ka := &events.KeeperFacts{}
-	waitCause := keeper.WaitingFor(in.Key, in.Identity, in.ToolUseNames, in.ToolUseIncomplete,
-		in.StopReason, in.UsageOK, in.OpenTasks)
+	entry, held := keeper.Entry(in.Key)
+	// waitCause MUST agree with the cause the keeper itself recorded this wait on, when there is
+	// one to agree with. keeper.WaitingFor(in.OpenTasks) alone is only an APPROXIMATION of that:
+	// Record resolves its own open-task counts through keepalive.ResolveWithWindows first (the
+	// per-wait plan's windows reading against the wide one, proxy/keepalive.go's recordTouch),
+	// and ResolveWithWindows can widen, narrow, or nil out the counts it hands to Record relative
+	// to in.OpenTasks -- the raw counts this host read straight off the turn's body. On a
+	// WaitPlan-strategy tenant whose two window readings differ, recomputing from in.OpenTasks
+	// here can name a cause (and so a PlannedPings/CfgMinPrefixTokens) the keeper did not actually
+	// use. entry.Wait (keepalive.EntryView.Wait, kaEntry.wait) is the keeper's own answer, read
+	// off the SAME held entry Record just built, so it is used whenever there is one. A held
+	// entry with no classified wait (entry.Wait == "", e.g. a manual-only hold) and a thread that
+	// is not held at all (held == false, so there was no Record decision to agree with) both fall
+	// back to the approximation, which is the best either case has.
+	waitCause := entry.Wait
+	if waitCause == "" {
+		waitCause = keeper.WaitingFor(in.Key, in.Identity, in.ToolUseNames, in.ToolUseIncomplete,
+			in.StopReason, in.UsageOK, in.OpenTasks)
+	}
 	switch waitCause {
 	case waitcause.WaitingOwnTool, waitcause.WaitingHuman, waitcause.WaitingBackground,
 		waitcause.WaitingTeammate, waitcause.WaitingDone:
@@ -70,7 +87,6 @@ func FillKeeperFacts(cg *events.CGEngineFacts, keeper *keepalive.Keeper, in KAIn
 		bg, tm := in.OpenTasks.Background, in.OpenTasks.Teammate
 		ka.OpenBackground, ka.OpenTeammate = &bg, &tm
 	}
-	entry, held := keeper.Entry(in.Key)
 	h := held
 	ka.Held = &h
 	if held {
@@ -96,7 +112,12 @@ func FillKeeperFacts(cg *events.CGEngineFacts, keeper *keepalive.Keeper, in KAIn
 		ka.CfgMaxPings = &maxPings
 		maxBody := entry.Policy.BodyLimit()
 		ka.CfgMaxBodyBytes = &maxBody
-		if plans := keeper.Plans(in.Key.Tenant, true, in.Key.Session); plans != nil {
+		// all=false: in.Key already carries this request's own tenant, so this reads only the
+		// entries this request's own keeper call created, matching proxy/manualping.go's own
+		// manual-ping path (which also passes false for the same reason). all=true would drop the
+		// tenant filter entirely and let a same-session-id entry under a DIFFERENT tenant answer
+		// for this request (keepalive/types.go: the live map key includes the tenant).
+		if plans := keeper.Plans(in.Key.Tenant, false, in.Key.Session); plans != nil {
 			if pl, ok := plans[in.Key.Thread]; ok {
 				ms := int(pl.NextPing.Sub(in.StartedAt).Milliseconds())
 				ka.WakeDueMs = &ms
@@ -109,7 +130,8 @@ func FillKeeperFacts(cg *events.CGEngineFacts, keeper *keepalive.Keeper, in KAIn
 				ka.PlannedOffsetsSet = true
 			}
 		}
-	} else if reason := keeper.PingStates(in.Key.Tenant, true, in.Key.Session).For(in.Key.Thread).Reason; reason != "" {
+		// all=false, for the same tenant-scoping reason as the Plans call above.
+	} else if reason := keeper.PingStates(in.Key.Tenant, false, in.Key.Session).For(in.Key.Thread).Reason; reason != "" {
 		// kaSkipReasonNorm's own doc comment: the library's Reason* consts are human phrases
 		// ("not opted in"), which the enum-value shape rejects outright, so the raw string is
 		// never assigned here.

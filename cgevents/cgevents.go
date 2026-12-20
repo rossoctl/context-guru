@@ -29,14 +29,24 @@ import (
 // dash/sweepattr.go keeps (under the name SweepComponent) for the dashboard's own sweep-attributed
 // queries. Kept as a local copy, rather than importing dash (a dashboard-only package this
 // package must not need), with this comment as the cross-reference.
+//
+// This name, and the sweep event-name string literals SweepFactsFor reads below
+// ("sweep_applied_cold" and the rest of components/offload/extract_sweep_apply.go's own event
+// consts), are an accepted, documented allowlist risk: nothing fails a build if
+// components/offload renames either one, and this package's own cg.sweep.* facts would then
+// silently go to zero instead of erroring. Accepted because importing components/offload's own
+// unexported consts is not possible, and because this package's own tests
+// (TestSweepFactsForFiltersBySweepComponent) catch a rename that happens to also change the
+// literal test fixture, not a silent one in production.
 const sweepComponentName = "extract_llm_sweep"
 
 // kaSkipReasonNorm normalizes keepalive's Reason* consts (keepalive/manualhold.go) to
 // cg.ka.skip_reason's enum-value shape (docs/events/events.md §6.12.4, `^[a-z][a-z0-9_]{0,31}$`):
 // the library's own values are human phrases with spaces ("not opted in"), which
 // events.Names.validate rejects outright. This is a reformat of a real, closed, already-exhaustive
-// set (every Reason* const this package declares has an entry here; TestKASkipReasonNormIsComplete
-// enforces it), not a fabricated case: every input maps to one real, distinct output.
+// set (every Reason* const this package declares has an entry here; TestKASkipReasonValuesIsCompleteAndShaped
+// enforces it against this package's own hand-kept list of keepalive.Reason* consts), not a
+// fabricated case: every input maps to one real, distinct output.
 var kaSkipReasonNorm = map[string]string{
 	keepalive.ReasonNotOptedIn:  "not_opted_in",
 	keepalive.ReasonTooLarge:    "too_large",
@@ -98,14 +108,16 @@ func sortedValues(m map[string]string) []string {
 // one"). Unlike Cortex -- whose pipeline lets another plugin enforce its own bytes ahead of the
 // engine, so bodyApplied (did the engine's own SetBody write land) and cg.applied (is the
 // forwarded body the compacted one) can disagree -- this engine's own proxy has no such second
-// writer: when it is not running in observe mode, the only two ways the body it forwards is NOT
+// writer: when it is not running in observe mode, the only three ways the body it forwards is NOT
 // the compacted one are a bypass (apply.Trace.Bypassed, which skips every content rewrite and
-// forwards the client's own history) and a Declined rebuild (apply.Trace.Declined: a component
+// forwards the client's own history), a Declined rebuild (apply.Trace.Declined: a component
 // changed the message count, the rebuild failed, and apply.go's own rebuildCountChanged returns
-// the ORIGINAL body, "return body, false" -- apply/apply.go). So there is no separate
-// "bodyApplied" bookkeeping variable to conflate with this one here; Applied IS the full answer.
+// the ORIGINAL body, "return body, false" -- apply/apply.go), and a Panicked recover
+// (apply.Trace.Panicked: BodyOpts' own top-level recover fired and forwarded the original body
+// untouched -- apply/apply.go's own fail-open backstop). So there is no separate "bodyApplied"
+// bookkeeping variable to conflate with this one here; Applied IS the full answer.
 func Applied(observe bool, trace apply.Trace) bool {
-	return !observe && !trace.Bypassed && !trace.Declined
+	return !observe && !trace.Bypassed && !trace.Declined && !trace.Panicked
 }
 
 // FallbackReason answers cg.fallback_reason (accountant/events §6.9.1) for a request where
@@ -114,8 +126,8 @@ func Applied(observe bool, trace apply.Trace) bool {
 // function may be called unconditionally and an unrecognized/empty answer is simply left absent
 // by the caller.
 //
-// Only two of the six spec values (bypassed, count_changed) have a real signal in this engine;
-// below_threshold, wire_order and panic have no field anywhere that distinguishes them from the
+// Three of the six spec values (bypassed, count_changed, panic) have a real signal in this
+// engine; below_threshold and wire_order have no field anywhere that distinguishes them from the
 // rest of this proxy's own fail-open paths. This differs from Cortex's own version of this
 // function, which mapped a Declined rebuild to "other": Cortex's research found its OWN
 // Declined-reading call site conflated wire_order and count_changed, because (in Cortex's
@@ -126,8 +138,17 @@ func Applied(observe bool, trace apply.Trace) bool {
 // messages failed" -- apply.Trace's own doc comment on Declined), so a Declined request here is
 // never ambiguous between the two causes: it is always a message-count change whose rebuild
 // failed, i.e. count_changed, not a guess.
+//
+// Panicked is checked first: BodyOpts' own top-level recover resets the whole Trace to its zero
+// value before setting Panicked (apply.go's "res = Result{Body: body, Trace: Trace{...}}"), so a
+// panic can never also carry a real Declined, and the only way it could also carry Bypassed is
+// the original request itself asking for a bypass -- a case the panic recover already fails open
+// on identically, so reporting "panic" over "bypassed" here is the more informative answer, not a
+// guess.
 func FallbackReason(trace apply.Trace) string {
 	switch {
+	case trace.Panicked:
+		return "panic"
 	case trace.Bypassed:
 		return "bypassed"
 	case trace.Declined:
@@ -271,11 +292,32 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 			continue
 		}
 		ev := c.Events
+		// ReferencedLater/FalseRef read two DIFFERENT engine signals, not one split two ways:
+		//
+		//   - cg.sweep.referenced_later (accountant/events docs/events/events.md §6.9.1: "Swept
+		//     items that the agent referenced later") is the POST-apply signal: a drop already
+		//     went out, and a later turn used one of the identifiers it introduced without
+		//     expanding it back (extract_sweep_apply.go's own sweepDropRec.Idents doc comment: "A
+		//     later turn that uses one, without expanding, is the referenced_later signal"). That
+		//     is exactly what sweep_false_ref counts (extract_sweep_apply.go's eventFalseRef,
+		//     fired when cur.Referenced flips true) -- the same counter this repo's own
+		//     dash/sweepattr.go already reads into its own "referenced_later" field
+		//     (SweepLedger.Referenced).
+		//   - cg.sweep.false_ref ("Swept items whose later reference was false") has no distinct
+		//     post-apply source of its own, but sweep_apply_dropped_referenced_later is the
+		//     PRE-apply twin of the same finding: the recheck (extract_sweep_recheck.go's
+		//     RecheckReferenced, booked by extract_sweep_apply.go's "sweep_apply_dropped_"+reason)
+		//     refuses a HELD candidate because a later turn already referenced it before this
+		//     request's apply ever ran, so the drop never went out at all. It is the closest
+		//     signal this engine has to "this judgment proved false, because the content was
+		//     referenced", for a candidate caught before the drop could do any damage -- kept here
+		//     rather than dropped outright, but note for a reader of the numbers: unlike
+		//     ReferencedLater, this count is never about an item that was actually swept.
 		sf := &events.SweepFacts{
 			AppliedCold:     ev["sweep_applied_cold"],
 			AppliedWarm:     ev["sweep_applied_warm"],
-			ReferencedLater: ev["sweep_apply_dropped_referenced_later"],
-			FalseRef:        ev["sweep_false_ref"],
+			ReferencedLater: ev["sweep_false_ref"],
+			FalseRef:        ev["sweep_apply_dropped_referenced_later"],
 			FalseRefWarm:    ev["sweep_false_ref_warm"],
 			Reapplied:       ev["reapplied_same_session"] + ev["reapplied_cross_session"],
 		}

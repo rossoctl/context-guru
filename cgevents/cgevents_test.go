@@ -76,15 +76,21 @@ func TestSweepFactsForFiltersBySweepComponent(t *testing.T) {
 		{Component: "extract_llm", Events: map[string]int{"reapplied_same_session": 9}},
 		{Component: sweepComponentNameForTest, Events: map[string]int{
 			"sweep_applied_cold": 2, "sweep_applied_warm": 1, "sweep_false_ref": 1,
-			"reapplied_same_session": 3, "sweep_warm_gate_accept": 1, "sweep_warm_rewrite_tokens": 40,
+			"sweep_apply_dropped_referenced_later": 5,
+			"reapplied_same_session":               3, "sweep_warm_gate_accept": 1, "sweep_warm_rewrite_tokens": 40,
 		}},
 	}
 	sf := cgevents.SweepFactsFor(comps)
 	if sf == nil {
 		t.Fatal("SweepFactsFor returned nil, want a real SweepFacts")
 	}
-	if sf.AppliedCold != 2 || sf.AppliedWarm != 1 || sf.FalseRef != 1 {
-		t.Errorf("counts = %+v, want AppliedCold=2 AppliedWarm=1 FalseRef=1", sf)
+	// ReferencedLater reads sweep_false_ref (a SWEPT item later referenced, the post-apply
+	// signal); FalseRef reads sweep_apply_dropped_referenced_later (a candidate the recheck
+	// refused because it was ALREADY referenced before the apply ever ran, so it was never
+	// swept at all) -- see SweepFactsFor's own doc comment for why these are two different
+	// engine signals, not one split two ways.
+	if sf.AppliedCold != 2 || sf.AppliedWarm != 1 || sf.ReferencedLater != 1 || sf.FalseRef != 5 {
+		t.Errorf("counts = %+v, want AppliedCold=2 AppliedWarm=1 ReferencedLater=1 FalseRef=5", sf)
 	}
 	if sf.Reapplied != 3 {
 		t.Errorf("Reapplied = %d, want 3 (extract_llm's 9 must not be folded in)", sf.Reapplied)
