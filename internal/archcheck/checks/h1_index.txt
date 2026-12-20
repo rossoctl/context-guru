@@ -571,6 +571,9 @@ tooldefer	TierWrite	3	github.com/rossoctl/context-guru/tooldefer.Tier	2
 tooldefer	TierWrite1h	3	github.com/rossoctl/context-guru/tooldefer.Tier	3
 tooldefer	Unknown	3	github.com/rossoctl/context-guru/tooldefer.Verdict	0
 tooldefer	UserSessions	3	untyped int	3
+toolnames	ClientSearchName	2	untyped string	"context_guru_tools"
+toolnames	SearchName	2	untyped string	"tool_search_tool_bm25"
+toolnames	SearchType	2	untyped string	"tool_search_tool_bm25_20251119"
 waitcause	MaxScanBytes	3	untyped int	8388608
 waitcause	MaxScanMessages	3	untyped int	20000
 waitcause	PromptNone	2	untyped string	"none"

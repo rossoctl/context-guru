@@ -1450,7 +1450,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				cp.noteCG(float64(added.Microseconds()) / 1000.0)
 				ac.noteTrace(tr)
 				// cg.* (accountant/events §6.9.1-§6.9.3, package cgevents): built here, where tr
-				// (apply.Trace) is in scope, same as ac.noteTrace's own call. cg.defer.* and
+				// (apply.Trace) is in scope, right where ac.noteTrace's own call sits above. cg.defer.* and
 				// cg.ka.* are added later (noteCGDefer, noteCGKeeperFacts) once their own inputs
 				// are known -- see capture.cg's own doc comment. cg.preset: ac.preset when it is
 				// set (the dashboard capture, always at least tn.Preset by newCapture, overridden
