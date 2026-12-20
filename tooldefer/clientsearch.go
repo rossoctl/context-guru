@@ -9,6 +9,7 @@ import (
 	"github.com/rossoctl/context-guru/internal/tokens"
 	cgschema "github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/store"
+	"github.com/rossoctl/context-guru/toolnames"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -37,8 +38,10 @@ import (
 // The rule and the history read Anthropic-shaped bodies, so both read View: the request with its
 // tools and tool calls written the Anthropic way. Fail open: any problem returns the input.
 
-// ClientSearchName is our search tool.
-const ClientSearchName = "context_guru_tools"
+// ClientSearchName is our search tool. Re-exported from toolnames, its dependency-light home, so a
+// leaf package (eventfacts) can reference it without importing tooldefer and its own dependencies,
+// store included.
+const ClientSearchName = toolnames.ClientSearchName
 
 const clientSearchDesc = "Load tools that Context Guru deferred. Pass the exact names from the deferred tools list. " +
 	"The tools are declared after this call; then call them directly."

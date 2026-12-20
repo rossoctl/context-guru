@@ -6,6 +6,7 @@ import (
 
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/eventfacts"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/waitcause"
 	"github.com/tidwall/gjson"
@@ -357,10 +358,10 @@ func resultBytes(wire string, raw gjson.Result) int {
 
 // lastEntryShape classifies ONE transcript entry -- the literal last one, not "last substantive":
 // trigger.kind's own wording wants the last message, and classifyWake's noise-skipping is a
-// different package's different purpose. It reuses eventshape.go's own per-dialect block
-// functions (shapeAnthropicBlock, shapeChatPart, shapeResponsesPart) against a throwaway
-// events.MessageShape, so one entry's block types are read the same way BuildMessageShape reads
-// every entry's -- no second block vocabulary for this file to drift from that one.
+// different package's different purpose. It reuses eventfacts' own per-dialect block functions
+// (ShapeAnthropicBlock, ShapeChatPart, ShapeResponsesPart) against a throwaway events.MessageShape,
+// so one entry's block types are read the same way BuildMessageShape reads every entry's -- no
+// second block vocabulary for this file to drift from that one.
 func lastEntryShape(wire string, last gjson.Result) (isAssistant, anyToolResult, allToolResult, anyTextOrMedia bool, texts []string) {
 	role := last.Get("role")
 	switch {
@@ -405,7 +406,7 @@ func lastEntryShape(wire string, last gjson.Result) (isAssistant, anyToolResult,
 			if part.Get("type").Str == "text" {
 				texts = append(texts, part.Get("text").Str)
 			}
-			shapeChatPart(&s, part)
+			eventfacts.ShapeChatPart(&s, part)
 			return true
 		})
 		anyTextOrMedia = s.TextBlocks+s.ImageBase64+s.ImageURL+s.DocumentBase64+s.DocumentFile > 0
@@ -415,7 +416,7 @@ func lastEntryShape(wire string, last gjson.Result) (isAssistant, anyToolResult,
 			case "input_text", "output_text":
 				texts = append(texts, part.Get("text").Str)
 			}
-			shapeResponsesPart(&s, part)
+			eventfacts.ShapeResponsesPart(&s, part)
 			return true
 		})
 		anyTextOrMedia = s.TextBlocks+s.ImageBase64+s.ImageURL+s.ImageFile+s.DocumentBase64+s.DocumentURL+s.DocumentFile > 0
@@ -424,7 +425,7 @@ func lastEntryShape(wire string, last gjson.Result) (isAssistant, anyToolResult,
 			if b.Get("type").Str == "text" {
 				texts = append(texts, b.Get("text").Str)
 			}
-			shapeAnthropicBlock(&s, b)
+			eventfacts.ShapeAnthropicBlock(&s, b)
 			return true
 		})
 		anyTextOrMedia = s.TextBlocks+s.ThinkingBlocks+s.ImageBase64+s.ImageURL+s.ImageFile+s.DocumentBase64+s.DocumentURL+s.DocumentFile+s.DocumentText > 0
