@@ -32,14 +32,14 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 
 | File | What it does |
 |---|---|
-| `otel-collector.yml` | Receives exports. Enforces E3 (run-id required, attribute allowlist). Checks the bearer token. Sends to ClickHouse. |
+| `otel-collector.yml` | Receives exports. Enforces E3 (run-id required, attribute allowlist). Checks no token (authentication is off). Sends to ClickHouse. |
 | `clickhouse/001_otel_logs.sql` | The Collector's own landing table. TTL 7 days. |
 | `clickhouse/002-005_*_events.sql` | The 4 typed tables + their materialized views (request/ping/signal/stats). |
 | `clickhouse/006_curated_views.sql` | The views a researcher actually queries (`requests`, `threads`, `savings`, etc). |
 | `clickhouse/007_access.sql` | The read-only role, settings profile and quota every researcher account gets. |
 | `clickhouse/check_allowlist.py` | Checks `otel-collector.yml`'s E3 allowlist against every key `002-005_*.sql` reads (see Tests, below). |
 | `compose.yaml` | The whole stack on one machine, for development. |
-| `install.sh` | Installs the stack on a server (also `status`, `token`, `account`, `nginx`, `remove`). |
+| `install.sh` | Installs the stack on a server (also `status`, `account`, `nginx`, `remove`). |
 | `deploy.sh` | Runs `install.sh` on the server from your laptop, over ssh. |
 | `nginx.example.conf`, `events-proxy.inc` | The TLS front end: the OTLP ingest path, `/events/download`. |
 | `dev-collector-account.sql` | Dev-only: creates the collector's write-only ClickHouse account with a fixed, published password, for `compose.yaml`. Production generates a real one at install time (`install.sh`). |
@@ -76,8 +76,6 @@ migration tool here yet -- an operator who needs a real retention change today r
 ./deploy.sh alice@events-host deploy                # check, copy, install, status
 EVENTS_HOST=events.example.com TLS_CERT=/etc/ssl/events-collector/fullchain.pem TLS_KEY=/etc/ssl/events-collector/privkey.pem \
   ./deploy.sh alice@events-host nginx               # TLS front end with your company certificate
-./deploy.sh alice@events-host token add cortex
-./deploy.sh alice@events-host token add context-guru
 ./deploy.sh alice@events-host account add researcher1
 EVENTS_HOST=events.example.com ./deploy.sh alice@events-host check
 ./deploy.sh alice@events-host status
@@ -92,19 +90,18 @@ installing.
 1. Copy this repository to the server. Install `podman` or `docker`.
 2. Run `sudo ./install.sh install`.
 3. Put TLS in front (see below).
-4. Run `sudo ./install.sh token add cortex` and `sudo ./install.sh token add context-guru` (or
-   whatever names you use for each exporting process). Each prints a token exactly once.
-5. Run `sudo ./install.sh status`.
+4. Run `sudo ./install.sh status`.
 
-Each host needs the collector's URL and its own token:
+Each host needs the collector's URL. Authentication is off (see below), so no token setting is
+needed:
 
 | Host | URL | Setting |
 |---|---|---|
-| context-guru | `https://events.example.com/v1/logs` | `events.endpoint` / `events.token` |
-| Cortex | `https://events.example.com/v1/logs` | `events.endpoint` / `events.token` |
+| context-guru | `https://events.example.com/v1/logs` | `events.endpoint` |
+| Cortex | `https://events.example.com/v1/logs` | `events.endpoint` |
 
-(Both point at the SAME URL, with their own token. See `docs/events/implementation-plan.md`
-Phase 2/3 for each host's own config wiring.)
+(Both point at the SAME URL. See `docs/events/implementation-plan.md` Phase 2/3 for each host's
+own config wiring.)
 
 ## TLS is required, and the installer does not do it
 
@@ -116,13 +113,24 @@ install `events-proxy.inc` beside it. A host must also trust the certificate.
 The installer binds the collector to loopback by default (`BIND=127.0.0.1`), so the front end
 must run on the same host. Set `BIND=0.0.0.0` only if the front end is on another machine.
 
-## Authentication is ON
+## Authentication is off
 
-Unlike `deploy/central/` (authentication off by design, tracked separately), events.md §9.1
-requires a bearer token per deployment, and this collector enforces it from day one:
-`otel-collector.yml`'s `bearertokenauth` extension is wired into the receiver, not left
-commented out. `install.sh token add|revoke|list` manages the token file; each export host gets
-its own named token, shown exactly once at creation.
+Same choice `deploy/central/` already made. The collector accepts any push that reaches it. A
+host may still send an `Authorization` header (`events.token`), and the collector ignores it.
+Today the protection is TLS in front of the collector and the private network.
+
+What this means:
+- Anyone who can reach the host can write events, under any `producer.id`/`producer.kind`. The
+  data is structural metadata only (never prompt/response text), so the harm is wrong dashboards
+  and wrong research queries, not a content leak.
+- The collector cannot say which install sent an export. `producer.run_id`/`producer.kind` are
+  the sender's own claim.
+- Do not expose the front end beyond the network you trust.
+
+The design for real authentication (tokens for each install, binding a token to a machine,
+mutual TLS, and how a consumer is given its credential) is tracked below, under "Not built yet".
+`otel-collector.yml` keeps the `bearertokenauth` block, commented out, and `install.sh` keeps
+`cmd_token` (dormant, not wired to any command) so that work can reuse both.
 
 ## Access (events.md §9.1)
 
@@ -263,6 +271,10 @@ belt-and-braces against the same class of bug either guard alone would catch.
 
 ## Not built yet
 
+- **Real authentication.** Off today, same choice `deploy/central/` made (see "Authentication is
+  off", above). A token for each install, binding a token to a machine, mutual TLS, and how a
+  consumer is given its credential are all undesigned. `otel-collector.yml`'s `bearertokenauth`
+  block and `install.sh`'s `cmd_token` are kept, commented out/dormant, for this work to reuse.
 - **The `x.*` extras value-shape check (events.md §7, E3).** The spec requires keeping an extra
   only when its VALUE is an int/double/bool, or a string matching a hash/enum pattern. The OTel
   Collector's `transform` processor (OTTL) can check an attribute's value shape for a FIXED key,

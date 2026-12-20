@@ -6,16 +6,18 @@
 # request/ping/signal/stats), stored for research queries.
 #
 #   sudo ./install.sh install                       write the config, make the state, start the stack
-#   sudo ./install.sh status                         containers, table row counts, who has a token
-#   sudo ./install.sh token add|revoke|list NAME     bearer tokens a host uses to export (AUTH IS ON, unlike central)
+#   sudo ./install.sh status                         containers, table row counts
 #   sudo ./install.sh account add|remove|list NAME   per-researcher read-only ClickHouse accounts (events.md §9.1)
 #   sudo ./install.sh remove                         drop the containers, KEEP the data
 #   sudo EVENTS_HOST=events.example.com ./install.sh nginx
 #                                                     install the TLS front end (needs nginx and a certificate)
 #
-# Both hosts (Cortex and context-guru) export to this ONE collector, over OTLP/HTTP, each with
-# its own bearer token (`token add`). The collector speaks plain HTTP; a host refuses plain http
-# to a remote address, so put TLS in front (nginx.example.conf) for any remote host.
+# (token add|revoke|list are OFF: the collector does not check tokens today. See README.md.)
+#
+# Both hosts (Cortex and context-guru) export to this ONE collector, over OTLP/HTTP. Authentication
+# is off (see otel-collector.yml and README.md, "Access"); the only protection is that the
+# collector speaks plain HTTP on a private network, behind the TLS front end this script's `nginx`
+# command installs for any remote host.
 #
 # NOTHING here is published except the collector's OTLP port, the download service's port and
 # Grafana (loopback only, same as deploy/central/'s). ClickHouse itself sits on a private
@@ -128,7 +130,7 @@ cmd_install() {
   ok "$OCI ($($OCI --version 2>/dev/null | head -1))"
 
   say "Configuration"
-  install -d -m0755 "$ETC" "$ETC/tokens" "$ETC/grafana/dashboards" \
+  install -d -m0755 "$ETC" "$ETC/grafana/dashboards" \
     "$ETC/grafana/provisioning/datasources" "$ETC/grafana/provisioning/dashboards"
   install -m0644 "$EC_DIR/otel-collector.yml" "$ETC/otel-collector.yml"
   render_ddl "$ETC/clickhouse"
@@ -139,12 +141,11 @@ cmd_install() {
   ok "$ETC"
 
   say "Authentication"
-  if [ ! -s "$(tokens_file)" ]; then
-    warn "no bearer token exists yet. Add one for each exporting host: sudo $0 token add cortex / sudo $0 token add context-guru"
-    install -m0600 -o "$COLLECTOR_UID" -g "$COLLECTOR_UID" /dev/null "$(tokens_file)"
-  else
-    ok "token file exists ($(wc -l < "$(tokens_file)") token(s))"
-  fi
+  # OFF on purpose, to keep the first deployment simple -- the same choice deploy/central/ already
+  # made. The collector accepts any push that reaches it, so the protection is TLS and the private
+  # network only. See README.md for what this means and for the issue that tracks real
+  # authentication.
+  warn "authentication is OFF: the collector accepts any push that reaches it"
 
   say "State"
   install -d -m0755 "$STATE"
@@ -172,8 +173,7 @@ cmd_install() {
 
   say "Next"
   echo "  sudo $0 status"
-  echo "  sudo $0 token add cortex        # bearer token for the Cortex export"
-  echo "  sudo $0 token add context-guru  # bearer token for the context-guru export"
+  echo "  Authentication is off today: the stack does not check a token (see README.md)."
   echo "  sudo $0 account add <researcher-name>"
   echo "  Reach the dashboard at $BIND:$GRAFANA_PORT (ssh -L, or your own VPN/SSO front end)."
   echo "  Tunnel $BIND:$EVENTS_DOWNLOAD_PORT too, to local port 8124: the dashboard's download"
@@ -293,7 +293,6 @@ start_collector() {
   if ! $OCI run -d --name ec-collector --network "$NET" --network-alias otel-collector --restart=unless-stopped \
     -p "$BIND:$EVENTS_PORT:4320" --env-file "$envfile" \
     -v "$ETC/otel-collector.yml:/etc/otelcol/config.yml:ro,Z" \
-    -v "$ETC/tokens:/etc/otelcol/tokens:ro,Z" \
     "$OTELCOL_IMAGE" --config=/etc/otelcol/config.yml >/dev/null; then
     rm -f "$envfile"
     no "ec-collector failed to start: $OCI logs ec-collector"
@@ -438,11 +437,11 @@ start_grafana() {
   fi
 }
 
-# --- token (bearer tokens a HOST uses to export; auth is ON here, unlike central's dormant copy) ---
+# --- token (dormant: kept for the authentication issue; the dispatcher does not call this) ---
 
-# One token list, one name side-file, same shape as central's dormant token code -- adapted to a
-# single namespace ("events") instead of one list per proxy, since this collector has one
-# receiver, not one per proxy.
+# One token list, one name side-file, the same shape as central's own dormant token code --
+# adapted to a single namespace ("events") instead of one list per proxy, since this collector
+# has one receiver, not one per proxy.
 cmd_token() {
   need_root
   local action="${1:-}" name
@@ -549,9 +548,6 @@ cmd_status() {
     no "ClickHouse does not answer"
   fi
 
-  say "Tokens"
-  local f; f=$(tokens_file)
-  if [ -s "$f" ]; then ok "$(wc -l < "$f") export token(s) configured"; else warn "no export tokens configured yet (see: $0 token add NAME)"; fi
   return_fails
 }
 
@@ -637,7 +633,8 @@ cmd_nginx() {
     ok "nothing listens on port 80"
   fi
   say "Next"
-  printf '  curl -sS -o /dev/null -w "%%{http_code}\\n" -X POST -H "Authorization: Bearer <token>" -H "content-type: application/json" -d "{}" https://%s/v1/logs   # expect 200 (an empty export)\n' "$host"
+  printf '  curl -sS -o /dev/null -w "%%{http_code}\\n" -X POST -H "content-type: application/json" -d "{}" https://%s/v1/logs   # expect 200 (an empty export)\n' "$host"
+  printf '  Authentication is off today: the stack does not check a token (see README.md).\n'
   return_fails
 }
 
@@ -654,7 +651,7 @@ cmd_remove() {
 case "${1:-}" in
   install)  cmd_install ;;
   status)   cmd_status ;;
-  token)    shift; cmd_token "$@" ;;
+  token)    echo "token commands are off: the collector does not check tokens today (see README.md)." >&2; exit 1 ;;
   account)  shift; cmd_account "$@" ;;
   nginx)    cmd_nginx ;;
   remove)   cmd_remove ;;

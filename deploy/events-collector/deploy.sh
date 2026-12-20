@@ -4,9 +4,10 @@
 #   ./deploy.sh [--dry-run] [--install-deps] USER@HOST deploy      validate, copy, install, status
 #   ./deploy.sh USER@HOST stage                                    only copy the folder and move `current` (no install)
 #   ./deploy.sh USER@HOST nginx                                    TLS front end (needs EVENTS_HOST, TLS_CERT, TLS_KEY)
-#   ./deploy.sh USER@HOST status                                   containers, table row counts, tokens
-#   ./deploy.sh USER@HOST token add|revoke|list NAME                bearer tokens a host uses to export
+#   ./deploy.sh USER@HOST status                                   containers, table row counts
 #   ./deploy.sh USER@HOST account add|remove|list NAME               per-researcher ClickHouse accounts
+#
+#   (token add|revoke|list are OFF: the collector does not check tokens today. See README.md.)
 #   ./deploy.sh USER@HOST check                                    from HERE: does https://EVENTS_HOST accept an empty export (expect 200)?
 #   ./deploy.sh USER@HOST logs [collector|clickhouse]
 #   ./deploy.sh USER@HOST remove                                   drop the containers, KEEP the data
@@ -136,10 +137,7 @@ case "$CMD" in
   stage) validate_local; stage_release ;;
   status) install_sh status ;;
   remove) install_sh remove ;;
-  token)
-    [ $# -ge 1 ] || die "usage: $0 $TARGET token add|revoke|list [NAME]"
-    install_sh token "$@"
-    ;;
+  token) die "token commands are off: the collector does not check tokens today (see README.md)" ;;
   account)
     [ $# -ge 1 ] || die "usage: $0 $TARGET account add|remove|list [NAME]"
     install_sh account "$@"
@@ -152,10 +150,11 @@ case "$CMD" in
   check)
     [ -n "${EVENTS_HOST:-}" ] || die "set EVENTS_HOST"
     say "From this machine to https://$EVENTS_HOST"
-    # An export with no bearer token is refused (401), not accepted -- this only proves TLS and
-    # routing work, same spirit as central's check but without a token in this laptop's argv.
+    # An empty OTLP request carries no data, so it changes nothing; the collector answers 200
+    # (same spirit as central's check -- authentication is off here too, so no token in this
+    # laptop's argv).
     code=$(curl -sS -o /dev/null -w '%{http_code}' -m 10 -X POST -H 'content-type: application/json' -d '{}' "https://$EVENTS_HOST/v1/logs" 2>&1) || { printf '  ✗ %s\n' "$code"; exit 1; }
-    if [ "$code" = 401 ]; then ok "reachable over TLS and auth is enforced (401 with no token, as expected)"; else printf '  ✗ answered %s (expected 401: no token was sent)\n' "$code"; fi
+    if [ "$code" = 200 ]; then ok "accepts an export over TLS (answered 200)"; else printf '  ✗ answered %s (expected 200)\n' "$code"; fi
     ;;
   *) usage ;;
 esac
