@@ -5,12 +5,21 @@
 -- events.md's derived-column formulas (§9.1, "Derived columns") are prose, not SQL. Where the
 -- prose leaves a real choice, it's marked `-- TODO` below rather than guessed silently; everything
 -- else follows the formula as literally as ClickHouse SQL allows.
+--
+-- Every view carries `DEFINER = CURRENT_USER SQL SECURITY DEFINER`: without it, ClickHouse checks
+-- the QUERYING user's grants against the source tables, not just against the view -- so a
+-- researcher (who 007_access.sql grants SELECT on the view only, never on the typed tables) gets
+-- ACCESS_DENIED on every query. DEFINER makes the view run with the installing user's privileges
+-- instead. `CREATE OR REPLACE`, not `CREATE ... IF NOT EXISTS`: a plain `IF NOT EXISTS` would skip
+-- re-applying this file on a deployment where the views already exist (e.g. from before this
+-- security fix), silently leaving old, unprotected views in place. 007_access.sql's GRANT
+-- statements re-run in the same install pass, so a replace never leaves a view ungranted.
 
 -- requests: one row per request, core columns + the view-only derived columns. `hash_key_id`
 -- (§6.1, the key's OWN id, never the key itself) is deliberately excluded: 007_access.sql grants
 -- every researcher SELECT on this view, and the key id has no research use here (see 007's header
 -- comment for the fuller access-design rationale).
-CREATE VIEW IF NOT EXISTS requests AS
+CREATE OR REPLACE VIEW requests DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     r.* EXCEPT (hash_key_id),
     -- gap_* (§6.4): time since the previous event on the same thread. "Previous" here means the
@@ -41,7 +50,7 @@ SELECT
 FROM request_events r;
 
 -- request_shape: body.in/out + tools.decl_known + limit.* + the three derived shape columns.
-CREATE VIEW IF NOT EXISTS request_shape AS
+CREATE OR REPLACE VIEW request_shape DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     r.event_id, r.at, r.session_hash, r.thread_id,
     r.tools_in_count, r.tools_in_bytes, r.tools_in_media_bytes, r.tools_in_tokens, r.tools_in_max_bytes,
@@ -72,7 +81,7 @@ SELECT
 FROM request_events r;
 
 -- cg_requests: every cg.* column, including cg.ka.*.
-CREATE VIEW IF NOT EXISTS cg_requests AS
+CREATE OR REPLACE VIEW cg_requests DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     r.event_id, r.at, r.session_hash, r.thread_id,
     r.cg_mode, r.cg_applied, r.cg_fallback_reason, r.cg_cache_aware, r.cg_preset,
@@ -99,27 +108,27 @@ FROM request_events r;
 -- List-entry views: one row per list entry, `at`/identity/thread_id joined in via ARRAY JOIN so a
 -- researcher never has to write one themselves.
 
-CREATE VIEW IF NOT EXISTS ops AS
+CREATE OR REPLACE VIEW ops DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT r.event_id, r.at, r.session_hash, r.thread_id, o.*
 FROM request_events r ARRAY JOIN acct_ops AS o;
 
-CREATE VIEW IF NOT EXISTS failed_checks AS
+CREATE OR REPLACE VIEW failed_checks DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT r.event_id, r.at, r.session_hash, r.thread_id, f.*
 FROM request_events r ARRAY JOIN acct_failed_checks AS f;
 
-CREATE VIEW IF NOT EXISTS cache_effects AS
+CREATE OR REPLACE VIEW cache_effects DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT r.event_id, r.at, r.session_hash, r.thread_id, e.*
 FROM request_events r ARRAY JOIN cache_effects AS e;
 
-CREATE VIEW IF NOT EXISTS components AS
+CREATE OR REPLACE VIEW components DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT r.event_id, r.at, r.session_hash, r.thread_id, c.*
 FROM request_events r ARRAY JOIN cg_components AS c;
 
-CREATE VIEW IF NOT EXISTS plugin_calls AS
+CREATE OR REPLACE VIEW plugin_calls DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT r.event_id, r.at, r.session_hash, r.thread_id, p.*
 FROM request_events r ARRAY JOIN plugins AS p;
 
-CREATE VIEW IF NOT EXISTS tool_decls AS
+CREATE OR REPLACE VIEW tool_decls DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT r.event_id, r.at, r.session_hash, r.thread_id, t.*
 FROM request_events r ARRAY JOIN tools_decl AS t;
 
@@ -132,7 +141,7 @@ FROM request_events r ARRAY JOIN tools_decl AS t;
 -- necessarily the exact opener -- a placeholder until a real op-level lookup is added; see
 -- ping_windows below for the join that DOES work (keyed off cg.ping.window = the op's own
 -- `change`).
-CREATE VIEW IF NOT EXISTS pings AS
+CREATE OR REPLACE VIEW pings DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     p.* EXCEPT (hash_key_id),
     -- idle_ms: time since the previous ping OR the window-opening request on the same thread,
@@ -164,7 +173,7 @@ FROM ping_events p;
 -- double-counted `sent`/`refused`/`failed`/`total_cost`: the opening-request join matches every
 -- request on the thread, not just the opener, so each ping row joined once per thread-request and
 -- the per-window sums were multiplied by however many requests shared that thread.
-CREATE VIEW IF NOT EXISTS ping_windows AS
+CREATE OR REPLACE VIEW ping_windows DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH win AS (
     SELECT
         cg_ping_window AS window,
@@ -215,7 +224,7 @@ GROUP BY win.window, win.session_hash, win.thread_id;
 
 -- threads: one row per (session_hash, thread_id): request count, time span, tokens by tier,
 -- cache hit ratio, trigger counts.
-CREATE VIEW IF NOT EXISTS threads AS
+CREATE OR REPLACE VIEW threads DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     session_hash, thread_id,
     count() AS request_count,
@@ -240,7 +249,7 @@ GROUP BY session_hash, thread_id;
 -- signals: one client signal + the session's next request, if any. A correlated subquery inside
 -- a JOIN ON is not supported by ClickHouse (confirmed against 25.12, NOT_IMPLEMENTED) -- these are
 -- scalar subqueries in the SELECT list instead, same argMin/argMax-aggregate shape as `pings`.
-CREATE VIEW IF NOT EXISTS signals AS
+CREATE OR REPLACE VIEW signals DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     s.* EXCEPT (hash_key_id),
     -- nullIf: argMin over an empty match set returns '' (the column default), not NULL.
@@ -251,7 +260,7 @@ SELECT
 FROM signal_events s;
 
 -- gaps: one row per gap in producer.seq, per producer run.
-CREATE VIEW IF NOT EXISTS gaps AS
+CREATE OR REPLACE VIEW gaps DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH ordered AS (
     SELECT producer_id, producer_run_id, producer_seq,
            lagInFrame(producer_seq) OVER (PARTITION BY producer_id, producer_run_id ORDER BY producer_seq) AS prev_seq
@@ -280,7 +289,7 @@ WHERE prev_seq IS NOT NULL AND producer_seq - prev_seq > 1;
 --     an unsafe positional index -- `x.call_cost`, `x.kind`).
 --   - `saving_keepalive` needs ping_events (a separate table) joined by session/thread/day; left
 --     out of this single-table aggregate rather than approximated.
-CREATE VIEW IF NOT EXISTS savings AS
+CREATE OR REPLACE VIEW savings DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     producer_id,
     toDate(at) AS day,
