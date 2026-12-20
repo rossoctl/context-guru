@@ -40,6 +40,15 @@ check "reviewer 1 from a review, reviewer 2 from a comment" 'reviews@head=r1/R2:
 nocheck "stale marker ignored at the head" 'R1:'
 check "last round and sha" 'last=R2 sha=aaaaaaaa\(head\)'
 
+# An older round at the head is not listed: only the last round counts.
+{ mk 1 1 $head approve; mk 1 2 $head approve; } > "$d/reviews"; : > "$d/comments"
+out=$("$script" 7)
+check "last round only" 'reviews@head=r1/R2:approve '
+# A short sha in a marker is not the head.
+mk 1 2 aaaaaaaa approve > "$d/reviews"
+out=$("$script" 7)
+check "short sha is stale" 'reviews@head=none last=R2 sha=aaaaaaaa\(stale\)'
+
 # Only a stale marker.
 echo "$(mk 1 3 $old approve)" > "$d/reviews"; : > "$d/comments"
 out=$("$script" 7)
@@ -56,6 +65,31 @@ out=$("$script" 7)
 check "failing and pending checks" 'checks=failing:lint,pending:purego,failing:dco'
 nocheck "skipped check ignored" 'trivy'
 pr "x" '[]' > "$d/pr.json"; out=$("$script" 7); check "no failing check" 'checks=ok'
+
+# A failed read of the reviews stops the script with exit 2.
+cat > "$d/gh" <<'STUB2'
+#!/usr/bin/env bash
+dir=$(dirname "$0")
+case "$1 $2" in
+  "pr view") cat "$dir/pr.json" ;;
+  "api --paginate") case "$3" in */reviews) exit 1 ;; */comments) echo ok ;; esac ;;
+esac
+STUB2
+out=$("$script" 7 2>&1); rc=$?
+[ "$rc" = 2 ] && echo "ok   failed reviews read exits 2" || { echo "FAIL failed reviews read exit $rc"; fails=1; }
+nocheck "no status line after a failed read" '^#7 '
+cat > "$d/gh" <<'STUB'
+#!/usr/bin/env bash
+dir=$(dirname "$0")
+case "$1 $2" in
+  "pr view") cat "$dir/pr.json" ;;
+  "api --paginate")
+    case "$3" in
+      */reviews) cat "$dir/reviews" ;;
+      */comments) cat "$dir/comments" ;;
+    esac ;;
+esac
+STUB
 
 # Flags from the body.
 pr $'Behavior change: the default limit goes up\nData dependence: none\nNeeds the owner\'s yes' '[]' > "$d/pr.json"

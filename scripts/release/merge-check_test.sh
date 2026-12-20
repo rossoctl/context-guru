@@ -55,6 +55,8 @@ check "Go file: build, vet and test run" 'go build: pass'; check "vet" 'go vet: 
 pr 3 m.go $'package m\n\nfunc F() int { return 2 }' "breaks the test"
 out=$(run 3); rc=$?
 check "a failing test is reported" 'go test: FAIL'
+check "the result names the failed step" 'RESULT: CLEAN merge, but a step failed: go test'
+check "the end repeats the last lines" '--- go test: last 20 lines'
 [ "$rc" = 1 ] && echo "ok   failing test exit 1" || { echo "FAIL failing test exit $rc"; fails=1; }
 
 pr 4 notes.txt three "conflict"

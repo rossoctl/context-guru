@@ -3,9 +3,9 @@
 #
 # A line holds:
 #   - the PR number, the head (8 characters), the base branch, the author, and mergeable;
-#   - the offload-review markers that name the head: `rN:verdict` for each reviewer N, and the round.
+#   - the offload-review markers of the last round that name the head: `rN/RR:verdict` for each reviewer N.
 #     A marker is `<!-- offload-review reviewer=N round=R sha=S backend=B verdict=V -->`. It may stand in a
-#     PR review or in a comment. A marker for an older head is not listed there;
+#     PR review or in a comment. A marker for an older head or an older round is not listed there;
 #   - the last round (the highest R in any marker) and its sha, with `(head)` or `(stale)`;
 #   - flags: `behavior`, `datadep` or `signoff` when the PR body names one. The words searched are
 #     "Behavior change", "Data dependence", "sign-off" and "owner's yes". A line that says `none` or
@@ -27,7 +27,10 @@ for pr in "$@"; do
   case $pr in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
   pj=$(api "the PR" pr view "$pr" --repo "$repo" --json number,headRefOid,baseRefName,author,mergeable,body,statusCheckRollup)
   head=$(jq -r .headRefOid <<<"$pj")
-  texts=$(api "the reviews" api --paginate "repos/$repo/pulls/$pr/reviews" --jq '.[].body')$'\n'$(api "the comments" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[].body')
+  # One assignment for each call, so a failed call stops the script (exit 2).
+  rtext=$(api "the reviews" api --paginate "repos/$repo/pulls/$pr/reviews" --jq '.[].body')
+  ctext=$(api "the comments" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[].body')
+  texts=$rtext$'\n'$ctext
   markers=$(grep -oE "$marker_re" <<<"$texts" | sort -u || true)
 
   at_head=; last=; lastsha=
@@ -36,8 +39,10 @@ for pr in "$@"; do
     while IFS= read -r m; do
       r=$(sed -E 's/.* reviewer=([12]) .*/\1/' <<<"$m"); rd=$(sed -E 's/.* round=([0-9]+) .*/\1/' <<<"$m")
       s=$(sed -E 's/.* sha=([0-9a-f]+) .*/\1/' <<<"$m"); v=$(sed -E 's/.* verdict=([a-z]+)$/\1/' <<<"$m")
-      if [[ $head == "$s"* ]]; then at_head+="r$r/R$rd:$v,"; fi
-      if [ "$rd" = "$last" ]; then if [[ $head == "$s"* ]]; then lastsha="${s:0:8}(head)"; elif [ -z "$lastsha" ]; then lastsha="${s:0:8}(stale)"; fi; fi
+      # Same test as check-ready.sh: the marker sha equals the head. Only the last round is listed.
+      if [ "$rd" = "$last" ]; then
+        if [ "$s" = "$head" ]; then at_head+="r$r/R$rd:$v,"; lastsha="${s:0:8}(head)"; elif [ -z "$lastsha" ]; then lastsha="${s:0:8}(stale)"; fi
+      fi
     done <<<"$markers"
   fi
   [ -n "$at_head" ] && at_head=${at_head%,} || at_head=none
@@ -45,7 +50,7 @@ for pr in "$@"; do
   body=$(jq -r '.body // ""' <<<"$pj")
   flags=
   # flag <name> <regex>: set when a body line matches and does not say none / no feature change.
-  flag() { grep -iE "$2" <<<"$body" | grep -viE ':[[:space:]*]*(none|no feature change)\b' | grep -q . && flags+="$1," || true; }
+  flag() { local hit; hit=$(grep -iE "$2" <<<"$body" | grep -viE ':[[:space:]*]*(none|no feature change)\b' || true); [ -z "$hit" ] || flags+="$1,"; }
   flag behavior 'Behavior change'
   flag datadep 'Data dependence'
   flag signoff "sign-off|owner's yes"

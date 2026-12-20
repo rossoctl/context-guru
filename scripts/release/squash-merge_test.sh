@@ -106,6 +106,16 @@ reset; echo 1 > "$d/ready-rc"; echo "NOT READY: reviewer 1 approved abc123def456
 echo "CHANGED: new code" > "$d/approval-out"
 out=$(run --assisted-by X --accept-carry-over abc123); rc=$?; ok "CHANGED approval is refused" "$rc" 1
 
+# Two reviewers name different heads: a carry-over sha that matches only one is refused.
+reset; echo 1 > "$d/ready-rc"
+printf 'NOT READY: reviewer 1 approved abc123def456, not the head (run approval-still-valid.sh)\nNOT READY: reviewer 2 approved fff999aaa000, not the head (run approval-still-valid.sh)\n' > "$d/ready-out"
+out=$(run --assisted-by X --accept-carry-over abc123); rc=$?
+ok "carry-over sha that one reviewer did not name is refused" "$rc" 1
+# A missing flag value exits 2.
+out=$(run --note-file); rc=$?; ok "missing flag value exits 2" "$rc" 2
+reset
+out=$(run --assisted-by X); check "reminder to read the rule results" 'rule results'
+
 # A conflict with the base is refused.
 reset
 g checkout -q -b clash main; echo other > "$d/work/b"; g add -A; g commit -q -m clash; g push -q origin HEAD:main; g checkout -q main
