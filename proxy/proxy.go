@@ -1573,6 +1573,11 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		})
 		if prep.Panic != nil {
 			lg.Error("context-guru: recovered from panic before forward; sending original", "panic", prep.Panic)
+			// A step after noteCGEngineFacts already ran (InjectTools, ToolDefer, Account,
+			// effortoffer.Place) may have panicked, in which case c.cg was already stashed with
+			// Applied=true before this recover ran. Correct it: the original body is what is
+			// actually going upstream, not the compacted one.
+			ac.noteCGPanic()
 			// The original goes upstream, so no operation of the savings record is on the wire: drop
 			// the record, and the event books no saving.
 			ac.accDrop()

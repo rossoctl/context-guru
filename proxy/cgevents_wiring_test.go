@@ -110,3 +110,81 @@ func TestCGEventsWiredThroughARealRequest(t *testing.T) {
 		t.Errorf(`cg.ka.held = %v (present %v), want true: the Touch hook's own noteCGKeeperFacts call never reached the record, or the thread was never actually held`, v, ok)
 	}
 }
+
+// TestCGAppliedCorrectedOnAPrepareStagePanic is the regression guard for PR #1780's round-2
+// review finding: a panic in a lifecycle.Prepare stage that runs AFTER noteCGEngineFacts already
+// built c.cg (ToolDefer, InjectTools, Account, effortoffer.Place -- all of which run strictly
+// after Prepare's own p.Applied(tr, added) call) must correct the already-stashed cg.applied to
+// false and cg.fallback_reason to "panic", not leave cg.applied=true for a request whose original,
+// uncompacted body is what actually went upstream.
+//
+// It uses spendHook (dashcapture.go's test-only timing seam) to panic when noteCGDefer's own body
+// finishes, which fires from inside the ToolDefer closure of proxy.go's lifecycle.Prepare call --
+// strictly after noteCGEngineFacts (the Applied hook) has already run for this request. The panic
+// propagates up through lifecycle.Prepare's own recover (lifecycle/prepare.go), which sets
+// prep.Panic and falls back to the original body; proxy.go's prep.Panic branch then calls
+// ac.noteCGPanic to correct c.cg.
+func TestCGAppliedCorrectedOnAPrepareStagePanic(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"aws/claude-sonnet-5",` +
+			`"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",` +
+			`"usage":{"input_tokens":5,"output_tokens":8}}`))
+	}))
+	defer up.Close()
+
+	em, logger := newTestEmitter(t)
+	cfg, err := config.LoadBytes([]byte("preset: conservative\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agg := metrics.NewAggregator()
+	pipe, err := cfg.Build(agg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(pipe, store.NewMemory(store.Options{}), agg, Options{
+		AnthropicUpstream: up.URL,
+		Events:            em,
+		Prices:            fixedPricer{},
+	})
+	t.Cleanup(h.Close)
+
+	hook := func(call string, _ time.Duration) {
+		if call == "noteCGDefer" {
+			panic("noteCGDefer boom")
+		}
+	}
+	spendHook.Store(&hook)
+	defer spendHook.Store(nil)
+
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/anthropic/v1/messages",
+		strings.NewReader(string(anthropicRequest("aws/claude-sonnet-5"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-context-guru-session", "sess-cgevents-prepare-panic")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxy returned %d, want 200: the panic must still fail open to the client", resp.StatusCode)
+	}
+
+	testutil.WaitForState(t, "one accountant.request record",
+		func() bool { return len(logger.all()) >= 1 },
+		func() string { return "waiting for emitEvent" })
+	r := logger.all()[0]
+	if v, ok := attr(r, "cg.applied"); !ok || v.AsBool() {
+		t.Errorf(`cg.applied = %v (present %v), want false: noteCGPanic must correct the already-stashed cg.applied after a later-stage panic`, v, ok)
+	}
+	if v, ok := attr(r, "cg.fallback_reason"); !ok || v.AsString() != "panic" {
+		t.Errorf(`cg.fallback_reason = %v (present %v), want "panic"`, v, ok)
+	}
+}

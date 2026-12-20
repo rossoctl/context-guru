@@ -423,6 +423,26 @@ func (c *capture) noteCGKeeperFacts(keeper *keepalive.Keeper, in cgevents.KAInpu
 	cgevents.FillKeeperFacts(c.cg, keeper, in)
 }
 
+// noteCGPanic corrects the already-stashed c.cg when a step AFTER noteCGEngineFacts ran (and
+// therefore after cg.applied was already built as true) panics and lifecycle.Prepare's own
+// recover (prepare.go's deferred recover around Prepare's whole body) falls back to the original
+// body. This covers the fourth of the panic paths cgevents.Applied's own doc comment on
+// apply.Trace.Panicked does not: that field only ever reflects a panic INSIDE apply.BodyOpts
+// itself (the rewrite that noteCGEngineFacts already read by the time it ran), not a later panic
+// in InjectTools, ToolDefer, the Account callback, or effortoffer.Place -- all of which run AFTER
+// Prepare's own p.Applied(tr, added) call already let noteCGEngineFacts build c.cg with
+// Applied=true. Without this correction, a request that panicked in one of those later steps
+// would still report cg.applied=true even though the original, uncompacted body is what actually
+// went upstream. Nil-safe, and a no-op when noteCGEngineFacts never ran.
+func (c *capture) noteCGPanic() {
+	defer c.timed("noteCGPanic")()
+	if c == nil || c.cg == nil {
+		return
+	}
+	c.cg.Applied = false
+	c.cg.FallbackReason = "panic"
+}
+
 // noteCGDeferResponse adds cg.defer.*'s response-time counts (WrongGuesses/Searches/
 // DroppedSearches; package cgevents, AddResponseFacts) from r, this request's own tool-deferral
 // ledger entry (tooldefer.Flow.Book's own Request, the SAME one noteDefer just recorded on

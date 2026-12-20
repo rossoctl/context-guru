@@ -115,7 +115,16 @@ func sortedValues(m map[string]string) []string {
 // the ORIGINAL body, "return body, false" -- apply/apply.go), and a Panicked recover
 // (apply.Trace.Panicked: BodyOpts' own top-level recover fired and forwarded the original body
 // untouched -- apply/apply.go's own fail-open backstop). So there is no separate "bodyApplied"
-// bookkeeping variable to conflate with this one here; Applied IS the full answer.
+// bookkeeping variable to conflate with this one here; Applied IS the full answer -- for a panic
+// INSIDE apply.BodyOpts itself, the one this function and trace.Panicked can see.
+//
+// A panic in a step AFTER apply.BodyOpts already returned -- InjectTools, ToolDefer, the Account
+// callback, or effortoffer.Place, all of which run inside lifecycle.Prepare's own later stages,
+// strictly after Prepare's p.Applied(tr, added) call already let this function build cg.applied
+// as true -- is a fourth, separate path to cg.applied=false that trace.Panicked cannot capture,
+// because Prepare's recover (lifecycle/prepare.go) resets Prepare's own Body/Panic fields, not
+// apply.Trace. The proxy's own prep.Panic branch (proxy.go) catches that case instead, by calling
+// capture.noteCGPanic to correct the already-built c.cg after the fact.
 func Applied(observe bool, trace apply.Trace) bool {
 	return !observe && !trace.Bypassed && !trace.Declined && !trace.Panicked
 }
@@ -292,33 +301,35 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 			continue
 		}
 		ev := c.Events
-		// ReferencedLater/FalseRef read two DIFFERENT engine signals, not one split two ways:
+		// ReferencedLater reads cg.sweep.referenced_later (accountant/events
+		// docs/events/events.md §6.9.1: "Swept items that the agent referenced later"), the
+		// POST-apply signal: a drop already went out, and a later turn used one of the
+		// identifiers it introduced without expanding it back (extract_sweep_apply.go's own
+		// sweepDropRec.Idents doc comment: "A later turn that uses one, without expanding, is the
+		// referenced_later signal"). That is exactly what sweep_false_ref counts
+		// (extract_sweep_apply.go's eventFalseRef, fired when cur.Referenced flips true) -- the
+		// same counter this repo's own dash/sweepattr.go already reads into its own
+		// "referenced_later" field (SweepLedger.Referenced).
 		//
-		//   - cg.sweep.referenced_later (accountant/events docs/events/events.md §6.9.1: "Swept
-		//     items that the agent referenced later") is the POST-apply signal: a drop already
-		//     went out, and a later turn used one of the identifiers it introduced without
-		//     expanding it back (extract_sweep_apply.go's own sweepDropRec.Idents doc comment: "A
-		//     later turn that uses one, without expanding, is the referenced_later signal"). That
-		//     is exactly what sweep_false_ref counts (extract_sweep_apply.go's eventFalseRef,
-		//     fired when cur.Referenced flips true) -- the same counter this repo's own
-		//     dash/sweepattr.go already reads into its own "referenced_later" field
-		//     (SweepLedger.Referenced).
-		//   - cg.sweep.false_ref ("Swept items whose later reference was false") has no distinct
-		//     post-apply source of its own, but sweep_apply_dropped_referenced_later is the
-		//     PRE-apply twin of the same finding: the recheck (extract_sweep_recheck.go's
-		//     RecheckReferenced, booked by extract_sweep_apply.go's "sweep_apply_dropped_"+reason)
-		//     refuses a HELD candidate because a later turn already referenced it before this
-		//     request's apply ever ran, so the drop never went out at all. It is the closest
-		//     signal this engine has to "this judgment proved false, because the content was
-		//     referenced", for a candidate caught before the drop could do any damage -- kept here
-		//     rather than dropped outright, but note for a reader of the numbers: unlike
-		//     ReferencedLater, this count is never about an item that was actually swept.
+		// FalseRef/FalseRefWarm are left at their zero value on purpose. cg.sweep.false_ref means
+		// "Swept items whose later reference was false" (events.md §6.9.1; SweepFacts's own field
+		// comment says the same) -- a count of items that WERE swept. This engine has no counter
+		// that means that today. sweep_apply_dropped_referenced_later, which an earlier revision
+		// of this mapping used for FalseRef, counts recheck REFUSALS instead
+		// (extract_sweep_recheck.go:37, extract_sweep_apply.go:1036): candidates the recheck
+		// stopped BEFORE any sweep happened, so they were never applied at all. Feeding that into
+		// FalseRef would report a swept-item count for items that were never swept. Similarly,
+		// sweep_false_ref_warm is the warm SHARE of sweep_false_ref (extract_sweep_apply.go:786-789
+		// fires it only inside the sweep_false_ref block), so once sweep_false_ref itself feeds
+		// ReferencedLater instead of FalseRef, false_ref_warm has no matching total to be a share
+		// of either. Reporting these as absent (0, since SweepFacts.FalseRef/FalseRefWarm are plain
+		// int, not pointers, there is no other "no data" encoding available) is more honest than
+		// inventing a value from an unrelated counter. A future accountant spec change could add a
+		// distinct post-apply false_ref counter; until then, leave these unset.
 		sf := &events.SweepFacts{
 			AppliedCold:     ev["sweep_applied_cold"],
 			AppliedWarm:     ev["sweep_applied_warm"],
 			ReferencedLater: ev["sweep_false_ref"],
-			FalseRef:        ev["sweep_apply_dropped_referenced_later"],
-			FalseRefWarm:    ev["sweep_false_ref_warm"],
 			Reapplied:       ev["reapplied_same_session"] + ev["reapplied_cross_session"],
 		}
 		// warmGate's own 6-value closed set (extract_sweep_warm.go's warmGate, every "return
