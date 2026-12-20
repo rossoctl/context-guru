@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rossoctl/accountant"
+
 	"github.com/rossoctl/context-guru/acadapter"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/adjudicate"
@@ -34,14 +36,105 @@ func TestOwnerNamesTheInjectors(t *testing.T) {
 	}
 }
 
+// The root relabel's ANCHOR now matches accwire's (accountant#223, accountant v0.23.0): both anchor
+// on the last message, with the same size and ChangeID. Its FINGERPRINT fields are a NEW, separate
+// divergence the version bump surfaces, not one #223 covers:
+//   - accwire gates every fingerprint (relabel or plain rewrite) behind accwire.SetFingerprints, off
+//     by default and on in the proxy today (proxyapp/main_run.go); host/wire's relabelOp has no such
+//     gate at all, so it always fingerprints a message-anchored relabel.
+//   - Even with the gate on, accwire also fingerprints a plain in-place rewrite of a tools
+//     declaration or a system block (accwire/envelope.go's `fingerprinted` calls); host/wire only
+//     fingerprints a relabel, never a plain rewrite (accountant#228 review scoped it to relabels,
+//     for the engine's hash-based end rule, which only searches the messages section).
+//
+// This table (TestEnvelopeOpsMatchAccwire) runs with the gate at its bare default (off), where this
+// one case would still mismatch on host/wire's fields alone, so it stays out of that table. Follow-up:
+// decide host/wire's gate story (an on/off flag of its own, or always on) and whether to extend it to
+// plain rewrites, before the wiring PR (phase 5 item 2) swaps the proxy onto acadapter.
+func TestEnvelopeOpsRootRelabelFingerprintDiffersFromAccwire(t *testing.T) {
+	const toolA = `{"name":"a","description":"da","input_schema":{"type":"object"}}`
+	body := func(cc string) []byte {
+		return []byte(`{"tools":[` + toolA + `],"system":"you are a bot","messages":[{"role":"user","content":"hi"}],"cache_control":` + cc + `}`)
+	}
+	client, forwarded := body(`{"type":"ephemeral"}`), body(`{"type":"ephemeral","ttl":"1h"}`)
+
+	want := accwire.For(client).EnvelopeOps(client, forwarded)
+	got := acadapter.EnvelopeOps(client, forwarded)
+	if len(want) != 1 || len(got) != 1 {
+		t.Fatalf("want 1 op on each side, got accwire=%+v acadapter=%+v", want, got)
+	}
+	// The anchor, size, ChangeID, operator and kind now agree (#223).
+	if want[0].At != got[0].At {
+		t.Errorf("anchor differs: adapter %+v, accwire %+v", got[0].At, want[0].At)
+	}
+	if want[0].SizeBefore != got[0].SizeBefore || want[0].SizeAfter != got[0].SizeAfter {
+		t.Errorf("size differs: adapter %+v->%+v, accwire %+v->%+v", got[0].SizeBefore, got[0].SizeAfter, want[0].SizeBefore, want[0].SizeAfter)
+	}
+	if want[0].ChangeID != got[0].ChangeID {
+		t.Errorf("ChangeID differs: adapter %q, accwire %q", got[0].ChangeID, want[0].ChangeID)
+	}
+	if want[0].Operator != got[0].Operator || want[0].Kind != got[0].Kind {
+		t.Errorf("operator or kind differs: adapter %+v, accwire %+v", got[0], want[0])
+	}
+	// The fingerprint fields still do not: accwire's gate is off here, so it sets none; host/wire sets
+	// them unconditionally for a message-anchored relabel.
+	if want[0].BeforeHash != 0 || want[0].AfterHash != 0 || want[0].SetsTTL != "" {
+		t.Errorf("accwire fingerprint = {before:%d after:%d ttl:%q}, want none with the gate off", want[0].BeforeHash, want[0].AfterHash, want[0].SetsTTL)
+	}
+	if got[0].BeforeHash == 0 || got[0].AfterHash == 0 || got[0].SetsTTL == "" {
+		t.Errorf("host/wire fingerprint = {before:%d after:%d ttl:%q}, want all set: if this changed, host/wire caught up (or dropped it); update this test", got[0].BeforeHash, got[0].AfterHash, got[0].SetsTTL)
+	}
+}
+
+// A standalone Bedrock cachePoint entry (one tools or system element holding nothing but
+// {"cachePoint":{...}}) is a THIRD, newly-surfaced divergence (accountant#216, accountant v0.23.0):
+// host/wire now reports its relabel with standaloneCachePointOps, a case accwire never added. accwire
+// has no concept of a standalone cachePoint: its toolsOps treats the entry as an ordinary (unnamed)
+// declaration and reports a plain toolschema rewrite on IT, at its own index. host/wire instead skips
+// it as a position and reports a headttl relabel anchored on the PRECEDING kept declaration. The two
+// sides disagree on the operator, the anchor, the size and the ChangeID. Follow-up: same list as the
+// other two divergences above, before the wiring PR (phase 5 item 2).
+func TestEnvelopeOpsStandaloneCachePointDiffersFromAccwire(t *testing.T) {
+	const toolA = `{"name":"a","description":"da","input_schema":{"type":"object"}}`
+	body := func(cp string) []byte {
+		return []byte(`{"tools":[` + toolA + `,{"cachePoint":` + cp + `}],"system":"you are a bot","messages":[{"role":"user","content":"hi"}]}`)
+	}
+	client, forwarded := body(`{"type":"default"}`), body(`{"type":"default","ttl":"1h"}`)
+
+	want := accwire.For(client).EnvelopeOps(client, forwarded)
+	got := acadapter.EnvelopeOps(client, forwarded)
+	if len(want) != 1 || len(got) != 1 {
+		t.Fatalf("want 1 op on each side, got accwire=%+v acadapter=%+v", want, got)
+	}
+	// accwire anchors on the cachePoint entry itself, tools index 1, as a plain toolschema rewrite.
+	if want[0].At != (accountant.Position{Section: accountant.SectionTools, Index: 1}) || want[0].Operator != accwire.Operator("toolschema") {
+		t.Errorf("accwire = %+v, want a toolschema rewrite at tools[1]", want[0])
+	}
+	// host/wire anchors on the PRECEDING kept declaration, tools index 0, as a headttl relabel.
+	if got[0].At != (accountant.Position{Section: accountant.SectionTools, Index: 0}) || got[0].Operator != accwire.Operator(accwire.OpHeadTTL) {
+		t.Errorf("acadapter = %+v, want a headttl relabel at tools[0]; if this changed, host/wire caught up: update this test", got[0])
+	}
+	if want[0].At == got[0].At || want[0].Operator == got[0].Operator || want[0].ChangeID == got[0].ChangeID {
+		t.Errorf("want accwire and acadapter to disagree on anchor, operator and ChangeID; got accwire=%+v acadapter=%+v", want[0], got[0])
+	}
+}
+
 // EnvelopeOps must produce the same operations as accwire.For(client).EnvelopeOps for the cases that
 // do not touch a system block. host/wire took the proxy's behavior for the tools section, so that
-// section matches byte for byte. The top-level cache_control relabel does NOT match since #1762: see
-// TestEnvelopeOpsRootRelabelDiffersFromAccwire. A system-block edit's ChangeID
-// differs by design on BOTH its branches: the relabel (headttl:<index>:<hash> vs accwire's bare
-// headttl:<hash>) and the in-place rewrite (system-rewritten:<index>:<hash> vs accwire's bare
-// system-rewritten:<hash>) -- the same W6.4 fix for two identical system blocks touched both
-// branches of systemOps, not only the relabel one. See TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire.
+// section matches byte for byte. This table runs with accwire's fingerprint flag at its default
+// (off): accwire gates BeforeHash/AfterHash/SetsTTL behind accwire.SetFingerprints, off until a host
+// turns it on; host/wire has no such gate (see TestEnvelopeOpsRootRelabelFingerprintDiffersFromAccwire
+// for why). The "declaration rewritten in place" case IS an in-place rewrite, so the flag does matter
+// for it: with the gate on, accwire would fingerprint that rewrite (accwire/envelope.go's
+// `fingerprinted` call in toolsOps) and host/wire would not (it only fingerprints a relabel), and
+// this case would fail. The table only passes with the gate at its default (off).
+// The top-level cache_control relabel's ANCHOR now matches (accountant#223, accountant v0.23.0):
+// host/wire's root relabel moved to the #1762 anchor. Its fingerprint fields still differ; see the
+// test above. A system-block edit's ChangeID still differs by design on BOTH its branches: the
+// relabel (headttl:<index>:<hash> vs accwire's bare headttl:<hash>) and the in-place rewrite
+// (system-rewritten:<index>:<hash> vs accwire's bare system-rewritten:<hash>) -- the same W6.4 fix for
+// two identical system blocks touched both branches of systemOps, not only the relabel one. See
+// TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire.
 func TestEnvelopeOpsMatchAccwire(t *testing.T) {
 	const expandTool = `{"name":"` + expand.ToolName + `","description":"d","input_schema":{"type":"object"}}`
 	const adjTool = `{"name":"` + adjudicate.ToolName + `","description":"d","input_schema":{"type":"object"}}`
@@ -79,45 +172,6 @@ func TestEnvelopeOpsMatchAccwire(t *testing.T) {
 				t.Fatalf("EnvelopeOps mismatch\nadapter: %+v\naccwire: %+v", got, want)
 			}
 		})
-	}
-}
-
-// The root cache_control relabel to 1h is a DELIBERATE divergence since #1762. accwire anchors the
-// op on the last message element (section messages, size of that element) and fingerprints it.
-// The accountant module's host/wire (v0.22.0) still anchors it at {system 0} with the old size.
-// The ChangeID is the same on both sides. Follow-up: align host/wire's root relabel with #1762, or
-// remove the duplicate envelope code (see rossoctl/accountant#223). Until then, the wiring PR
-// must not swap accwire for acadapter without that fix.
-func TestEnvelopeOpsRootRelabelDiffersFromAccwire(t *testing.T) {
-	const toolA = `{"name":"a","description":"da","input_schema":{"type":"object"}}`
-	body := func(cc string) []byte {
-		return []byte(`{"tools":[` + toolA + `],"system":"you are a bot","messages":[{"role":"user","content":"hi"}],"cache_control":` + cc + `}`)
-	}
-	client, forwarded := body(`{"type":"ephemeral"}`), body(`{"type":"ephemeral","ttl":"1h"}`)
-
-	want := accwire.For(client).EnvelopeOps(client, forwarded)
-	got := acadapter.EnvelopeOps(client, forwarded)
-	if len(want) != 1 || len(got) != 1 {
-		t.Fatalf("want 1 op on each side, got accwire=%+v acadapter=%+v", want, got)
-	}
-	if want[0].At.Section != "messages" || want[0].At.Index != 0 {
-		t.Errorf("accwire anchor = %+v, want {messages 0} (#1762)", want[0].At)
-	}
-	if got[0].At.Section != "system" || got[0].At.Index != 0 {
-		t.Errorf("host/wire anchor = %+v, want the old {system 0}; if this changed, host/wire caught up: move the case back into TestEnvelopeOpsMatchAccwire", got[0].At)
-	}
-	// For this body: the system string is 15 bytes, the last message element is 30 bytes.
-	if got[0].SizeBefore.Bytes != 15 || got[0].SizeAfter.Bytes != 15 {
-		t.Errorf("host/wire size = %d/%d bytes, want the old 15/15", got[0].SizeBefore.Bytes, got[0].SizeAfter.Bytes)
-	}
-	if want[0].SizeBefore.Bytes != 30 || want[0].SizeAfter.Bytes != 30 {
-		t.Errorf("accwire size = %d/%d bytes, want 30/30 (#1762)", want[0].SizeBefore.Bytes, want[0].SizeAfter.Bytes)
-	}
-	if got[0].ChangeID != want[0].ChangeID {
-		t.Errorf("ChangeID differs: adapter %q, accwire %q; the engine keys the 1h premium on it", got[0].ChangeID, want[0].ChangeID)
-	}
-	if got[0].Operator != want[0].Operator || got[0].Kind != want[0].Kind {
-		t.Errorf("operator or kind differs: adapter %+v, accwire %+v", got[0], want[0])
 	}
 }
 
