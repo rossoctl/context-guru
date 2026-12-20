@@ -107,10 +107,10 @@ stage_release() {
   local ts; ts=$(date +%Y%m%d-%H%M%S)
   local rel="$SRC_ROOT/releases/$ts"
   if [ "$DRY" = 1 ]; then
-    printf '  [dry-run] tar (%s, without compose.yaml and dev-token.txt) | ssh %s "mkdir -p %s && tar -xzf - -C %s"\n' "$HERE" "$TARGET" "$rel" "$rel"
+    printf '  [dry-run] tar (%s, without compose.yaml) | ssh %s "mkdir -p %s && tar -xzf - -C %s"\n' "$HERE" "$TARGET" "$rel" "$rel"
   else
     # shellcheck disable=SC2029
-    tar -C "$HERE" --exclude=./compose.yaml --exclude=./dev-token.txt -czf - . \
+    tar -C "$HERE" --exclude=./compose.yaml -czf - . \
       | ssh "$TARGET" "mkdir -p $rel && tar -xzf - -C $rel"
   fi
   run_remote "ln -sfn $rel $SRC_ROOT/current && cd $SRC_ROOT/releases && ls -1d ./* | sort -r | tail -n +6 | xargs -r rm -rf"

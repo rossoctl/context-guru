@@ -128,9 +128,14 @@ What this means:
 - Do not expose the front end beyond the network you trust.
 
 The design for real authentication (tokens for each install, binding a token to a machine,
-mutual TLS, and how a consumer is given its credential) is tracked below, under "Not built yet".
-`otel-collector.yml` keeps the `bearertokenauth` block, commented out, and `install.sh` keeps
-`cmd_token` (dormant, not wired to any command) so that work can reuse both.
+mutual TLS, and how a consumer is given its credential) is tracked in
+[context-guru#1777](https://github.com/rossoctl/context-guru/issues/1777) (see also "Not built
+yet", below). `otel-collector.yml` keeps the `bearertokenauth` block, commented out, and
+`install.sh` keeps `cmd_token` (dormant, not wired to any command) so that work can reuse both.
+
+This is a deliberate divergence from events.md §9, not an oversight: events.md allows a
+deployment to turn the bearer token off and rely on TLS and the private network alone, as a
+recorded choice for its first rollout (accountant#226).
 
 ## Access (events.md §9.1)
 
@@ -277,9 +282,11 @@ belt-and-braces against the same class of bug either guard alone would catch.
 ## Not built yet
 
 - **Real authentication.** Off today, same choice `deploy/central/` made (see "Authentication is
-  off", above). A token for each install, binding a token to a machine, mutual TLS, and how a
-  consumer is given its credential are all undesigned. `otel-collector.yml`'s `bearertokenauth`
-  block and `install.sh`'s `cmd_token` are kept, commented out/dormant, for this work to reuse.
+  off", above). Tracked in
+  [context-guru#1777](https://github.com/rossoctl/context-guru/issues/1777). A token for each
+  install, binding a token to a machine, mutual TLS, and how a consumer is given its credential
+  are all undesigned. `otel-collector.yml`'s `bearertokenauth` block and `install.sh`'s
+  `cmd_token` are kept, commented out/dormant, for this work to reuse.
 - **The `x.*` extras value-shape check (events.md §7, E3).** The spec requires keeping an extra
   only when its VALUE is an int/double/bool, or a string matching a hash/enum pattern. The OTel
   Collector's `transform` processor (OTTL) can check an attribute's value shape for a FIXED key,

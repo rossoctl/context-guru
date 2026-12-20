@@ -41,7 +41,7 @@
 # push that reaches it. The only protection is that it sits behind the TLS front end on a private
 # network. A sender may still send an Authorization header; it is ignored. The design for real
 # authentication (tokens for each install, binding a token to a machine, mutual TLS, and how a
-# consumer is given its credential) is tracked in the issue named in README.md. The token block
+# consumer is given its credential) is tracked in context-guru#1777. The token block
 # is kept below, switched off, so that work can reuse it -- `install.sh token add|revoke|list` is
 # kept dormant for the same reason (see its own header comment).
 

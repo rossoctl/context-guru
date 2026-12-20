@@ -24,7 +24,6 @@ services:
       CLICKHOUSE_COLLECTOR_PASSWORD: dev-only-not-a-secret-clickhouse-password
     volumes:
       - ./otel-collector.yml:/etc/otelcol/config.yml:ro
-      - ./dev-token.txt:/etc/otelcol/tokens/events.txt:ro
     ports:
       - "127.0.0.1:4320:4320"   # both hosts (Cortex, context-guru) push here
     depends_on: [clickhouse]

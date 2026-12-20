@@ -281,8 +281,7 @@ create_collector_account() {
   ok "events_collector: INSERT + SELECT on otel_logs only (SELECT is required for the MVs' own push)"
 }
 
-# The collector reads its token file and its ClickHouse password once, at start. A change to
-# either needs a restart.
+# The collector reads its ClickHouse password once, at start. A change needs a restart.
 start_collector() {
   say "Collector"
   $OCI rm -f ec-collector >/dev/null 2>&1 || true

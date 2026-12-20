@@ -1,1 +1,0 @@
-dev-only-not-a-secret-token-do-not-use-in-production
