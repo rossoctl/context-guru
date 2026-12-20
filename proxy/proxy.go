@@ -39,6 +39,7 @@ import (
 	"github.com/rossoctl/context-guru/agent/bob"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/bodystash"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
@@ -49,6 +50,7 @@ import (
 	"github.com/rossoctl/context-guru/internal/logging"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/record"
+	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/metrics"
 	"github.com/rossoctl/context-guru/modes"
@@ -1447,6 +1449,19 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			Applied: func(tr apply.Trace, added time.Duration) {
 				cp.noteCG(float64(added.Microseconds()) / 1000.0)
 				ac.noteTrace(tr)
+				// cg.* (accountant/events §6.9.1-§6.9.3, package cgevents): built here, where tr
+				// (apply.Trace) is in scope, same as ac.noteTrace's own call. cg.defer.* and
+				// cg.ka.* are added later (noteCGDefer, noteCGKeeperFacts) once their own inputs
+				// are known -- see capture.cg's own doc comment. cg.preset: ac.preset when it is
+				// set (the dashboard capture, always at least tn.Preset by newCapture, overridden
+				// by notePreset for a /compact request); the lean accountant-only capture
+				// (dashboard off) carries no preset of its own (#1451's accCapture), so this falls
+				// back to the tenancy's own default rather than reporting "" as a preset.
+				cgPreset := ac.preset
+				if cgPreset == "" {
+					cgPreset = tn.Preset
+				}
+				ac.noteCGEngineFacts(ac.observe, tr, cgPreset, cpoint.Tokens(window), string(cpoint.Source))
 			},
 			Observed: func(th thread.Result, tr apply.Trace, added time.Duration) {
 				// The thread is known before the savings tracker is told of the request: the first
@@ -1530,6 +1545,11 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			ToolDefer: func(tr *apply.Trace, th thread.Result, b []byte) []byte {
 				preDefer := b
 				b, di = h.applyToolDefer(r, tn, provider, wire, up, tr.Session, th.ID, orig, b)
+				// cg.defer.*'s request-time half (package cgevents, DeferFactsFor): di is only
+				// known from here on, strictly after Applied already built cg.* (see capture.cg's
+				// own doc comment on why this engine fills the groups in this order, the reverse
+				// of Cortex's single OnRequest pass).
+				ac.noteCGDefer(di)
 				// Deferral adds its names list to the messages after the pipeline reported its
 				// operations. Report it as an operation of its own, after theirs (#908).
 				if di != nil && !bytes.Equal(preDefer, b) {
@@ -1968,7 +1988,24 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// breakpoint moved onto the follow-up content) and the prefix a ping would replay is
 			// the one the provider just hashed. Costs nothing when no tenant has opted in.
 			Touch: func() {
-				cp.noteKeepAlivePlan(h.keeper.recordTouch(touchAlias, touchAtMs, touchSeq, tn, session, threadID, lastUpStart, ac.reqT0(), lastSentBody, up, r, provider, up.path, status, usage, usageOK, cp.earlyOpenTasks(h)))
+				open := cp.earlyOpenTasks(h)
+				cp.noteKeepAlivePlan(h.keeper.recordTouch(touchAlias, touchAtMs, touchSeq, tn, session, threadID, lastUpStart, ac.reqT0(), lastSentBody, up, r, provider, up.path, status, usage, usageOK, open))
+				// cg.ka.* (accountant/events §6.9.3, package cgevents): recordTouch's own call to
+				// keepalive.Keeper.Record has just decided whether the keeper holds this thread's
+				// credential for the gap starting now -- see cgevents.FillKeeperFacts's own doc
+				// comment on why this call must come after it, and on how this proxy's own
+				// lifecycle.Finish already guarantees that ordering by construction.
+				ac.noteCGKeeperFacts(h.keeper.Keeper, cgevents.KAInput{
+					Key:               keepalive.Key{Tenant: tn.ID, Session: session, Thread: threadID},
+					Identity:          cl,
+					ToolUseNames:      usage.ToolUseNames,
+					ToolUseIncomplete: usage.ToolUseIncomplete,
+					StopReason:        usage.StopReason,
+					UsageOK:           usageOK,
+					OpenTasks:         open,
+					Subagent:          keepalive.IsSubagentThread(threadID),
+					StartedAt:         lastUpStart,
+				})
 			},
 			Ledger: func() {
 				h.deferLedger(r.Context(), ac, di, usage, usageOK && status == http.StatusOK, deferSearches)

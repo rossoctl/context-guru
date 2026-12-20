@@ -1,0 +1,234 @@
+package cgevents_test
+
+import (
+	"regexp"
+	"testing"
+
+	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cgevents"
+	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/keepalive"
+	"github.com/rossoctl/context-guru/tooldefer"
+)
+
+// enumValuePattern is events/extra.go's own shape for a Names.Enums value
+// (docs/events/events.md §6.12.4): every normalized value this package produces must match it, or
+// events.Names.validate refuses the whole allowlist at startup.
+var enumValuePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+func TestKASkipReasonValuesIsCompleteAndShaped(t *testing.T) {
+	want := []string{
+		keepalive.ReasonNotOptedIn, keepalive.ReasonTooLarge, keepalive.ReasonExpired,
+		keepalive.ReasonOverBudget, keepalive.ReasonNotWorth, keepalive.ReasonUnsupported,
+		keepalive.ReasonPingsUsed, keepalive.ReasonStopped, keepalive.ReasonBelowLimits,
+		keepalive.ReasonDone, keepalive.ReasonNoEntry, keepalive.ReasonUnavailable,
+	}
+	if len(cgevents.KASkipReasonValues) != len(want) {
+		t.Fatalf("KASkipReasonValues has %d values, want %d (one per keepalive.Reason* const)",
+			len(cgevents.KASkipReasonValues), len(want))
+	}
+	seen := map[string]bool{}
+	for _, v := range cgevents.KASkipReasonValues {
+		if !enumValuePattern.MatchString(v) {
+			t.Errorf("KASkipReasonValues has %q, which does not match the enum-value shape %s", v, enumValuePattern)
+		}
+		if seen[v] {
+			t.Errorf("KASkipReasonValues has %q more than once", v)
+		}
+		seen[v] = true
+	}
+}
+
+func TestComponentFactsForDedupsWithinOneRun(t *testing.T) {
+	comps := []components.Report{
+		{Component: "a", TokensBefore: 100, TokensAfter: 40, CacheKeys: []string{"k1", "k2"}, DurationMs: 5},
+		// b saves from the SAME key "k1" a also stashed: half its own 2 keys are new, so its own
+		// saved tokens are credited at 1/2 (dedupSaved's own formula), not double-counted in full.
+		{Component: "b", TokensBefore: 60, TokensAfter: 40, CacheKeys: []string{"k1", "k3"}},
+		// c is Discarded: a writeback follow-up, not a fresh run, so it contributes nothing and
+		// produces no second ComponentFact for the same act.
+		{Component: "a", TokensBefore: 10, TokensAfter: 0, Discarded: 10},
+	}
+	gross, unique, facts := cgevents.ComponentFactsFor(comps)
+	if len(facts) != 2 {
+		t.Fatalf("got %d facts, want 2 (the Discarded report must be skipped)", len(facts))
+	}
+	if gross != 80 {
+		t.Errorf("gross = %d, want 80 (60 from a, 20 from b)", gross)
+	}
+	// a: no prior keys seen, saved=60, 2/2 new -> 60. b: saved=20, 1/2 new (k3 only) -> 10.
+	if unique != 70 {
+		t.Errorf("unique = %d, want 70 (60 + 10)", unique)
+	}
+	if facts[0].Name != "a" || facts[0].Action != "acted" {
+		t.Errorf("facts[0] = %+v, want Name=a Action=acted", facts[0])
+	}
+	if facts[0].First == nil || !*facts[0].First {
+		t.Errorf("facts[0].First = %v, want true (Replays == 0)", facts[0].First)
+	}
+}
+
+const sweepComponentNameForTest = "extract_llm_sweep"
+
+func TestSweepFactsForFiltersBySweepComponent(t *testing.T) {
+	comps := []components.Report{
+		// extract_llm (a different component) emits the SAME event names; must not be counted.
+		{Component: "extract_llm", Events: map[string]int{"reapplied_same_session": 9}},
+		{Component: sweepComponentNameForTest, Events: map[string]int{
+			"sweep_applied_cold": 2, "sweep_applied_warm": 1, "sweep_false_ref": 1,
+			"reapplied_same_session": 3, "sweep_warm_gate_accept": 1, "sweep_warm_rewrite_tokens": 40,
+		}},
+	}
+	sf := cgevents.SweepFactsFor(comps)
+	if sf == nil {
+		t.Fatal("SweepFactsFor returned nil, want a real SweepFacts")
+	}
+	if sf.AppliedCold != 2 || sf.AppliedWarm != 1 || sf.FalseRef != 1 {
+		t.Errorf("counts = %+v, want AppliedCold=2 AppliedWarm=1 FalseRef=1", sf)
+	}
+	if sf.Reapplied != 3 {
+		t.Errorf("Reapplied = %d, want 3 (extract_llm's 9 must not be folded in)", sf.Reapplied)
+	}
+	if sf.WarmGate != "accept" {
+		t.Errorf("WarmGate = %q, want accept", sf.WarmGate)
+	}
+	if sf.WarmRewriteTokens == nil || *sf.WarmRewriteTokens != 40 {
+		t.Errorf("WarmRewriteTokens = %v, want 40", sf.WarmRewriteTokens)
+	}
+}
+
+func TestSweepFactsForNilWhenSweepDidNotRun(t *testing.T) {
+	comps := []components.Report{{Component: "extract_llm", Events: map[string]int{"reapplied_same_session": 1}}}
+	if sf := cgevents.SweepFactsFor(comps); sf != nil {
+		t.Errorf("SweepFactsFor = %+v, want nil: the sweep did not run this request", sf)
+	}
+}
+
+func TestDeferFactsForRealOutcome(t *testing.T) {
+	di := &tooldefer.Info{Outcome: tooldefer.Outcome{
+		ListTokens:     120,
+		Loads:          []string{"grep", "read"},
+		Direct:         []string{"bash"},
+		ClientDisabled: tooldefer.ReasonBreak,
+		Why:            "probe_fail",
+	}}
+	df := cgevents.DeferFactsFor(di)
+	if df == nil {
+		t.Fatal("DeferFactsFor returned nil, want a real DeferFacts")
+	}
+	if df.ListTokens != 120 || df.Loads != 2 || df.DirectCalls != 1 {
+		t.Errorf("counts = %+v, want ListTokens=120 Loads=2 DirectCalls=1", df)
+	}
+	if df.ClientSearchDisabled != tooldefer.ReasonBreak {
+		t.Errorf("ClientSearchDisabled = %q, want %q", df.ClientSearchDisabled, tooldefer.ReasonBreak)
+	}
+	if df.Probe != "fail" {
+		t.Errorf("Probe = %q, want fail", df.Probe)
+	}
+}
+
+func TestDeferFactsForNilWhenDeferralDidNotRun(t *testing.T) {
+	if df := cgevents.DeferFactsFor(nil); df != nil {
+		t.Errorf("DeferFactsFor = %+v, want nil: deferral made no decision on this request", df)
+	}
+}
+
+func TestAddResponseFacts(t *testing.T) {
+	di := &tooldefer.Info{Outcome: tooldefer.Outcome{ListTokens: 10}}
+	df := cgevents.DeferFactsFor(di)
+	cgevents.AddResponseFacts(df, tooldefer.Request{WrongGuesses: 2, Searches: 3, DroppedSearches: 1})
+	if df.WrongGuesses != 2 || df.Searches != 3 || df.DroppedSearches != 1 {
+		t.Errorf("df = %+v, want WrongGuesses=2 Searches=3 DroppedSearches=1", df)
+	}
+	// Nil-safe: a request whose deferral never ran (df nil) must not panic.
+	cgevents.AddResponseFacts(nil, tooldefer.Request{WrongGuesses: 1})
+}
+
+// TestApplied pins Applied's contract for the three cases that matter on this engine: a plain
+// enforce run, observe mode (never applied), and a bypass or a Declined rebuild (never applied
+// even though neither is the "shadow write" case Cortex's own version of this function had to
+// guard against -- see Applied's own doc comment on why this engine has no such second case).
+func TestApplied(t *testing.T) {
+	cases := []struct {
+		name    string
+		observe bool
+		trace   apply.Trace
+		want    bool
+	}{
+		{"enforced, nothing unusual", false, apply.Trace{}, true},
+		{"observe mode", true, apply.Trace{}, false},
+		{"bypassed", false, apply.Trace{Bypassed: true}, false},
+		{"declined rebuild", false, apply.Trace{Declined: true}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := cgevents.Applied(c.observe, c.trace); got != c.want {
+				t.Errorf("Applied(%v, %+v) = %v, want %v", c.observe, c.trace, got, c.want)
+			}
+		})
+	}
+}
+
+// TestFallbackReason pins that this engine's OWN Declined cause reads as "count_changed", not
+// Cortex's "other": see FallbackReason's own doc comment on why there is exactly one real cause
+// of Trace.Declined in this engine's apply.go, unlike Cortex's call site.
+func TestFallbackReason(t *testing.T) {
+	cases := []struct {
+		name  string
+		trace apply.Trace
+		want  string
+	}{
+		{"bypassed", apply.Trace{Bypassed: true}, "bypassed"},
+		{"declined", apply.Trace{Declined: true}, "count_changed"},
+		{"neither (unknown fallback)", apply.Trace{}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := cgevents.FallbackReason(c.trace); got != c.want {
+				t.Errorf("FallbackReason(%+v) = %q, want %q", c.trace, got, c.want)
+			}
+		})
+	}
+}
+
+// TestBuildEngineFactsDeclinedAlwaysReportsFallback pins buildCGEngineFacts's / BuildEngineFacts's
+// side of the review finding Cortex's own PR #2549 fixed: Trace.Changed can be true on a Declined
+// rebuild (envelope-only fixes land independently of whether the rebuild itself succeeded), so
+// Applied must still read false and FallbackReason must still read a real value.
+func TestBuildEngineFactsDeclinedAlwaysReportsFallback(t *testing.T) {
+	trace := apply.Trace{Declined: true}
+	cg := cgevents.BuildEngineFacts(false, trace, "ultrahigh", 0, "")
+	if cg.Applied {
+		t.Error("cg.Applied = true on a Declined rebuild, want false")
+	}
+	if cg.FallbackReason != "count_changed" {
+		t.Errorf("cg.FallbackReason = %q, want %q", cg.FallbackReason, "count_changed")
+	}
+	if cg.Mode != "enforce" {
+		t.Errorf("cg.Mode = %q, want enforce", cg.Mode)
+	}
+}
+
+func TestNames(t *testing.T) {
+	names := cgevents.Names()
+	if len(names.Components) == 0 {
+		t.Error("Names().Components is empty, want the engine's registered components")
+	}
+	if len(names.Presets) == 0 {
+		t.Error("Names().Presets is empty, want the engine's preset registry")
+	}
+	for _, key := range []string{"cg.sweep.warm_gate", "cg.defer.client_search_disabled", "cg.defer.probe", "cg.ka.strategy", "cg.ka.skip_reason"} {
+		if len(names.Enums[key]) == 0 {
+			t.Errorf("Names().Enums[%q] is empty", key)
+		}
+	}
+	found := false
+	for _, op := range names.Operators {
+		if op == "keeper" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error(`Names().Operators does not contain the bare "keeper" operator`)
+	}
+}

@@ -160,6 +160,12 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	host.Trigger = c.triggers.Classify(triggerKey, triggerIn)
 	c.triggers.RecordStopReason(triggerKey, stopReason)
 	host.ToolDecls, host.ToolDeclsKnown = accrec.BuildToolDecls(wire, c.accClient, c.accForwardedRaw)
+	// cg.* (accountant/events §6.9.1-§6.9.3, package cgevents): c.cg is nil only for a request the
+	// engine never ran on at all (no session identity, or an empty body -- proxy.go's own early
+	// returns before noteCGEngineFacts), the correct "no engine" answer (a nil *CGEngineFacts
+	// means the whole cg.* group does not apply, events/cgengine.go's own doc comment), not a
+	// zero value standing in for it.
+	host.CG = c.cg
 	// accClientBody/accForwardedBody are the zero value when accEndNow never completed (a drop:
 	// accReq went back to nil via accDrop; this method's own guard above already requires accBegin
 	// to have run at all). A false "body was empty" (body.in/out.*.count all 0) is worse than one

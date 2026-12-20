@@ -430,6 +430,7 @@ func (h *Handler) deferLedger(ctx context.Context, cp *capture, di *deferInfo, u
 	// dollars wait for the accountant, so they are booked off the handler path (capture.runDeferBook).
 	tenant, booked = b.Request.Tenant, true
 	cp.noteDefer(b.Request, b.Distinct)
+	cp.noteCGDeferResponse(b.Request)
 	ledger := h.deferFlow(nil).Parts().Ledger
 	if cp == nil {
 		ledger.AddMoney(tenant, tooldefer.Money{}, false)

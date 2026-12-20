@@ -15,6 +15,7 @@ import (
 	acmetrics "github.com/rossoctl/accountant/metrics"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
@@ -276,6 +277,16 @@ type capture struct {
 	// upErrKind is resp.error_kind for an upstream call that got no response (noteUpstreamErr); "" when
 	// the upstream answered or the request never went upstream.
 	upErrKind string
+	// cg is the request's cg.* facts (accountant/events §6.9.1-§6.9.3, package cgevents), filled in
+	// three stages as each stage's own input becomes known on the request path: noteCGEngineFacts
+	// (right after the pipeline runs, Applied's own callback) builds the request-time groups;
+	// noteCGDefer (ToolDefer's own callback, which runs after Applied -- see its own doc comment)
+	// adds cg.defer.*'s request-time half; noteCGKeeperFacts (the Touch step of lifecycle.Finish,
+	// after the keeper has recorded this request's response) adds cg.ka.* and cg.defer.*'s
+	// response-time counts. nil until noteCGEngineFacts runs (a request with no session identity,
+	// or an empty body, never reaches it -- see proxy.go's own early returns -- so cg.* stays
+	// absent for it, the correct "no engine ran" answer, not a fabricated zero one).
+	cg *events.CGEngineFacts
 }
 
 // newCapture starts a capture for one request, or returns nil when the dashboard
@@ -371,6 +382,59 @@ func (c *capture) noteTrace(tr apply.Trace) {
 			c.unique[rep.Component] = c.rec.MarkUnique(c.tenant, rep.Component, rep.CacheKeys, saved)
 		}
 	}
+}
+
+// noteCGEngineFacts builds the request-time groups of cg.* (package cgevents) once the pipeline
+// has run: observe is the tenancy's own mode (c.observe, the same value cg.mode reports),
+// compactionPoint/compactionPointSource are the SAME two values already given to
+// apply.Opts.CompactionPoint/CompactionPointSource and to the dashboard row's own
+// noteCompactionPoint (proxy.go), not re-derived. cg.defer.* and cg.ka.* are added later, by
+// noteCGDefer and noteCGKeeperFacts -- see c.cg's own doc comment for why, on this proxy's own
+// lifecycle, that is not yet known here.
+func (c *capture) noteCGEngineFacts(observe bool, trace apply.Trace, preset string, compactionPoint int, compactionPointSource string) {
+	defer c.timed("noteCGEngineFacts")()
+	if c == nil {
+		return
+	}
+	c.cg = cgevents.BuildEngineFacts(observe, trace, preset, compactionPoint, compactionPointSource)
+}
+
+// noteCGDefer adds cg.defer.*'s request-time half (package cgevents, DeferFactsFor) once tool
+// deferral's own decision for this request is known. Nil-safe, and a no-op when noteCGEngineFacts
+// never ran (c.cg nil: the pipeline did not run for this request either).
+func (c *capture) noteCGDefer(di *deferInfo) {
+	defer c.timed("noteCGDefer")()
+	if c == nil || c.cg == nil {
+		return
+	}
+	c.cg.Defer = cgevents.DeferFactsFor(di)
+}
+
+// noteCGKeeperFacts adds cg.ka.* (package cgevents, FillKeeperFacts) once the keeper has recorded
+// this request's response. Nil-safe, and a no-op when noteCGEngineFacts never ran. Called from the
+// Touch step of lifecycle.Finish (step 1), strictly BEFORE the Ledger step (step 2, deferLedger)
+// that notes the request's tool-deferral response-time counts -- see noteCGDeferResponse, which
+// those counts need, called separately and later.
+func (c *capture) noteCGKeeperFacts(keeper *keepalive.Keeper, in cgevents.KAInput) {
+	defer c.timed("noteCGKeeperFacts")()
+	if c == nil || c.cg == nil {
+		return
+	}
+	cgevents.FillKeeperFacts(c.cg, keeper, in)
+}
+
+// noteCGDeferResponse adds cg.defer.*'s response-time counts (WrongGuesses/Searches/
+// DroppedSearches; package cgevents, AddResponseFacts) from r, this request's own tool-deferral
+// ledger entry (tooldefer.Flow.Book's own Request, the SAME one noteDefer just recorded on
+// c.deferFacts). Called from deferLedger, the Ledger step of lifecycle.Finish (step 2, after
+// Touch). Nil-safe, and a no-op when noteCGEngineFacts never ran or deferral made no cg.defer.*
+// group to add to (c.cg.Defer nil: DeferFactsFor already returned nil for this request).
+func (c *capture) noteCGDeferResponse(r tooldefer.Request) {
+	defer c.timed("noteCGDeferResponse")()
+	if c == nil || c.cg == nil {
+		return
+	}
+	cgevents.AddResponseFacts(c.cg.Defer, r)
 }
 
 // noteAgentCompaction records that this request is the agent's own compaction request.
