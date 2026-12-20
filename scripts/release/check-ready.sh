@@ -53,13 +53,20 @@ no() { echo "NOT READY: $*"; fail=1; }
 api() { local what=$1; shift; gh "$@" || { echo "ERROR: could not read $what from GitHub (gh $1 failed)" >&2; exit 2; }; }
 
 pj=$(api "the PR" pr view "$pr" --repo "$repo" --json state,isDraft,mergeable,headRefOid,title,body)
+# GitHub computes "mergeable" lazily. After main moves (or a fresh push) the first read says UNKNOWN
+# and starts the computation. Read again a few times before we call it a failure.
+tries=${CG_MERGEABLE_TRIES:-6}
+while [ "$(jq -r .mergeable <<<"$pj")" = UNKNOWN ] && [ "$tries" -gt 1 ]; do
+  tries=$((tries - 1)); sleep "${CG_MERGEABLE_SLEEP:-5}"
+  pj=$(api "the PR" pr view "$pr" --repo "$repo" --json state,isDraft,mergeable,headRefOid,title,body)
+done
 sha=$(jq -r .headRefOid <<<"$pj")
 echo "PR #$pr: $(jq -r .title <<<"$pj")"
 echo "head: $sha"
 [ "$(jq -r .state <<<"$pj")" = OPEN ] || no "the PR is $(jq -r .state <<<"$pj")"
 [ "$(jq -r .isDraft <<<"$pj")" = false ] || no "the PR is a draft"
 m=$(jq -r .mergeable <<<"$pj")
-[ "$m" = MERGEABLE ] || no "mergeable=$m (CONFLICTING: the author rebases; UNKNOWN: ask again in a minute)"
+[ "$m" = MERGEABLE ] || no "mergeable=$m (CONFLICTING: the author rebases; UNKNOWN: GitHub still computes it after the retries, ask again in a minute)"
 
 # Review markers: <!-- offload-review reviewer=N round=R sha=S backend=B verdict=V -->
 bodies=$(api "the reviews" api --paginate "repos/$repo/pulls/$pr/reviews" --jq '.[].body')
