@@ -1,0 +1,82 @@
+package keepalive
+
+import (
+	"reflect"
+
+	"github.com/rossoctl/context-guru/hostcheck"
+)
+
+// optionsClass classifies every field of Options (#1796, split from #1616). New builds a
+// Keeper from Options once, at host start — the one host input here that is pure wiring, with
+// no per-request data, so Check against it is meaningful before the first request ever arrives.
+// hostcheck_test.go fails when a field here has no entry, or an entry here names no field.
+var optionsClass = hostcheck.Registry{
+	"Dispatcher": {Kind: hostcheck.Required, Effect: "no pings can be sent or priced; New panics on this one today"},
+	"Spare": {Kind: hostcheck.Optional,
+		Effect: "pings are not rate-limited against the tenant's spare rate/concurrency headroom"},
+	"Now": {Kind: hostcheck.Optional, Effect: "uses time.Now()"},
+	"Go":  {Kind: hostcheck.Optional, Effect: "runs each ping with a bare `go f()`"},
+	"OnTick": {Kind: hostcheck.ProxyOnly,
+		Effect: "the proxy's own start-of-sweep housekeeping hook; no keepalive behavior reads it"},
+	"OpenTasks": {Kind: hostcheck.Optional,
+		Effect: "the sweep's held wait-cause answer reads 0 background, 0 teammate tasks"},
+	"TerminalTools": {Kind: hostcheck.Optional, Effect: "uses the shipped terminal-tool list (#857)"},
+}
+
+// Check returns every Required field of o that is currently unset, each with its effect. A host
+// calls it once, in New or just before, and logs the result with hostcheck.Warn.
+func (o Options) Check() []string {
+	return hostcheck.Check(reflect.ValueOf(o), optionsClass)
+}
+
+// recordClass classifies every field of Record (#1796, split from #1616). Required means every
+// host that calls Keeper.Record for a finished request must set it; Optional means the documented
+// fallback applies; ProxyOnly means only the proxy has a reason to set it.
+var recordClass = hostcheck.Registry{
+	// Key is Optional, not Required: its zero value (Tenant, Session and Thread all "") is the
+	// legitimate single-tenant, primary-thread key, not a sign the host forgot to set it.
+	"Key":       {Kind: hostcheck.Optional, Effect: "files the ping under the single-tenant, primary-thread key"},
+	"StartedAt": {Kind: hostcheck.Required, Effect: "idle and liveness clocks cannot be computed from this request"},
+	"Body":      {Kind: hostcheck.Required, Effect: "the keeper has no masked copy of the transcript to ping with"},
+	"TouchAlias": {Kind: hostcheck.Optional,
+		Effect: "the touch derives its key from Body, right only when the host sends the transcript unchanged (tool deferral breaks it)"},
+	"TouchAtMs": {Kind: hostcheck.Optional,
+		Effect: "the confirm (apply.ConfirmRealTouch) is a no-op for this request; a stored 1-hour touch stays under the clock until its hour ends, with no error"},
+	"TouchSeq": {Kind: hostcheck.Optional, Effect: "the confirm is not exact within one millisecond"},
+	"Provider": {Kind: hostcheck.Required, Effect: "Dispatcher.Price has no provider to price the ping against"},
+	"Endpoint": {Kind: hostcheck.Optional, Effect: "Dispatcher.Price sees no upstream host for the ping"},
+	"Route":    {Kind: hostcheck.Optional, Effect: "the upstream path is not recorded; diagnostic only"},
+	"Status":   {Kind: hostcheck.Required, Effect: "the response's status is unknown; the entry cannot tell a success from a failure"},
+	"Usage":    {Kind: hostcheck.Required, Effect: "the response's token usage is unknown to the entry"},
+	"Cred": {Kind: hostcheck.Optional,
+		Effect: "reads as a server-held credential; never subject to the dead-credential mark"},
+	"Client": {Kind: hostcheck.ProxyOnly,
+		Effect: "the client-ended signal (MarkEnded, proxy/clientsignal.go) is proxy-only; no effect elsewhere"},
+	"Identity": {Kind: hostcheck.Optional,
+		Effect: "a wait for a person reads as human (waitcause.HumanFallback) on an end_turn with nothing open"},
+	"UsageOK": {Kind: hostcheck.Optional,
+		Effect: "reads as usage unconfirmed for this response, the correct reading when the upstream genuinely reported none"},
+	"ToolUseNames": {Kind: hostcheck.Optional,
+		Effect: "the wait-cause classification (waitcause.ClassifyWaitingFor) runs with no tool names"},
+	"ToolUseIncomplete": {Kind: hostcheck.Optional,
+		Effect: "the terminal-tool rule applies even on a spliced sniff window (#857)"},
+	"OpenTasks": {Kind: hostcheck.Optional, Effect: "the tracker's own open-task counts decide, as before"},
+	"Policy":    {Kind: hostcheck.Required, Effect: "the entry has no resolved policy to schedule pings against"},
+	"Tag": {Kind: hostcheck.ProxyOnly,
+		Effect: "a dashboard label (the proxy's applied strategy id); no behavior depends on it"},
+	"Preset": {Kind: hostcheck.ProxyOnly, Effect: "a dashboard label only"},
+	"Header": {Kind: hostcheck.Optional, Effect: "PingHeaders' allow-list has nothing to read"},
+	"Store": {Kind: hostcheck.Required,
+		Effect: "a ping refreshes the provider's cache entry but writes nothing the request path reads; the next real request can measure idle from the wrong timestamp and read cold when the provider is still warm (#1616)"},
+	"Emitter": {Kind: hostcheck.Optional, Effect: "defaults to components.NopEmitter{}"},
+	"Hold": {Kind: hostcheck.Optional,
+		Effect: "no credential ref is captured for a tracked entry, so none is released for it either"},
+	"Plan": {Kind: hostcheck.Optional, Effect: "the host reads that no plan was built for this wait"}, //arch:ok c1 "Plan" is a Record field name used as a map key, not a client signal
+}
+
+// Check returns every Required field of r that is currently unset, each with its effect. A host
+// calls it once per distinct wiring (Record is built fresh per finished request, but the set of
+// fields a given host always fills is fixed), and logs the result with hostcheck.Warn.
+func (r Record) Check() []string {
+	return hostcheck.Check(reflect.ValueOf(r), recordClass)
+}

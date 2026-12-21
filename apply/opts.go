@@ -1,12 +1,14 @@
 package apply
 
 import (
+	"reflect"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/hostcheck"
 	"github.com/rossoctl/context-guru/modes"
 	"github.com/rossoctl/context-guru/thread"
 )
@@ -167,6 +169,66 @@ type Opts struct {
 	// removes the concurrent-turn race in the legacy read-then-deferred-write of prevLen.
 	// nil => the legacy store-backed path, unchanged for library callers and /compact.
 	Tracker *modes.Tracker
+}
+
+// optsClass classifies every field of Opts (#1796, split from #1616). Required means every host
+// that wants the field's feature must set it; Check reports it unset with its effect. Optional
+// means the documented fallback above applies; a host that leaves it zero gets exactly that, on
+// purpose. opts_hostcheck_test.go fails when a field here has no entry, or an entry here names no
+// field — so a new field cannot ship without the author deciding its class.
+var optsClass = hostcheck.Registry{
+	"Provider": {Kind: hostcheck.Required, Effect: "the wire format cannot be read; apply has no provider to parse the body against"},
+	"Body":     {Kind: hostcheck.Required, Effect: "there is no request body to process"},
+	"API": {Kind: hostcheck.Optional,
+		Effect: "selects Chat Completions/Messages, the default wire shape"},
+	"Session": {Kind: hostcheck.Optional,
+		Effect: "falls back to a content hash of the system prompt and the first user message; two tenants running the same agent on the same repository collide without Tenant set"},
+	"ThreadOf": {Kind: hostcheck.Optional,
+		Effect: "every request stays on the primary thread; no thread-aware splitting"},
+	"Tenant": {Kind: hostcheck.Optional,
+		Effect: "every session key is unnamespaced; fine for a single-tenant host, a cross-tenant collision risk for a multi-tenant one"},
+	"Bypass": {Kind: hostcheck.Optional, Effect: "no request bypasses the pipeline by default"},
+	"Client": {Kind: hostcheck.Optional,
+		Effect: "every request gets the generic client fallback rules (agent/rules.go)"},
+	"Models": {Kind: hostcheck.Required, Effect: "the pipeline has no model spec to size or price against"},
+	"Window": {Kind: hostcheck.Optional,
+		Effect: "reads as unknown (0); a component deciding how full the context is gets no answer"},
+	"WindowExact": {Kind: hostcheck.Optional,
+		Effect: "the window reads as a guess; a component that needs an exact figure skips its optimization"},
+	"CompactionPoint": {Kind: hostcheck.Optional,
+		Effect: "C reads as unknown (0); components fall back to Window, which can overstate the baseline"},
+	"CompactionPointSource": {Kind: hostcheck.Optional,
+		Effect: "the source of CompactionPoint is not recorded for diagnostics"},
+	"CompactionPointKind": {Kind: hostcheck.Optional, Effect: "the point reads as fractional, the zero Kind"},
+	"CacheMode":           {Kind: hostcheck.Optional, Effect: "resolves to auto, the default"},
+	"Now":                 {Kind: hostcheck.Optional, Effect: "uses time.Now()"},
+	"SelfRates": {Kind: hostcheck.Optional,
+		Effect: "a component pricing its own model's calls has no rate and falls back to its own estimate"},
+	"RatesFor": {Kind: hostcheck.Optional,
+		Effect: "a component that compacts with a different model cannot price that model's calls from the operator's rate card"},
+	"Mode":      {Kind: hostcheck.Optional, Effect: "runs in ModeSync, today's default behavior"},
+	"HeadTTL1h": {Kind: hostcheck.Optional, Effect: "the head breakpoints (tools, system) stay at the 5-minute tier"},
+	"OneHourFirst": {Kind: hostcheck.Required,
+		Effect: "main threads never relabel to the 1-hour tier (#1261); they keep writing at the 5-minute tier and go cold on every sweep"},
+	"HeadTTLMinBytes": {Kind: hostcheck.Optional,
+		Effect: "0 turns the 1-hour head-TTL upgrade off outright, rather than defaulting"},
+	"PrefixAsk": {Kind: hostcheck.Optional,
+		Effect: "no component gets a prefix question; cache_aware_summarizer and the sweep's question degrade on the affected wire format"},
+	"CanSweepAtPing": {Kind: hostcheck.Required,
+		Effect: "the sweep is never asked at a keep-alive ping; it answers from the regular request path only"},
+	"EffortHostHandles": {Kind: hostcheck.Optional,
+		Effect: "apply places no effort marker; a host that wants the beta marker must opt in explicitly"},
+	"NoEffortGuide": {Kind: hostcheck.Optional, Effect: "the effort guide block stays in the body, the default"},
+	"Tracker": {Kind: hostcheck.Required,
+		Effect: "no cold detection; ColdCache never becomes true and the cold-only cuts (the sweep) never apply (#1611, #2277)"},
+}
+
+// Check returns every Required field of o that is currently unset, each with its effect
+// (hostcheck.Check). A host calls it once, with its real wiring, and logs the result as a WARN
+// (hostcheck.Warn) so a missing field is a log line instead of a feature that silently never
+// fires (#1796).
+func (o Opts) Check() []string {
+	return hostcheck.Check(reflect.ValueOf(o), optsClass)
 }
 
 // Result is BodyOpts' output.
