@@ -39,7 +39,7 @@ type Breakpoints struct {
 	System   int // system.#.cache_control / .cachePoint
 	Tools    int // tools.#.cache_control / .cachePoint
 	Messages int // messages.#.cache_control (message level)
-	Blocks   int // messages.#.content.#.cache_control / .cachePoint, at any depth of content nesting (a tool_result block's own content, issue #1608)
+	Blocks   int // messages.#.content.#.cache_control / .cachePoint (content-block level)
 	// Root is 1 when the body has a top-level cache_control (Anthropic's automatic caching). The
 	// provider puts one breakpoint on the last cacheable block, so it counts against the cap.
 	Root int
