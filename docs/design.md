@@ -82,12 +82,22 @@ of the struct has no entry, or an entry names a field the struct no longer has �
 cannot ship without its author deciding its class.
 
 A host calls `<Type>.Check()` and logs a non-empty result with `hostcheck.Warn`, one `slog.Warn`
-naming every unset Required field. This library does that once per process: `keepalive.Keeper.Start`
-for `Options` (the one input here with no per-request data, so the check is meaningful before the
-first request), and `lifecycle.Prepare`/`lifecycle.Finish` for `Pre`/`Fin` (guarded by a
-`sync.Once`, since those are rebuilt fresh every request but a host's wiring of them does not
-change request to request). `apply.Opts` and `keepalive.Record` carry no such at-start hook in this
-library — a host calls `Check()` on its own wiring at a point of its choosing.
+naming every unset Required field. This library does that once per process:
+
+- `lifecycle.Prepare`/`lifecycle.Finish`, for `Pre`/`Fin`, guarded by a `sync.Once` (those two are
+  rebuilt fresh every request, but a host's wiring of them does not change request to request).
+  This one is live: a host missing a Required field of `Pre` or `Fin` sees the WARN.
+- `keepalive.Keeper.Start`, for `Options`, after the `CONTEXT_GURU_KEEPALIVE` kill-switch check (no
+  WARN, like no sweep, when the switch is off). **This one cannot fire in practice today:**
+  `Options.Dispatcher` is the only Required field `Options` has, and `keepalive.New` already panics
+  when it is nil, so every `*Keeper` that reaches `Start` was built with a Dispatcher. The call in
+  `Start` is a forward-looking guard for the day `Options` gains a second Required field, and
+  documents the pattern for `apply.Opts` and `keepalive.Record`, which have no at-start call of
+  their own. A host that wants a *live* check of `Options` calls `Options.Check()` itself, before
+  `New`, not after — `New`'s panic already forces the one Required field that exists today.
+
+`apply.Opts` and `keepalive.Record` carry no at-start hook in this library — a host calls `Check()`
+on its own wiring at a point of its choosing.
 
 This classifies and reports only; it changes no request-path behavior. A host-side conformance
 test that asserts `Check()` is empty on its real inputs (so a new Required field fails that host's

@@ -10,6 +10,15 @@ import (
 	"github.com/rossoctl/context-guru/store"
 )
 
+// bareKeeper builds a *Keeper the way New does, but without New's panic on a nil Dispatcher: the
+// only way to get a *Keeper whose Options.Check() is non-empty, since New's panic on Dispatcher
+// makes that unreachable through the normal constructor (#1796, see Start's doc).
+func bareKeeper(o Options) *Keeper {
+	return &Keeper{o: o, stop: make(chan struct{}), done: make(chan struct{}),
+		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, headTok: map[string]int64{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
+		routeFails: map[string]int{}, routeTripped: map[string]time.Time{}, credDead: map[string]time.Time{}}
+}
+
 // TestOptionsClassCoversEveryField guards optionsClass against drift from Options (#1796): a new
 // field with no entry would otherwise ship with no decision on whether every host must set it.
 func TestOptionsClassCoversEveryField(t *testing.T) {
@@ -70,5 +79,37 @@ func TestRecordCheckReportsRequiredFieldsOnly(t *testing.T) {
 	}
 	if got := wired.Check(); len(got) != 0 {
 		t.Errorf("a fully-wired Record reported %v; want none", got)
+	}
+}
+
+// TestStartWarnsWhenARequiredFieldIsMissing drives Keeper.Start itself, not just
+// Options.Check(), so a regression that drops the hostcheck.Warn call from Start (or moves it
+// back ahead of the kill-switch check) shows here. It uses bareKeeper because New's own panic on
+// a nil Dispatcher makes a *Keeper with an unset Required field unreachable in real use — see
+// Start's doc comment for why the call is a forward-looking guard today, not a live one.
+func TestStartWarnsWhenARequiredFieldIsMissing(t *testing.T) {
+	buf := captureLog(t)
+	k := bareKeeper(Options{}) // Dispatcher unset: the only Required field in optionsClass today
+
+	k.Start()
+	t.Cleanup(k.Shutdown)
+
+	if got := buf.String(); !strings.Contains(got, "keepalive.Options") || !strings.Contains(got, "Dispatcher unset:") {
+		t.Fatalf("Start did not WARN about its missing Required field; log = %q", got)
+	}
+}
+
+// TestStartDoesNotWarnWhenTheKillSwitchIsSet pins the ordering fix: Start must not log the WARN
+// at all when CONTEXT_GURU_KEEPALIVE turns the sweep off, matching its doc comment ("no-op: no
+// sweep, no WARN").
+func TestStartDoesNotWarnWhenTheKillSwitchIsSet(t *testing.T) {
+	t.Setenv("CONTEXT_GURU_KEEPALIVE", "off")
+	buf := captureLog(t)
+	k := bareKeeper(Options{})
+
+	k.Start()
+
+	if got := buf.String(); strings.Contains(got, "keepalive.Options") {
+		t.Errorf("Start WARNed with the kill switch set; log = %q", got)
 	}
 }

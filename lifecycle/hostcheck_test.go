@@ -1,8 +1,10 @@
 package lifecycle
 
 import (
+	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +14,34 @@ import (
 	"github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
 )
+
+// logBuf captures what slog writes while a test runs. It restores the old logger in the cleanup.
+// (Same pattern as keepalive/onehour_test.go's captureLog; lifecycle has no helper of its own yet.)
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func captureLog(t *testing.T) *logBuf {
+	t.Helper()
+	buf := &logBuf{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
 
 // TestPreClassCoversEveryField guards preClass against drift from Pre (#1796): a new field with
 // no entry would otherwise ship with no decision on whether every host must set it.
@@ -92,5 +122,43 @@ func TestFinCheckReportsRequiredFieldsOnly(t *testing.T) {
 	}
 	if got := wired.Check(); len(got) != 0 {
 		t.Errorf("a fully-wired Fin reported %v; want none", got)
+	}
+}
+
+// TestPrepareWarnsOnceWhenARequiredFieldIsMissing drives Prepare itself, not just Pre.Check(), so
+// a regression that drops the hostcheck.Warn call from Prepare (or breaks its wiring) shows here.
+// preWarnOnce is reset first: Prepare may already have run, in an earlier test of this package,
+// before this one starts, which would otherwise make the Once look already "spent".
+func TestPrepareWarnsOnceWhenARequiredFieldIsMissing(t *testing.T) {
+	preWarnOnce = sync.Once{}
+	buf := captureLog(t)
+
+	Prepare(Pre{}) // every Required field unset: Pipe, Store, Orig, Apply, Arrive, Account
+	first := buf.String()
+	if !strings.Contains(first, "lifecycle.Pre") || !strings.Contains(first, "Arrive unset:") {
+		t.Fatalf("Prepare did not WARN about its missing Required fields; log = %q", first)
+	}
+
+	Prepare(Pre{}) // a second call must not log a second WARN: the sync.Once already fired
+	if second := buf.String(); second != first {
+		t.Errorf("a second Prepare call logged again: got %q, want no change from %q", second, first)
+	}
+}
+
+// TestFinishWarnsOnceWhenARequiredFieldIsMissing is TestPrepareWarnsOnceWhenARequiredFieldIsMissing
+// for Finish/Fin.
+func TestFinishWarnsOnceWhenARequiredFieldIsMissing(t *testing.T) {
+	finWarnOnce = sync.Once{}
+	buf := captureLog(t)
+
+	Finish(Fin{}) // every Required field unset: Store, Touch
+	first := buf.String()
+	if !strings.Contains(first, "lifecycle.Fin") || !strings.Contains(first, "Touch unset:") {
+		t.Fatalf("Finish did not WARN about its missing Required fields; log = %q", first)
+	}
+
+	Finish(Fin{}) // a second call must not log a second WARN: the sync.Once already fired
+	if second := buf.String(); second != first {
+		t.Errorf("a second Finish call logged again: got %q, want no change from %q", second, first)
 	}
 }

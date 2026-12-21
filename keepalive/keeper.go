@@ -689,23 +689,31 @@ func (k *Keeper) spare(tenant string) (func(), error) {
 	return k.o.Spare(tenant, reserveFrac)
 }
 
-// Start launches the sweep goroutine. Nil-safe, and a no-op when the kill switch is set.
+// Start launches the sweep goroutine. Nil-safe, and a no-op (no sweep, no WARN) when the kill
+// switch is set.
 //
-// It also logs one WARN, via hostcheck.Warn, when o.Check() (the Options this Keeper was built
-// with) names a Required field this host left unset (#1796, split from #1616). Options is the
-// one host input in this package with no per-request data, so it is the natural place for the
+// When the kill switch is not set, it also logs one WARN, via hostcheck.Warn, naming each
+// Required field of Options this host left unset (#1796, split from #1616). Options is the one
+// host input in this package with no per-request data, so it is the natural place for an
 // at-start check; Record (built fresh per finished request) has its own Check method, which a
 // host calls at its own discretion.
+//
+// Today this WARN cannot actually fire through Start: New panics when o.Dispatcher is nil
+// (Options' only Required field today), so every *Keeper that reaches Start already has one. It
+// is a forward-looking guard for the next Required field Options gains, and documentation of the
+// pattern a host should follow for apply.Opts and keepalive.Record, which have no such call of
+// their own — a host wanting a LIVE check of Options before New's panic calls Options.Check()
+// itself, before New, not after.
 func (k *Keeper) Start() {
 	if k == nil {
 		return
 	}
-	hostcheck.Warn("keepalive.Options", k.o.Check())
 	if Disabled() {
 		slog.Info("context-guru: cache keep-alive disabled by CONTEXT_GURU_KEEPALIVE")
 		close(k.done)
 		return
 	}
+	hostcheck.Warn("keepalive.Options", k.o.Check())
 	k.started.Store(true)
 	go func() {
 		defer close(k.done)
