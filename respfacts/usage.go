@@ -158,6 +158,7 @@ func parseUsageHasInput(body []byte) (providerusage.Tiers, bool, Miss) {
 	// every other host. hasInput is Parse's own signal for whether this block carried a nonzero
 	// input/prompt count, read by ParseSSEUsage's Merger.
 	ht, hasInput, known := hostusage.Parse(u)
+	excludeBobShapedChatCacheWrite(u, &ht)
 	if !known {
 		// A usage block IS here and this parser read nothing out of it — the Bedrock Converse
 		// camelCase shape (`usage.inputTokens`) is the known instance. The DIALECT is deliberately
@@ -174,6 +175,39 @@ func parseUsageHasInput(body []byte) (providerusage.Tiers, bool, Miss) {
 		return providerusage.Tiers{}, hasInput, MissZero
 	}
 	return tiers, hasInput, MissNone
+}
+
+// excludeBobShapedChatCacheWrite is context-guru#1599 Part 1's delta 5. accountant/host/usage.Parse's
+// chat (prompt_tokens) dialect reads prompt_tokens_details.cache_write_tokens (and a bare
+// cache_write_tokens, and an Anthropic-style cache_creation_input_tokens fallback) as a real OpenAI-
+// compatible-gateway cache write (accountant#182) -- a correct, intentional feature of the shared
+// package. Bob's own model route (agent/bob) reports a usage block in this exact chat shape, with
+// this exact field name, for something that is NOT a real OpenAI cache write; only agent/bob's own
+// dedicated usage reader (agent/bob/usage.go's readUsage, untouched by this change) is meant to
+// interpret it. The generic parse path this function guards has no way to tell a real OpenAI-
+// compatible gateway's block from Bob's apart by shape alone -- both use the identical field name --
+// so it does not try: it always drops a chat-dialect cache write on the generic path, the same way
+// the parser this package used before this move always did (it never read a write field for this
+// dialect at all). A host that wants Bob's write read generically would need its own route-scoped
+// call, not this one. See TestNonBobRoutesIgnoreBobCacheWrites (proxy/bobusage_test.go), the
+// user-mandated invariant this restores.
+//
+// u is the ORIGINAL usage block (before Parse ran), read again here only to tell the chat dialect
+// apart from Anthropic/Responses (prompt_tokens present, no input_tokens) -- Parse itself does not
+// keep that distinction on its Tiers return. t is adjusted in place: the write tiers this dialect
+// must not carry on the generic path are zeroed, and FreshInput is corrected back up by the amount
+// Parse had already subtracted for them (Parse's own rule: fresh = prompt - read - write).
+func excludeBobShapedChatCacheWrite(u gjson.Result, t *hostusage.Tiers) {
+	if u.Get("input_tokens").Exists() || !u.Get("prompt_tokens").Exists() {
+		return // not the chat dialect
+	}
+	if t.CacheWrite == 0 && t.CacheWrite1h == 0 {
+		return
+	}
+	t.FreshInput += t.CacheWrite
+	t.CacheWrite = 0
+	t.CacheWrite1h = 0
+	t.Present &^= hostusage.KindCacheWrite
 }
 
 // ParseSSEUsage pulls usage out of a streamed response, with #200's classification. Both dialects
@@ -240,6 +274,7 @@ func ParseSSEUsage(raw []byte) (providerusage.Tiers, Miss, string) {
 			// u is already a found block, so this reaches accountant/host/usage.Parse directly (the
 			// nested-path/ValidBytes branches above never apply to an already-present block).
 			ht, hasInput, known := hostusage.Parse(u)
+			excludeBobShapedChatCacheWrite(u, &ht)
 			why := MissNone
 			switch {
 			case !known:
