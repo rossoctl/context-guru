@@ -11,10 +11,10 @@ import (
 // BuildPing fills events.Ping from a components.KeepAliveReport
 // (docs/accountant/events-integration-plan.md, Sub-plan C3). Every KeepAliveEmitter.KeepAlivePing
 // call today is for an attempted ping — sent (keepalive/keeper.go's record1, keepalive/manual.go),
-// failed by timeout (keeper.go's recordTimedOut), or a sweep-question substitute
-// (keepalive/substitute.go) — never a decision to refuse a ping without attempting one, which has
-// no call site yet. So this never reports outcome "refused": a known, documented gap, not a
-// silent one.
+// failed by timeout (keeper.go's recordTimedOut), a sweep-question substitute, or a
+// cache_aware_summarizer substitute (both keepalive/substitute.go) — never a decision to refuse a
+// ping without attempting one, which has no call site yet. So this never reports outcome
+// "refused": a known, documented gap, not a silent one.
 func BuildPing(r components.KeepAliveReport) events.Ping {
 	kind := "plain"
 	switch {
@@ -22,6 +22,8 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 		kind = "manual"
 	case r.SweepAnswerUSD != 0 || r.SweepAnswer != (components.SweepAnswerTokens{}):
 		kind = "sweep_question"
+	case r.SummarySubstitute:
+		kind = "summary"
 	}
 
 	outcome := "sent"
