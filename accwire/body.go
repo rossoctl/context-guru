@@ -255,6 +255,24 @@ func breakpointsOf(sec sections) []accountant.Breakpoint {
 		}
 		return "5m"
 	}
+	// scanContent walks one element's "content" array for marks on its blocks, and recurses into a
+	// block's own nested "content" array (a tool_result block's own content), at any depth, the same
+	// way FindCacheMark already does for the hash. Every mark found belongs to pos: the position is a
+	// whole message (or tool, or system entry), not one block or nesting level of it (#1272).
+	var scanContent func(pos accountant.Position, el gjson.Result)
+	scanContent = func(pos accountant.Position, el gjson.Result) {
+		content := el.Get("content")
+		if !content.IsArray() || !schema.MayHoldBreakpoint(content.Raw) {
+			return
+		}
+		content.ForEach(func(_, blk gjson.Result) bool {
+			if blk.IsObject() {
+				schema.EachMark(blk, func(mark gjson.Result) { add(pos, ttl(mark)) })
+				scanContent(pos, blk)
+			}
+			return true
+		})
+	}
 	// scan reads one array. eachMark is schema's rule for what a mark is: an object under cache_control, or
 	// under cachePoint (Bedrock) on a tool, a system block or a content block. A message holds cache_control only.
 	scan := func(sec accountant.Section, arr gjson.Result, eachMark func(gjson.Result, func(gjson.Result))) {
@@ -266,14 +284,7 @@ func breakpointsOf(sec sections) []accountant.Breakpoint {
 			}
 			pos := accountant.Position{Section: sec, Index: i}
 			eachMark(el, func(mark gjson.Result) { add(pos, ttl(mark)) })
-			if content := el.Get("content"); content.IsArray() && schema.MayHoldBreakpoint(content.Raw) {
-				content.ForEach(func(_, blk gjson.Result) bool {
-					if blk.IsObject() {
-						schema.EachMark(blk, func(mark gjson.Result) { add(pos, ttl(mark)) })
-					}
-					return true
-				})
-			}
+			scanContent(pos, el)
 			i++
 			return true
 		})
