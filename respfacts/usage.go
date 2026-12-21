@@ -9,6 +9,9 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	hostusage "github.com/rossoctl/accountant/host/usage"
+
+	"github.com/rossoctl/context-guru/acadapter"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/providerusage"
 	"github.com/rossoctl/context-guru/schema"
@@ -101,6 +104,15 @@ var nestedUsagePaths = [...]string{"response.usage", "usageMetadata", "data.usag
 // ParseSSEUsage calls this per event and must not have its skips classified. Only Read, which
 // sees the whole response, is in a position to say anything about it.
 func ParseUsage(body []byte) (providerusage.Tiers, Miss) {
+	t, _, why := parseUsageHasInput(body)
+	return t, why
+}
+
+// parseUsageHasInput is ParseUsage plus hasInput (accountant/host/usage.Parse's second return), the
+// signal ParseSSEUsage's merge needs and ParseUsage's own callers do not. See
+// accountant/host/usage.Parse: hasInput is true when this block carried a nonzero input or prompt
+// token count, as opposed to an output-only or cache-only event.
+func parseUsageHasInput(body []byte) (providerusage.Tiers, bool, Miss) {
 	u := gjson.GetBytes(body, "usage")
 	if !providerusage.Present(u) {
 		// A block SOMEWHERE ELSE is a parser gap; nothing anywhere is a provider that said
@@ -117,7 +129,7 @@ func ParseUsage(body []byte) (providerusage.Tiers, Miss) {
 		// transport problem.
 		for _, p := range nestedUsagePaths {
 			if providerusage.Present(gjson.GetBytes(body, p)) {
-				return providerusage.Tiers{}, MissUnparsed
+				return providerusage.Tiers{}, false, MissUnparsed
 			}
 		}
 		// And bytes we cannot parse are a THIRD thing, with its own remedy: nothing could be
@@ -137,37 +149,56 @@ func ParseUsage(body []byte) (providerusage.Tiers, Miss) {
 		// correctly above and never reaches here. This fires only when the splice actually hid
 		// the block, which is the only case where anything is lost.
 		if !gjson.ValidBytes(body) {
-			return providerusage.Tiers{}, MissUnreadable
+			return providerusage.Tiers{}, false, MissUnreadable
 		}
-		return providerusage.Tiers{}, MissAbsent
+		return providerusage.Tiers{}, false, MissAbsent
 	}
-	tiers, known := providerusage.Parse(u)
+	// The dialect read itself is accountant/host/usage.Parse (accountant#150 phase 5 item 2): the
+	// cache-tier merge rules this package used to keep its own copy of now live once, shared with
+	// every other host. hasInput is Parse's own signal for whether this block carried a nonzero
+	// input/prompt count, read by ParseSSEUsage's Merger.
+	ht, hasInput, known := hostusage.Parse(u)
 	if !known {
 		// A usage block IS here and this parser read nothing out of it — the Bedrock Converse
 		// camelCase shape (`usage.inputTokens`) is the known instance. The DIALECT is deliberately
 		// not added here: getting the field names wrong (`cacheWriteInputTokens` vs
 		// `cacheCreationInputTokens`) yields a parser that looks correct and reads zero. What
 		// closes that gap is the shape record in Read, which needs no guess.
-		return providerusage.Tiers{}, MissUnparsed
+		return providerusage.Tiers{}, false, MissUnparsed
 	}
+	tiers := acadapter.ToProviderUsage(ht)
 	if tiers.Zero() {
 		// Recognised and genuinely zero, which is legitimate on some responses. Kept out of the
 		// unparsed counter, or every such response would inflate the one number that means a
 		// dialect is missing.
-		return providerusage.Tiers{}, MissZero
+		return providerusage.Tiers{}, hasInput, MissZero
 	}
-	return tiers, MissNone
+	return tiers, hasInput, MissNone
 }
 
 // ParseSSEUsage pulls usage out of a streamed response, with #200's classification. Both dialects
 // report it in terminal events (Anthropic: message_start carries the input tiers and message_delta
 // the output; OpenAI: a final chunk with `usage`).
 //
-// The INPUT tiers (fresh, cache read, cache write) are taken as ONE set from the last event that carries an
-// input count, so a later event replaces an earlier one's tiers (#745): a litellm gateway puts the TOTAL
-// prompt in message_start and the true split in message_delta, and a per-field maximum counted the read
-// twice. An event with no input count (a real Anthropic message_delta) leaves the earlier tiers alone.
-// Output keeps the maximum, because the last event carries the final count and a repeat must not double it.
+// The merge across events is accountant/host/usage.Merger (accountant#150 phase 5 item 2,
+// context-guru#1599): FreshInput is REPLACED by the last event that carries an input count (#745:
+// a litellm gateway puts the TOTAL prompt in message_start and the true split in message_delta, and
+// a per-field maximum counted the read twice). CacheRead, CacheWrite and CacheWrite1h are each
+// maxed across every event independently of whether that event also carried an input count — this
+// is context-guru#1610's fix: the previous rule only updated the cache tiers on an event that also
+// had an input count, so the Anthropic `?beta=true` path's deferred cache split (a later event that
+// repeats no input_tokens but carries a larger cache_creation_input_tokens) was dropped entirely.
+// Output keeps the maximum, because the last event carries the final count and a repeat must not
+// double it.
+//
+// Named behavior change from this move, beyond the #1610 fix itself: the previous rule also kept a
+// stale CacheWrite1h split alive only when a later, input-bearing event repeated the EXACT SAME
+// CacheWrite total with no split of its own; any other later total (higher or lower) zeroed it. The
+// Merger has no such equality gate: it keeps the largest CacheWrite1h any event reported, even once
+// a later event raises CacheWrite with no split of its own (matching accountant's own
+// TestMergerDropsA1hCountAboveItsOwnFrameTotal "fits in its frame" case) — and even when a later
+// event's CacheWrite is read as SMALLER than an earlier one (CacheWrite is now also a max, not a
+// replace, so a smaller later total no longer pulls the merged figure down at all). See the PR body.
 //
 // An event stream that carried a usage block that no event of it could read is the streamed form of the dialect gap, and it must
 // not be reported as "the provider streamed no usage" — the remedies differ.
@@ -180,18 +211,16 @@ func ParseUsage(body []byte) (providerusage.Tiers, Miss) {
 // streamed Bedrock aws/claude-* response has, which is where the gap this record exists to
 // diagnose would sit. Returning it from here also collapses two walks over the transport into one.
 func ParseSSEUsage(raw []byte) (providerusage.Tiers, Miss, string) {
-	var out providerusage.Tiers
-	found := false
+	var m hostusage.Merger
 	// The WORST reason any event produced, which is what makes a streamed miss as precise as a
 	// buffered one. The predecessor kept a bare sawBlock flag and reported every rejected block as
 	// a dialect gap, so a streamed all-zero block — legitimate — read as an outage. Per-event
-	// ParseUsage costs nothing extra (the old boolean form called it anyway) and each event's own
-	// reason is already exact.
+	// classification costs nothing extra and each event's own reason is already exact.
 	// THE TWO PARSERS ARE NOT SYMMETRIC, and the asymmetry is here: this one can never return
-	// MissUnreadable. It only calls ParseUsage with a block providerusage.Present already accepted,
-	// and that function reaches its ValidBytes branch only when no block was found anywhere — so
-	// `worst` ranges over absent/all_zero/unparsed_dialect and nothing else. A `data:` line cut
-	// mid-JSON yields no present block, so the stream reads as "the provider streamed no usage".
+	// MissUnreadable. It only classifies a block providerusage.Present already accepted, and
+	// ParseUsage reaches its ValidBytes branch only when no block was found anywhere — so `worst`
+	// ranges over absent/all_zero/unparsed_dialect and nothing else. A `data:` line cut mid-JSON
+	// yields no present block, so the stream reads as "the provider streamed no usage".
 	//
 	// The corner that leaves open — a head+tail window hiding the block a whole response carried
 	// — is closed one frame up, in Read, from the sniffer's own knowledge that it
@@ -208,7 +237,16 @@ func ParseSSEUsage(raw []byte) (providerusage.Tiers, Miss, string) {
 			if !providerusage.Present(u) {
 				continue
 			}
-			one, why := ParseUsage([]byte(`{"usage":` + u.Raw + `}`))
+			// u is already a found block, so this reaches accountant/host/usage.Parse directly (the
+			// nested-path/ValidBytes branches above never apply to an already-present block).
+			ht, hasInput, known := hostusage.Parse(u)
+			why := MissNone
+			switch {
+			case !known:
+				why = MissUnparsed
+			case ht.Zero():
+				why = MissZero
+			}
 			if why > worst {
 				worst = why // Miss is ordered benign -> alertable; see its constants
 				worstPayload = string(d)
@@ -216,50 +254,17 @@ func ParseSSEUsage(raw []byte) (providerusage.Tiers, Miss, string) {
 			if why != MissNone {
 				continue
 			}
-			found = true
-			// THE INPUT TIERS COME FROM THE LAST EVENT THAT CARRIES AN INPUT COUNT, as one set. They were
-			// merged field by field with max(), which is wrong when two events report the input in different
-			// units. A litellm gateway streaming an Anthropic-shaped response puts the TOTAL prompt in
-			// message_start (`input_tokens` 7373, no cache fields) and the true split in message_delta
-			// (`input_tokens` 717, `cache_read_input_tokens` 6656). max() took 7373 fresh AND 6656 read, so
-			// billed input counted the read twice (14,029 for a prompt of 7,373) and PrevBilledInput, which
-			// the summarizer trigger and the warm gate read, was about 2x too large.
-			//
-			// Replacing is safe for the other shapes: a real Anthropic stream has the tiers in message_start
-			// and an output-only message_delta, so no later event carries an input count and message_start's
-			// values stay; and where a delta repeats the same input fields, the replacement is the same
-			// numbers. A cache MISS reports the total again in the delta with zero cache fields, which gives
-			// the same answer. Output keeps max(): the delta carries the final count.
-			if hasInputCount(u) {
-				out.FreshInput, out.CacheRead = one.FreshInput, one.CacheRead
-				prev1h, prevWrite := out.CacheWrite1h, out.CacheWrite
-				out.CacheWrite, out.CacheWrite1h = one.CacheWrite, one.CacheWrite1h
-				// A final event (a gateway's message_stop) may repeat the input counts and the total
-				// cache write but carry no `cache_creation` split. Read as is, it zeroes the 1-hour
-				// write an earlier event reported. Keep that split when this event's total matches it.
-				if !u.Get("cache_creation").Exists() && one.CacheWrite1h == 0 && prev1h > 0 &&
-					one.CacheWrite == prevWrite {
-					out.CacheWrite1h = prev1h
-				}
-			}
-			out.Output = max(out.Output, one.Output)
+			m.Add(ht, hasInput)
 		}
 		return true
 	})
-	if found {
-		return out, MissNone, ""
+	if merged, any := m.Result(); any {
+		return acadapter.ToProviderUsage(merged), MissNone, ""
 	}
 	// Every block that appeared was rejected, and `worst` says why — an unrecognised spelling is
 	// alertable, an all-zero block is not, and no block at all is `absent` because that is what
 	// `worst` starts as.
-	return out, worst, worstPayload
-}
-
-// hasInputCount reports whether a usage block carries an input count at all (Anthropic or Responses
-// `input_tokens`, OpenAI `prompt_tokens`), as opposed to an output-only block such as Anthropic's streaming
-// message_delta.
-func hasInputCount(u gjson.Result) bool {
-	return u.Get("input_tokens").Exists() || u.Get("prompt_tokens").Exists()
+	return providerusage.Tiers{}, worst, worstPayload
 }
 
 // Facts is everything one response says, read from its bytes. Tiers is the zero value when Miss
