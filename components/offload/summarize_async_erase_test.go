@@ -113,7 +113,7 @@ func TestCacheAwareStartAsyncSummaryRefusesAfterRealErase(t *testing.T) {
 
 	select {
 	case <-callStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(5 * time.Second): //timing:ok hang detector on the detached call, which must start promptly
 		t.Fatal("the detached call never started")
 	}
 

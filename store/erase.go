@@ -22,19 +22,26 @@ const OwnPrefix = "cg:own:"
 const eraseDeleteTimeout = 10 * time.Second
 
 // EraseSnapshot is one EraseWatcher reading: this process's own erase count (Gen) and the
-// cross-process disk mark (DiskGen, DiskOK) at the moment it was taken. See EraseChanged for how
-// two of these compare.
+// cross-process disk mark (DiskGen, DiskActive, DiskOK) at the moment it was taken. See
+// EraseChanged for how two of these compare.
 type EraseSnapshot struct {
 	// Gen is this process's own count of EraseSession and EraseAll calls (Memory.eraseGen). ONE
 	// number for every erase, not one per session: work for session A is also discarded by an
 	// unrelated erase of session B.
 	Gen uint64
-	// DiskGen is Disk.eraseMark's counter: odd while an erase's delete is running, even
-	// otherwise, bumped twice (start and finish) by deleteSession and deleteAll — see Disk's own
-	// comment on bumpEraseMark. Zero with no disk attached.
+	// DiskGen is Disk.eraseMark's completed-erase counter, bumped once by each deleteSession or
+	// deleteAll that FINISHES. Zero with no disk attached.
 	DiskGen int64
-	// DiskOK is false when the disk read that produced DiskGen failed, or there is no disk. A
-	// caller must not trust DiskGen when this is false.
+	// DiskActive is how many deleteSession/deleteAll calls, across every process sharing this
+	// disk file, have STARTED but not finished at the moment of this reading. A reading taken
+	// while DiskActive > 0 means a delete is running somewhere right now, so a caller must not
+	// trust whatever it read at the same time. DiskGen alone cannot carry this: parity (odd =
+	// one erase running) breaks under two erases overlapping across processes — a second one
+	// starting while the first is still deleting flips the count back to even — which is why
+	// this is its own counter, not a bit of DiskGen (#1801 review, round 2).
+	DiskActive int64
+	// DiskOK is false when the disk read that produced DiskGen/DiskActive failed, or there is no
+	// disk. A caller must not trust them when this is false.
 	DiskOK bool
 }
 
@@ -65,10 +72,12 @@ func EraseSnapshotOf(s Store) (snap EraseSnapshot, ok bool) {
 }
 
 // EraseChanged reports whether, between before and after (two EraseSnapshots of the SAME store),
-// an erase ran or was running. Equal Gen with a changed or in-progress DiskGen counts; either
-// DiskOK being false counts too, so a disk hiccup costs a discarded read rather than a chance of
-// missing a cross-process erase. A caller holding work from before `before` must discard it when
-// this returns true.
+// an erase ran or was running. Equal Gen with a changed DiskGen counts (one or more erases
+// finished in between); after.DiskActive above zero counts too (a delete is running AT the
+// moment of the later reading, regardless of what DiskGen says — see its own comment on why
+// parity cannot carry this under overlapping erases). Either DiskOK being false counts too, so a
+// disk hiccup costs a discarded read rather than a chance of missing a cross-process erase. A
+// caller holding work from before `before` must discard it when this returns true.
 func EraseChanged(before, after EraseSnapshot) bool {
 	if before.Gen != after.Gen {
 		return true
@@ -76,8 +85,8 @@ func EraseChanged(before, after EraseSnapshot) bool {
 	if !before.DiskOK || !after.DiskOK {
 		return true
 	}
-	if after.DiskGen%2 != 0 {
-		return true // an erase's delete is running right now
+	if after.DiskActive > 0 {
+		return true // a delete is running right now, somewhere sharing this disk file
 	}
 	return before.DiskGen != after.DiskGen
 }
@@ -202,25 +211,26 @@ func (m *Memory) EraseSnapshot() EraseSnapshot {
 	if d == nil {
 		return EraseSnapshot{Gen: gen, DiskOK: true} // nothing cross-process to miss
 	}
-	diskGen, ok := d.eraseMark()
-	return EraseSnapshot{Gen: gen, DiskGen: diskGen, DiskOK: ok}
+	diskGen, active, ok := d.eraseMark()
+	return EraseSnapshot{Gen: gen, DiskGen: diskGen, DiskActive: active, DiskOK: ok}
 }
 
-// deleteSession waits for a running flush, then deletes the session's rows. It bumps the disk's
-// erase mark (Disk.bumpEraseMark) once before the deletes and once after, so a cross-process
-// LoadSession or getGlobal whose read overlaps ANY part of the delete — not only its end — sees
-// either a changed mark or one left on an odd (mid-erase) value, either way a reason to discard.
+// deleteSession waits for a running flush, then deletes the session's rows. It marks the disk's
+// erase state (Disk.startErase/finishErase) once before the delete and once after, so a
+// cross-process LoadSession or getGlobal whose read overlaps ANY part of the delete — not only
+// its end — sees DiskActive above zero, even with another erase (in this process or another)
+// also in flight at the same time.
 func (d *Disk) deleteSession(session string) (int64, error) {
 	d.flushMu.Lock()
 	defer d.flushMu.Unlock()
-	if err := d.bumpEraseMark(); err != nil {
+	if err := d.startErase(); err != nil {
 		d.fail("erasemark", err)
 	}
 	if d.afterEraseStart != nil {
 		d.afterEraseStart()
 	}
 	defer func() {
-		if err := d.bumpEraseMark(); err != nil {
+		if err := d.finishErase(); err != nil {
 			d.fail("erasemark", err)
 		}
 	}()
@@ -273,17 +283,17 @@ func (m *Memory) forgetAllLocked() {
 	m.reclaimedOrder = nil
 }
 
-// deleteAll waits for a running flush, then empties the table. It bumps the disk's erase mark
-// once before and once after, same as deleteSession — see that comment for why both bumps are
-// needed. A missing table is not an error.
+// deleteAll waits for a running flush, then empties the table. It marks the disk's erase state
+// once before and once after, same as deleteSession — see that comment for why. A missing table
+// is not an error.
 func (d *Disk) deleteAll() (int64, error) {
 	d.flushMu.Lock()
 	defer d.flushMu.Unlock()
-	if err := d.bumpEraseMark(); err != nil {
+	if err := d.startErase(); err != nil {
 		d.fail("erasemark", err)
 	}
 	defer func() {
-		if err := d.bumpEraseMark(); err != nil {
+		if err := d.finishErase(); err != nil {
 			d.fail("erasemark", err)
 		}
 	}()
