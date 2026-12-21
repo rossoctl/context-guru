@@ -35,6 +35,10 @@ func TestCountBreakpointsEveryForm(t *testing.T) {
 		{"message-level cachePoint is not a mark", `{"messages":[{"content":"x","cachePoint":{"type":"default"}}]}`, 0},
 		{"mark is not an object", `{"messages":[{"content":[{"cache_control":null}]}]}`, 0},
 		{"both spellings on one block", `{"messages":[{"content":[{"cache_control":` + ce + `,"cachePoint":{}}]}]}`, 2},
+		{"mark nested in a tool_result block's own content (#1608/#1631)",
+			`{"messages":[{"content":[{"type":"tool_result","content":[{"cache_control":` + ce + `}]}]}]}`, 1},
+		{"marks at every level: block and its own nested content",
+			`{"messages":[{"content":[{"type":"tool_result","cache_control":` + ce + `,"content":[{"cache_control":` + ce + `}]}]}]}`, 2},
 	} {
 		if got := CountBreakpoints([]byte(c.body)).Total(); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
