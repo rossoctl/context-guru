@@ -101,7 +101,7 @@ func (s *Recorder) LowerTTL(req *accountant.Request, session, thread string, f a
 	if s == nil {
 		return f
 	}
-	return s.Recorder.LowerTTL(req, PingKey(session, thread), f, cacheWrite, cacheWrite1h)
+	return s.Recorder.LowerTTL(req, record.PingKey(session, thread), f, cacheWrite, cacheWrite1h)
 }
 
 // RecordIn is what Record needs of one request, after the pipeline ran.
@@ -117,7 +117,7 @@ type RecordIn struct {
 	HasParent        bool
 	Provider         bschemas.ModelProvider
 	Route            string
-	Pings            *PingStore
+	Pings            *record.PingStore
 }
 
 // RecordOut is what Record decided. NoResult is set only when the request books no figure (a deferral that

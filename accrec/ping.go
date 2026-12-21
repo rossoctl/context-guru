@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	acmetrics "github.com/rossoctl/accountant/metrics"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/components"
@@ -141,7 +142,7 @@ func PingSavings(r components.KeepAliveReport, st PingSink, calls PingCalls) (re
 		st.NotePriced()
 	}
 	if st != nil {
-		st.Put(PingKey(r.Session, ThreadID(r.Thread)), facts, time.UnixMilli(r.TS))
+		st.Put(record.PingKey(r.Session, ThreadID(r.Thread)), facts, time.UnixMilli(r.TS))
 	}
 	return res, true
 }

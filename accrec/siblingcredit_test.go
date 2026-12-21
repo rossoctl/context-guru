@@ -9,6 +9,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/context-guru/components"
 )
 
@@ -140,7 +141,7 @@ func pMeta(e pEv) accountant.RequestMeta {
 type pHost struct {
 	win    map[string]string // the ping window each request read, from Record to Price
 	rec    *Recorder
-	pings  *PingStore
+	pings  *record.PingStore
 	open   map[string]*accountant.Request
 	usage  map[string][3]int
 	credit map[string]int
@@ -148,7 +149,7 @@ type pHost struct {
 }
 
 func newPHost(usage map[string][3]int) *pHost {
-	return &pHost{rec: NewRecorder(), pings: NewPingStore(), open: map[string]*accountant.Request{},
+	return &pHost{rec: NewRecorder(), pings: record.NewPingStore(), open: map[string]*accountant.Request{},
 		usage: usage, credit: map[string]int{}, note: map[string]string{}, win: map[string]string{}}
 }
 
@@ -420,7 +421,7 @@ func TestRestartKeepsTheSiblings(t *testing.T) {
 				if res := h.rec.RestoreState(snap, 30*time.Second, a.at); !res.Restored {
 					t.Fatalf("restore failed: %+v", res)
 				}
-				h.pings = NewPingStore()
+				h.pings = record.NewPingStore()
 				restarted = true
 			}
 			a.run()

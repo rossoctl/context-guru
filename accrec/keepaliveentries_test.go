@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/components"
 )
@@ -129,19 +130,19 @@ func TestKeepAliveEntriesRefusesAnEmptyPingPart(t *testing.T) {
 func TestPingSavingsFactsDescribeTheWholeCall(t *testing.T) {
 	r := splitReport()
 	r.CacheRead, r.CacheWrite, r.FreshInput, r.Output = 100, 50000, 600, 300
-	plain := NewPingStore()
+	plain := record.NewPingStore()
 	if _, ok := PingSavings(r, plain, PingCalls{}); !ok {
 		t.Fatal("plain ping not converted")
 	}
 	r.SweepAnswerUSD = 0.01
 	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300, CacheWrite: 49000}
-	split := NewPingStore()
+	split := record.NewPingStore()
 	res, ok := PingSavings(r, split, PingCalls{})
 	if !ok || len(res.Ops) != 2 {
 		t.Fatalf("ok %v ops %d", ok, len(res.Ops))
 	}
-	a, _ := plain.Take(PingKey("s", ThreadID("")))
-	b, _ := split.Take(PingKey("s", ThreadID("")))
+	a, _ := plain.Take(record.PingKey("s", ThreadID("")))
+	b, _ := split.Take(record.PingKey("s", ThreadID("")))
 	if a.PingUsage.CacheWrite != 50000 || a != b {
 		t.Errorf("facts differ: plain %+v split %+v", a, b)
 	}

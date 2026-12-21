@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/context-guru/accwire"
 )
 
@@ -54,8 +55,8 @@ func TestThreadOfCarriesTheParent(t *testing.T) {
 func TestPrice(t *testing.T) {
 	usage := Usage{FreshInput: 10, CacheRead: 100}
 	t.Run("prices and spends the ping facts", func(t *testing.T) {
-		r, pings := NewRecorder(), NewPingStore()
-		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
+		r, pings := NewRecorder(), record.NewPingStore()
+		pings.Put(record.PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
 		req := recOneRequest(r, 1, ThreadOf("main", "", false))
 		lowered := 0
 		out := r.Price(req, PriceIn{Status: 200, Rounds: 1, Usage: usage, BeforeCompute: func() { lowered++ },
@@ -63,20 +64,20 @@ func TestPrice(t *testing.T) {
 		if !out.Priced || out.NoResult != "" || lowered != 1 {
 			t.Fatalf("priced=%v noResult=%q beforeCompute=%d", out.Priced, out.NoResult, lowered)
 		}
-		if _, ok := pings.Peek(PingKey("s", "main")); ok {
+		if _, ok := pings.Peek(record.PingKey("s", "main")); ok {
 			t.Fatal("the ping facts the request read must be spent")
 		}
 	})
 	t.Run("a rejected status books nothing and keeps the ping facts", func(t *testing.T) {
-		r, pings := NewRecorder(), NewPingStore()
-		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
+		r, pings := NewRecorder(), record.NewPingStore()
+		pings.Put(record.PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
 		req := recOneRequest(r, 1, ThreadOf("main", "", false))
 		out := r.Price(req, PriceIn{Status: 429, Rounds: 1, Usage: usage, BeforeCompute: func() { t.Fatal("must not run") },
 			Session: "s", Thread: "main", PingWindow: "w1", Pings: pings})
 		if out.Priced || out.NoResult != RejectedStatus {
 			t.Fatalf("priced=%v noResult=%q", out.Priced, out.NoResult)
 		}
-		if _, ok := pings.Peek(PingKey("s", "main")); !ok {
+		if _, ok := pings.Peek(record.PingKey("s", "main")); !ok {
 			t.Fatal("a request that books nothing leaves the ping facts for the next one")
 		}
 	})
@@ -95,14 +96,14 @@ func TestPrice(t *testing.T) {
 		}
 	})
 	t.Run("the host books the result before the rescue counter and the ping-facts drop", func(t *testing.T) {
-		r, pings := NewRecorder(), NewPingStore()
-		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
+		r, pings := NewRecorder(), record.NewPingStore()
+		pings.Put(record.PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
 		req := recOneRequest(r, 1, ThreadOf("main", "", false))
 		calls := 0
 		r.Price(req, PriceIn{Status: 200, Rounds: 1, Usage: usage, KaPings: 1, Session: "s", Thread: "main", Pings: pings,
 			AfterCompute: func(accountant.Result) {
 				calls++
-				if _, ok := pings.Peek(PingKey("s", "main")); !ok {
+				if _, ok := pings.Peek(record.PingKey("s", "main")); !ok {
 					t.Error("the ping facts were spent before AfterCompute")
 				}
 				if r.RescueFactsMissing() != 0 {
@@ -346,14 +347,14 @@ func TestARewriteFromANewSweepCutIsNotChargedToARepeatedFold(t *testing.T) {
 // A panic in the library books no figure, so the ping facts the request read stay for the next request (the
 // library's rule since accountant v0.21.0; the copy dropped them).
 func TestAPanicInComputeKeepsThePingFacts(t *testing.T) {
-	r, pings := NewRecorder(), NewPingStore()
-	pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
+	r, pings := NewRecorder(), record.NewPingStore()
+	pings.Put(record.PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"}, time.Time{})
 	out := r.Price(nil, PriceIn{Status: 200, Rounds: 1, Usage: Usage{FreshInput: 10},
 		Session: "s", Thread: "main", PingWindow: "w1", Pings: pings})
 	if out.Priced || out.NoResult != ComputePanicked {
 		t.Fatalf("priced=%v noResult=%q", out.Priced, out.NoResult)
 	}
-	if _, ok := pings.Peek(PingKey("s", "main")); !ok {
+	if _, ok := pings.Peek(record.PingKey("s", "main")); !ok {
 		t.Fatal("a request that panicked must leave the ping facts for the next one")
 	}
 }
