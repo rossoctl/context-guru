@@ -363,6 +363,46 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 	return nil
 }
 
+// ExpandFactsFor builds cg.expand.* (events/cgengine.go's ExpandFacts) from this proxy's own
+// response-time expand counters (proxy/dashcapture.go's capture.expands/.expandTok and
+// capture.sweepExpands/.sweepExpandTok/.sweepFalseExp). calls/tokens are the whole request's
+// expand totals (every origin); sweepCalls/sweepTokens are the part of each that restored a
+// sweep marker specifically (a subset, dashcapture.go's own doc comment on sweepExpands);
+// sweepFirstExpand is whether at least one of those sweep restores was a first expand of its own
+// drop (capture.sweepFalseExp > 0). Returns nil when calls is 0: no expand was possible
+// (events/cgengine.go's own doc comment on a nil *ExpandFacts).
+//
+// ByOrigin holds at most one entry, "sweep", built from sweepCalls/sweepTokens/sweepFirstExpand
+// when sweepCalls > 0. The non-sweep remainder of calls/tokens (calls-sweepCalls,
+// tokens-sweepTokens) is deliberately left OUT of ByOrigin: nothing in this engine attributes a
+// non-sweep expand to the operator whose marker it restored (defer, split, summarize, ...), and
+// cg.expand.by_origin does not need to sum to cg.expand.calls/.tokens -- those two already carry
+// the true request-wide total, and a list is allowed to be a partial breakdown of it.
+//
+// The "first" value on that one entry is also an approximation of what docs/events/events.md
+// §6.9.1 ("a first expand of THAT marker") asks for: the spec reads per-marker, but
+// sweepFalseExp is a per-request tally (how many distinct sweep drops got their first expand this
+// request, across possibly many different markers), not a per-marker flag. First here means "at
+// least one sweep-drop first expand happened this request", which is the closest honest signal
+// this engine has without per-marker tracking.
+//
+// Mismatches is always left nil: docs/events/events.md's own doc comment on cg.expand.mismatches
+// says it stays absent until the host's expand checks the returned bytes' hash against the
+// stored original, and this engine's own expand path (inband.RepairExpandErrors, the Drive loop)
+// does not do that check.
+func ExpandFactsFor(calls, tokens, sweepCalls, sweepTokens int, sweepFirstExpand bool) *events.ExpandFacts {
+	if calls == 0 {
+		return nil
+	}
+	x := &events.ExpandFacts{Calls: calls, Tokens: tokens}
+	if sweepCalls > 0 {
+		x.ByOrigin = []events.ExpandOrigin{{
+			Origin: "sweep", Calls: sweepCalls, Tokens: sweepTokens, First: sweepFirstExpand,
+		}}
+	}
+	return x
+}
+
 // DeferFactsFor reads the request-time half of cg.defer.* off di.Outcome, this engine's own
 // tool-deferral decision (tooldefer.Apply, carried as *tooldefer.Info by this proxy's own
 // deferInfo alias). Returns nil when deferral made no decision at all (di nil) -- events/

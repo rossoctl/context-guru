@@ -7,11 +7,45 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/internal/testutil"
 	"github.com/rossoctl/context-guru/metrics"
 	"github.com/rossoctl/context-guru/store"
 )
+
+// TestNoteCGExpandFillsExpandFromCapturesOwnCounters is a direct unit test of noteCGExpand
+// (dashcapture.go), the hook finish calls at the same point it sets the dash event's own
+// e.Expands/e.ExpandTokens (context-guru#1784: cg.expand.* was never wired into the cg.* engine
+// group this proxy's own emitEvent sends, so cg_expand_calls/cg_expand_tokens/cg_expand_by_origin
+// stayed empty end to end in events-clickhouse).
+func TestNoteCGExpandFillsExpandFromCapturesOwnCounters(t *testing.T) {
+	c := &capture{cg: &events.CGEngineFacts{}, expands: 4, expandTok: 400, sweepExpands: 2, sweepExpandTok: 200, sweepFalseExp: 1}
+	c.noteCGExpand()
+	if c.cg.Expand == nil {
+		t.Fatal("c.cg.Expand is nil, want a real ExpandFacts built from the capture's own counters")
+	}
+	if c.cg.Expand.Calls != 4 || c.cg.Expand.Tokens != 400 {
+		t.Errorf("Calls/Tokens = %d/%d, want 4/400", c.cg.Expand.Calls, c.cg.Expand.Tokens)
+	}
+	if len(c.cg.Expand.ByOrigin) != 1 || c.cg.Expand.ByOrigin[0].Origin != "sweep" {
+		t.Errorf("ByOrigin = %+v, want one sweep entry", c.cg.Expand.ByOrigin)
+	}
+}
+
+// TestNoteCGExpandNilSafe mirrors noteCGDeferResponse/noteCGKeeperFacts's own nil-safety: a nil
+// capture, and a capture whose c.cg is nil (noteCGEngineFacts never ran this request), must both
+// no-op rather than panic.
+func TestNoteCGExpandNilSafe(t *testing.T) {
+	var nilC *capture
+	nilC.noteCGExpand() // must not panic
+
+	c := &capture{expands: 1, expandTok: 10}
+	c.noteCGExpand()
+	if c.cg != nil {
+		t.Errorf("c.cg = %+v, want nil: noteCGEngineFacts never ran, so there is no engine group to add Expand to", c.cg)
+	}
+}
 
 // TestCGEventsWiredThroughARealRequest is the proxy-level regression guard finding #6 of PR
 // #1780's review asked for: every existing cgevents test (cgevents_test.go) is a unit test of the

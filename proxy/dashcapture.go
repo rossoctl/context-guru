@@ -466,6 +466,20 @@ func (c *capture) noteCGDeferResponse(r tooldefer.Request) {
 	cgevents.AddResponseFacts(c.cg.Defer, r)
 }
 
+// noteCGExpand adds cg.expand.* (package cgevents, ExpandFactsFor) from this capture's own
+// expand counters, once they are final for the request. Call it from finish, at the same point
+// the dash event's own e.Expands/e.ExpandTokens are set from the identical fields (c.expands,
+// c.expandTok, c.sweepExpands, c.sweepExpandTok, c.sweepFalseExp), strictly before emitEvent
+// reads c.cg (eventsemit.go's host.CG = c.cg). Nil-safe, and a no-op when noteCGEngineFacts never
+// ran (c.cg nil).
+func (c *capture) noteCGExpand() {
+	defer c.timed("noteCGExpand")()
+	if c == nil || c.cg == nil {
+		return
+	}
+	c.cg.Expand = cgevents.ExpandFactsFor(c.expands, c.expandTok, c.sweepExpands, c.sweepExpandTok, c.sweepFalseExp > 0)
+}
+
 // noteAgentCompaction records that this request is the agent's own compaction request.
 func (c *capture) noteAgentCompaction(v bool) {
 	defer c.timed("noteAgentCompaction")()
@@ -838,6 +852,7 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	e.SweepExpands, e.SweepExpandTokens, e.SweepFalseExpands = c.sweepExpands, c.sweepExpandTok, c.sweepFalseExp
 	e.SweepExpandBytes = c.sweepExpandBytes
 	failOpenAccountant("sweep expand events", func() { addSweepExpandEvents(e, c.sweepExpandRules) })
+	c.noteCGExpand()
 	if d := c.deferFacts; d != nil {
 		e.DeferTokens, e.DeferListTokens, e.DeferSearches = d.tokens, d.list, d.searches
 		e.DeferDroppedSearches = d.dropped

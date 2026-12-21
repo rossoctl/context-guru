@@ -110,6 +110,42 @@ func TestSweepFactsForNilWhenSweepDidNotRun(t *testing.T) {
 	}
 }
 
+func TestExpandFactsForNilWhenNoExpandCalls(t *testing.T) {
+	if x := cgevents.ExpandFactsFor(0, 0, 0, 0, false); x != nil {
+		t.Errorf("ExpandFactsFor = %+v, want nil: no expand was possible", x)
+	}
+}
+
+func TestExpandFactsForTotalsAndSweepOrigin(t *testing.T) {
+	x := cgevents.ExpandFactsFor(5, 500, 3, 300, true)
+	if x == nil {
+		t.Fatal("ExpandFactsFor returned nil, want a real ExpandFacts")
+	}
+	if x.Calls != 5 || x.Tokens != 500 {
+		t.Errorf("Calls/Tokens = %d/%d, want 5/500 (the whole request's totals)", x.Calls, x.Tokens)
+	}
+	if x.Mismatches != nil {
+		t.Errorf("Mismatches = %v, want nil: this engine never checks the restored hash", x.Mismatches)
+	}
+	if len(x.ByOrigin) != 1 {
+		t.Fatalf("ByOrigin = %+v, want exactly one entry (sweep)", x.ByOrigin)
+	}
+	o := x.ByOrigin[0]
+	if o.Origin != "sweep" || o.Calls != 3 || o.Tokens != 300 || !o.First {
+		t.Errorf("ByOrigin[0] = %+v, want {sweep 3 300 true}", o)
+	}
+}
+
+func TestExpandFactsForNoByOriginWhenNoSweepExpand(t *testing.T) {
+	x := cgevents.ExpandFactsFor(2, 200, 0, 0, false)
+	if x == nil {
+		t.Fatal("ExpandFactsFor returned nil, want a real ExpandFacts")
+	}
+	if len(x.ByOrigin) != 0 {
+		t.Errorf("ByOrigin = %+v, want empty: every expand this request restored a non-sweep marker", x.ByOrigin)
+	}
+}
+
 func TestDeferFactsForRealOutcome(t *testing.T) {
 	di := &tooldefer.Info{Outcome: tooldefer.Outcome{
 		ListTokens:     120,
