@@ -6,9 +6,9 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/host/record"
+	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/accountant/host/wire"
 	"github.com/rossoctl/context-guru/accwire"
-	"github.com/rossoctl/context-guru/thinkcount"
 )
 
 // The Recorder lives in the accountant's host/record, once for every host. accrec adds only what is
@@ -28,7 +28,7 @@ type (
 
 // Recorder runs the accountant calls around one request. It is record.Recorder with TrackRequests on,
 // plus Record. A host builds one with NewRecorder and calls Begin, End and Price for each request. It
-// keeps files, logs and metrics to itself (see SnapshotState and RestoreState for the state it keeps
+// keeps files, logs and metrics to itself (see BuildPayload and RestoreFrom for the state it keeps
 // across a restart). Its methods that accept a nil Recorder are written out below, because a method
 // promoted through the embedded pointer cannot.
 type Recorder struct {
@@ -101,7 +101,7 @@ func (s *Recorder) LowerTTL(req *accountant.Request, session, thread string, f a
 	if s == nil {
 		return f
 	}
-	return s.Recorder.LowerTTL(req, PingKey(session, thread), f, cacheWrite, cacheWrite1h)
+	return s.Recorder.LowerTTL(req, record.PingKey(session, thread), f, cacheWrite, cacheWrite1h)
 }
 
 // RecordIn is what Record needs of one request, after the pipeline ran.
@@ -117,7 +117,7 @@ type RecordIn struct {
 	HasParent        bool
 	Provider         bschemas.ModelProvider
 	Route            string
-	Pings            *PingStore
+	Pings            *record.PingStore
 }
 
 // RecordOut is what Record decided. NoResult is set only when the request books no figure (a deferral that

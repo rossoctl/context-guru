@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/respfacts"
-	"github.com/rossoctl/context-guru/thinkcount"
 )
 
 // everyFieldSet is a Usage with every field non-zero, so a mapping that drops or zeroes any field

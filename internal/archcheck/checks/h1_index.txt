@@ -547,7 +547,6 @@ tenant	RoleUser	2	github.com/rossoctl/context-guru/tenant.Role	"user"
 tenant	TargetAll	2	untyped string	"all"
 tenant	TargetList	2	untyped string	"list"
 tenant	TokenPrefix	2	untyped string	"cg_live_"
-thinkcount	DefaultMax	3	untyped int	20000
 thread	AgentHeader	2	untyped string	"x-claude-code-agent-id"
 thread	Primary	2	untyped string	""
 thread	SourceHeader	2	github.com/rossoctl/context-guru/thread.Source	"header"

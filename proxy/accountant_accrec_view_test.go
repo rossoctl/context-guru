@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/schema"
 )
@@ -10,7 +11,7 @@ var (
 	billedBody     = accrec.BilledBody
 	deferredStub   = accrec.DeferredStub
 	deferredNames  = accrec.DeferredNames
-	accPingKey     = accrec.PingKey
+	accPingKey     = record.PingKey
 	pingFromReport = accrec.PingFromReport
 )
 

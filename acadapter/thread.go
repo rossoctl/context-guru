@@ -30,7 +30,8 @@ func ThreadOf(id, parent string, hasParent bool) accountant.Thread {
 
 // PingKey is the key record.PingStore and record.TierStore keep one thread's facts under, with the
 // primary thread mapped to "main" first. It is record.PingKey(session, ThreadID(threadID)), the same
-// NUL-joined format accrec.PingKey builds today.
+// NUL-joined format record.PingKey builds (accrec called this itself before context-guru#1599
+// deleted its own PingKey alias).
 func PingKey(session, threadID string) string {
 	return record.PingKey(session, ThreadID(threadID))
 }

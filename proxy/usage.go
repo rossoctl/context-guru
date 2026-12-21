@@ -1,9 +1,9 @@
 package proxy
 
 import (
+	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/respfacts"
-	"github.com/rossoctl/context-guru/thinkcount"
 )
 
 // Usage is one response's provider-billed token tiers. ok=false means the

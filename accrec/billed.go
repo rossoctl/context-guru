@@ -8,6 +8,7 @@ import (
 	"github.com/tidwall/sjson"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/acadapter"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/tooldefer"
 )
@@ -113,7 +114,13 @@ func IsStub(billed []byte, i int) bool {
 // set that grows or shrinks mid-thread re-reports each surviving tool under its own stable ID. One merged operation
 // would carry a hash of the whole set, so any change of the set would orphan it.
 func EnvelopeOpsFor(client, billed, preDefer []byte) []accountant.Operation {
-	ops := accwire.For(client).EnvelopeOps(client, billed)
+	// EnvelopeOps is accountant/host/wire.EnvelopeOps (accountant#150 phase 5): the pipeline-
+	// independent tools/system/root-TTL diff, bound to context-guru's own prefix, ChangeID
+	// namespace and injector Owner callback. It is NOT byte-equal to accwire's own copy (accwire
+	// is still here, used by MessageOps/WireIndex/Sections, which have no host/wire equivalent):
+	// context-guru#1599 Part 1's PR body names every known divergence between the two, with the
+	// decision on each. Read it before changing this call.
+	ops := acadapter.EnvelopeOps(client, billed)
 	if preDefer == nil {
 		return ops
 	}

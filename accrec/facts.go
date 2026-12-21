@@ -60,7 +60,7 @@ func EntryFacts(provider bschemas.ModelProvider, model string, forwarded []byte,
 		facts.TTL, facts.Lifetime = ttl, accountant.LifetimeMinimum
 	}
 	if pings != nil {
-		if pf, ok := pings.Peek(PingKey(session, t.ID)); ok {
+		if pf, ok := pings.Peek(record.PingKey(session, t.ID)); ok {
 			pf.Apply(&facts)
 		}
 	}
@@ -70,6 +70,6 @@ func EntryFacts(provider bschemas.ModelProvider, model string, forwarded []byte,
 // BilledTTL decides the entry TTL after the response, when a gateway billed a lower tier than the request asked for
 // (1h). The rule is the accountant's (record.BilledTTL); this is its host name. It reports lower=true when the caller
 // must set the facts' TTL to 5 minutes and lower the TTL of every 1h breakpoint with it. key is the thread's PingKey.
-func BilledTTL(tiers *TierStore, key string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64, at time.Time) (lower bool) {
+func BilledTTL(tiers *record.TierStore, key string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64, at time.Time) (lower bool) {
 	return record.BilledTTL(tiers, key, f, cacheWrite, cacheWrite1h, at)
 }

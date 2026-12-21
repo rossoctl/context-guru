@@ -3,6 +3,8 @@ package acadapter_test
 import (
 	"testing"
 
+	"github.com/rossoctl/accountant/host/record"
+
 	"github.com/rossoctl/context-guru/acadapter"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/thread"
@@ -43,7 +45,7 @@ func TestThreadMatchesAccrec(t *testing.T) {
 		{"s1", "sub-1"},
 		{"", "main"},
 	} {
-		if got, want := acadapter.PingKey(c.session, c.tid), accrec.PingKey(c.session, accrec.ThreadID(c.tid)); got != want {
+		if got, want := acadapter.PingKey(c.session, c.tid), record.PingKey(c.session, accrec.ThreadID(c.tid)); got != want {
 			t.Errorf("PingKey(%q,%q) = %q, want %q", c.session, c.tid, got, want)
 		}
 	}

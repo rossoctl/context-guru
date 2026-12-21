@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/context-guru/components"
 )
 
@@ -52,7 +53,7 @@ func TestNoResultWhy(t *testing.T) {
 
 func TestBilledTTL(t *testing.T) {
 	exact1h := accountant.EntryFacts{TTL: time.Hour, Lifetime: accountant.LifetimeExact}
-	tiers := NewTierStore()
+	tiers := record.NewTierStore()
 	if !BilledTTL(tiers, "k", exact1h, 100, 0, time.Time{}) {
 		t.Error("a write billed at 5m did not lower the TTL")
 	}
@@ -70,7 +71,7 @@ func TestBilledTTL(t *testing.T) {
 	if BilledTTL(tiers, "head", exact1h, 0, 0, time.Time{}) {
 		t.Error("a read-only turn after a mixed write lowered the head")
 	}
-	if BilledTTL(NewTierStore(), "new", exact1h, 0, 0, time.Time{}) {
+	if BilledTTL(record.NewTierStore(), "new", exact1h, 0, 0, time.Time{}) {
 		t.Error("a thread with no earlier write lowered the asked tier")
 	}
 	if BilledTTL(tiers, "k", accountant.EntryFacts{TTL: time.Hour, Lifetime: accountant.LifetimeMinimum}, 100, 0, time.Time{}) {
