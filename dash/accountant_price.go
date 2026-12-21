@@ -251,6 +251,14 @@ func (e *Event) PriceMode(p modelinfo.Price, accountingComplete bool) {
 		if accountingComplete {
 			e.accUnpricedWhy = UnpricedNoPrice // usage is complete, so the zero price is the cause
 		}
+		// This is a fallback like any other accOverride failure below: PriceMode booked no saving
+		// for it. Mark every component PricedByNone so the read-time passes (compGroupKey.fallback,
+		// priced_by = 'none') count it there, not as a row written before the switch (priced_by =
+		// ''). Left at the zero value, it was indistinguishable from true pre-switch history and
+		// kept feeding the legacy estimate formula forever (context-guru#1123).
+		for i := range e.Components {
+			e.Components[i].PricedBy = PricedByNone
+		}
 		return
 	}
 	e.accFallback = e.accOverride(p)
