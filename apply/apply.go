@@ -1316,38 +1316,50 @@ func ttlTier(provider bschemas.ModelProvider, body []byte) string {
 	}
 }
 
-// cacheControlPaths are the gjson paths of every block-level cache_control on the wire.
-var cacheControlPaths = [...]string{
-	"messages.#.content.#.cache_control",
-	"messages.#.cache_control",
-	"system.#.cache_control",
-	"tools.#.cache_control",
-}
+// cacheControlRoots are the top-level arrays wireCacheControls walks for block-level cache_control
+// marks: messages, system and tools.
+var cacheControlRoots = [...]string{"messages", "system", "tools"}
 
 // wireCacheControls lists every cache_control object on the wire: the block marks in messages, system
-// and tools, and the TOP-LEVEL mark of Anthropic's automatic caching (the provider then puts one
-// breakpoint on the last cacheable block). It is the one list the TTL readers share
+// and tools -- INCLUDING one nested inside a block's own "content" array (a tool_result block's own
+// content), at any depth, the same walk accwire's FindCacheMark and scanContent already use for the
+// hash and the breakpoint list (issue #1608; the TTL readers here used to stop one level short,
+// issue #1631) -- and the TOP-LEVEL mark of Anthropic's automatic caching (the provider then puts
+// one breakpoint on the last cacheable block). It is the one list the TTL readers share
 // (bodyAsksExtendedTTL, AllBreakpointsAskExtendedTTL), so they cannot disagree on a body whose only
 // mark is the top-level one (issue #1279). schema.CountBreakpoints counts the cache_control spellings of the same set.
 // Structural, for the same reason hasCacheBreakpoint is: a tool output containing the text "1h" must
 // not extend our idea of the cache lifetime.
 func wireCacheControls(body []byte) []gjson.Result {
 	var marks []gjson.Result
-	var walk func(v gjson.Result)
-	walk = func(v gjson.Result) {
-		if v.IsArray() {
-			v.ForEach(func(_, vv gjson.Result) bool { walk(vv); return true })
-			return
-		}
-		if v.IsObject() {
-			marks = append(marks, v)
-		}
-	}
 	if root := gjson.GetBytes(body, "cache_control"); root.IsObject() {
 		marks = append(marks, root)
 	}
-	for _, p := range cacheControlPaths {
-		walk(gjson.GetBytes(body, p))
+	var scan func(el gjson.Result)
+	scan = func(el gjson.Result) {
+		if cc := el.Get("cache_control"); cc.IsObject() {
+			marks = append(marks, cc)
+		}
+		content := el.Get("content")
+		if !content.IsArray() || !schema.MayHoldBreakpoint(content.Raw) {
+			return
+		}
+		content.ForEach(func(_, blk gjson.Result) bool {
+			if blk.IsObject() {
+				scan(blk)
+			}
+			return true
+		})
+	}
+	for _, key := range cacheControlRoots {
+		if arr := gjson.GetBytes(body, key); arr.IsArray() {
+			arr.ForEach(func(_, el gjson.Result) bool {
+				if el.IsObject() {
+					scan(el)
+				}
+				return true
+			})
+		}
 	}
 	return marks
 }

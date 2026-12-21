@@ -36,6 +36,22 @@ func TestBreakpointsFollowSchemaMarkRule(t *testing.T) {
 		{"cache_control object still counts",
 			`{"messages":[{"role":"user","content":"a","cache_control":{"type":"ephemeral","ttl":"1h"}}]}`,
 			[]accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 0}, TTL: "1h"}}},
+		{"cache_control nested in a tool_result block's own content (#1608)",
+			`{"messages":[{"role":"user","content":[
+			  {"type":"tool_result","tool_use_id":"x","content":[
+			    {"type":"text","text":"a tool result","cache_control":{"type":"ephemeral"}}
+			  ]}
+			]}]}`,
+			[]accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 0}, TTL: "5m"}}},
+		{"cache_control nested two content levels deep",
+			`{"messages":[{"role":"user","content":[
+			  {"type":"tool_result","tool_use_id":"x","content":[
+			    {"type":"tool_result","tool_use_id":"y","content":[
+			      {"type":"text","text":"deep","cache_control":{"type":"ephemeral","ttl":"1h"}}
+			    ]}
+			  ]}
+			]}]}`,
+			[]accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 0}, TTL: "1h"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Messages.Breakpoints([]byte(tc.body))

@@ -99,11 +99,15 @@ func countBreakpoints(body []byte, escaped bool) Breakpoints {
 	return b
 }
 
-// arrayMarks counts the breakpoint marks across every element of one array.
+// arrayMarks counts the breakpoint marks across every element of one array, INCLUDING one nested
+// inside an element's own "content" array (a tool_result block's own content), at any depth -- the
+// same walk accwire's FindCacheMark and scanContent already use for the hash and the breakpoint
+// list (issue #1608/#1631). Without this, the provider's breakpoint cap check here could see fewer
+// marks than the accountant now counts as breakpoints, and let a placer add one mark too many.
 func arrayMarks(arr gjson.Result, escaped bool) int {
 	n := 0
 	arr.ForEach(func(_, v gjson.Result) bool {
-		n += elemMarks(v, escaped)
+		n += elemMarksDeep(v, escaped)
 		return true
 	})
 	return n
@@ -111,8 +115,30 @@ func arrayMarks(arr gjson.Result, escaped bool) int {
 
 // ElemMarks counts the breakpoint marks on one array element (a system block, a tool, or a
 // content block) with the hot-path prefilter. The host placer uses it to see whether a target
-// block already holds one.
+// block itself already holds one; it does not look at that block's own nested content, since a
+// target block for placement is never the outer block of a deeper mark.
 func ElemMarks(v gjson.Result) int { return elemMarks(v, false) }
+
+// elemMarksDeep is elemMarks plus the marks nested in v's own "content" array, at any depth.
+func elemMarksDeep(v gjson.Result, escaped bool) int {
+	n := elemMarks(v, escaped)
+	content := v.Get("content")
+	if !content.IsArray() {
+		return n
+	}
+	may := MayHoldBreakpoint
+	if escaped {
+		may = mayHoldEscaped
+	}
+	if !may(content.Raw) {
+		return n
+	}
+	content.ForEach(func(_, blk gjson.Result) bool {
+		n += elemMarksDeep(blk, escaped)
+		return true
+	})
+	return n
+}
 
 func elemMarks(v gjson.Result, escaped bool) int {
 	if escaped {

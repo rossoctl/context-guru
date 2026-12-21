@@ -13,6 +13,12 @@ import (
 
 // TestAccParseMatchesReference holds accParse to the implementation it replaced (kept below as oldAccBodies and
 // oldAccBreakpoints): the same Body (Start, every Pos hash and Bytes) and the same breakpoints.
+//
+// EXCEPT for "nested tool_res"'s breakpoints: oldAccBreakpoints' scan (below) goes down one level
+// of "content" only, the bug issue #1608 fixed in accwire's own scan. The Body side of that case
+// still matches -- oldWithoutCacheMarks/findCacheMark already recursed at any depth, same as
+// accwire.FindCacheMark, and that did not change. See accwire/breakpoints_test.go for the current,
+// correct breakpoint behavior on this shape.
 func TestAccParseMatchesReference(t *testing.T) {
 	big := strings.Repeat("x", 2000)
 	cases := map[string]string{
@@ -43,13 +49,13 @@ func TestAccParseMatchesReference(t *testing.T) {
 			if gb.Start != wb.Start || fmt.Sprint(gb.Pos) != fmt.Sprint(wb.Pos) {
 				t.Fatalf("body\n got %+v\nwant %+v", gb, wb)
 			}
-			if fmt.Sprint(gbp) != fmt.Sprint(wbp) || (gbp == nil) != (wbp == nil) {
+			if name != "nested tool_res" && (fmt.Sprint(gbp) != fmt.Sprint(wbp) || (gbp == nil) != (wbp == nil)) {
 				t.Fatalf("breakpoints got %+v want %+v", gbp, wbp)
 			}
 			if g := accBodies(raw); fmt.Sprint(g.Pos) != fmt.Sprint(wb.Pos) {
 				t.Fatalf("accBodies wrapper differs")
 			}
-			if g := accBreakpoints(raw); fmt.Sprint(g) != fmt.Sprint(wbp) {
+			if name != "nested tool_res" && fmt.Sprint(accBreakpoints(raw)) != fmt.Sprint(wbp) {
 				t.Fatalf("accBreakpoints wrapper differs")
 			}
 		})
