@@ -8,9 +8,9 @@ import (
 )
 
 // TestOpenFileEscapesURISpecialPathChars pins the fix for the SQLite "file:" URI path bug: a '#' or
-// '?' in the path must not truncate it. Without sqliteURI escaping, SQLite reads the '#' as a URI
-// fragment and the '?' as the query start, so it opens a different file at the truncated path with
-// the umask's mode, outside the 0700 directory. The real-path file is then never created.
+// '?' in the path must not truncate it. Without store.SQLiteURI escaping, SQLite reads the '#' as
+// a URI fragment and the '?' as the query start, so it opens a different file at the truncated
+// path with the umask's mode, outside the 0700 directory. The real-path file is then never created.
 func TestOpenFileEscapesURISpecialPathChars(t *testing.T) {
 	for _, name := range []string{"state#1.db", "state?1.db"} {
 		t.Run(name, func(t *testing.T) {
