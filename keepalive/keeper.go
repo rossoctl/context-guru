@@ -493,6 +493,14 @@ type EntryView struct {
 	Policy         Policy
 	Tag            string
 	MaskedBody     []byte // a copy, still masked; for tests and replay tooling
+	// Wait is the wait cause Record actually decided this entry on (kaEntry.wait): the merged
+	// reading of WaitingFor against the open-task counts ResolveWithWindows resolved for this
+	// wait, which can differ from a fresh WaitingFor call made against a caller's own raw open
+	// counts (ResolveWithWindows can widen, narrow or nil out the counts it hands to Record,
+	// relative to what the host read off this turn's body). A caller that needs to agree with
+	// the keeper's own decision -- not merely approximate it -- reads this field instead of
+	// recomputing WaitingFor itself.
+	Wait string
 }
 
 // Keeper runs the keep-alive. One goroutine per host, one map, one lock.
@@ -2487,9 +2495,9 @@ func (k *Keeper) Plans(tenant string, all bool, session string) map[string]Plan 
 	return out
 }
 
-// Entry snapshots one tracked entry. Exported for tests and replay tooling; hosts do not need it.
-// MaskedBody is a copy and stays masked, so a caller can measure it without being handed a
-// readable transcript.
+// Entry snapshots one tracked entry: tests and replay tooling, and a host's own cg.ka.* facts
+// builder (EntryView.Wait), read it. MaskedBody is a copy and stays masked, so a caller can
+// measure it without being handed a readable transcript.
 func (k *Keeper) Entry(key Key) (EntryView, bool) {
 	if k == nil {
 		return EntryView{}, false
@@ -2502,7 +2510,7 @@ func (k *Keeper) Entry(key Key) (EntryView, bool) {
 	}
 	return EntryView{Pings: e.pings, Turn: e.turn, Prefix: e.prefix, PingUSD: e.pingUSD,
 		Spent: e.spent, Refreshed: e.refreshed, Stopped: e.stopped, TTL1h: e.ttl1h, Policy: e.pol, Tag: e.tag,
-		MaskedBody: append([]byte(nil), e.body...)}, true
+		MaskedBody: append([]byte(nil), e.body...), Wait: e.wait}, true
 }
 
 // tenantLabel is the tenant id as a log label. Single-tenant deployments have no

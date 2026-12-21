@@ -328,6 +328,15 @@ type Trace struct {
 	// failed, and the proxy forwards the ORIGINAL body. The run report still shows what the
 	// components did, but none of it reached the provider, so no saving may be booked (#1179).
 	Declined bool
+	// Panicked says BodyOpts' own top-level recover fired: something panicked anywhere on the
+	// rewrite path outside a component (normalize, the sjson splice, rebuildCountChanged, a
+	// marshal), and the ORIGINAL body was forwarded unchanged (the fail-open backstop above
+	// Opts, "forward the original body unchanged"). Unlike Declined, the run report is empty
+	// too: the panic can land before the pipeline ever produced one. A caller building cg.applied
+	// (accountant/events §6.9.1) must treat Panicked the same as Bypassed/Declined — the
+	// forwarded body is never the compacted one on this path — and cg.fallback_reason "panic" is
+	// this flag's one and only source.
+	Panicked bool
 	// Changes lists each rewritten message's before/after text (clipped).
 	Changes []Change
 }
@@ -471,7 +480,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			// to a tenant, and this runs before the session-bearing logger below exists.
 			logging.From(ctx).Error("context-guru: recovered from panic in BodyOpts; "+
 				"forwarding original request", "panic", r)
-			res = Result{Body: body, Trace: Trace{Limits: limitsOf(o), Bypassed: bypass}}
+			res = Result{Body: body, Trace: Trace{Limits: limitsOf(o), Bypassed: bypass, Panicked: true}}
 		}
 	}()
 	if schema.IsResponses(schema.WireFor(string(o.Provider), o.API)) {

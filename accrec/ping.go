@@ -35,9 +35,18 @@ const SweepOperator = accwire.OperatorPrefix + "extract_llm_sweep"
 
 // PingFromReport maps a keeper report to the library's Ping, with the WHOLE call as the ping. A host that books a
 // keep-alive report calls KeepAliveEntries instead: it takes the sweep's answer out of the ping. r.CostUSD is
-// deliberately not carried: the host prices the ping with its own rates.
+// deliberately not carried: the host prices the ping with its own rates. It is a thin wrapper over
+// PingFromReportAs, with r.Route and r.Thread as the ping's Host and ThreadID (this proxy's own identity).
 func PingFromReport(r components.KeepAliveReport) accountant.Ping {
-	return pingOf(r, ReportUsage(r), int(r.Output))
+	return PingFromReportAs(r, r.Route, r.Thread)
+}
+
+// PingFromReportAs maps a keeper report to the library's Ping, with the WHOLE call as the ping, as PingFromReport
+// does, but with host and threadID in place of r.Route and r.Thread. A host whose own host and thread identity for
+// the ping differs from the report's -- for example Cortex, whose upstream host and accountant thread come from its
+// own pipeline context, not from the keeper's report (accountant#85) -- calls this instead of PingFromReport.
+func PingFromReportAs(r components.KeepAliveReport, host, threadID string) accountant.Ping {
+	return pingOf(r, host, threadID, ReportUsage(r), int(r.Output))
 }
 
 // KeepAliveEntries is the one call a host makes to book a keep-alive report (#1566). It returns the ledger entries:
@@ -60,7 +69,7 @@ func KeepAliveEntries(r components.KeepAliveReport) (ping accountant.Ping, sweep
 	}
 	rest := Usage{FreshInput: r.FreshInput - a.FreshInput, CacheRead: r.CacheRead - a.CacheRead,
 		CacheWrite: r.CacheWrite - a.CacheWrite, CacheWrite1h: r.CacheWrite1h - a.CacheWrite1h}
-	ping = pingOf(r, rest, int(r.Output-a.Output))
+	ping = pingOf(r, r.Route, r.Thread, rest, int(r.Output-a.Output))
 	sweep = &accountant.Operation{
 		ID: "sweep-answer", Kind: accountant.KindSpend, Operator: SweepOperator,
 		Call: &accountant.ModelCall{Host: r.Route, Model: r.Model, Usage: accountant.CallUsage{
@@ -70,9 +79,9 @@ func KeepAliveEntries(r components.KeepAliveReport) (ping accountant.Ping, sweep
 	return ping, sweep
 }
 
-func pingOf(r components.KeepAliveReport, u Usage, output int) accountant.Ping {
+func pingOf(r components.KeepAliveReport, host, threadID string, u Usage, output int) accountant.Ping {
 	return accountant.Ping{
-		Session: r.Session, ThreadID: r.Thread, Model: r.Model, Host: r.Route,
+		Session: r.Session, ThreadID: threadID, Model: r.Model, Host: host,
 		Usage: accountant.CallUsage{Usage: u.Accountant(), Output: output},
 		At:    pingStart(r), Window: r.Window,
 		// The TTL the ping asked: 1 hour for a ping that carried 1-hour markers (none since v0.7.12). A plain ping
