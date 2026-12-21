@@ -8,6 +8,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
+	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
 // switchEvent is a priced-looking event with a mask component that acted and a library Result
@@ -308,7 +309,7 @@ func TestAFallbackRowIsNotEstimatedAtReadTime(t *testing.T) {
 // An event the accountant path handled but could not price because the request itself has no usage
 // or no price (PriceMode's own FallbackUnpriced, before accOverride ever runs) must mark its
 // components PricedByNone too, exactly like a fallback accOverride finds. Left at the zero value,
-// the stored row reads priced_by ”, indistinguishable from genuine pre-accountant-switch history,
+// the stored row reads priced_by empty, indistinguishable from genuine pre-accountant-switch history,
 // and keeps feeding the legacy estimate formula forever instead of aging out (context-guru#1123).
 func TestAnUnpricedEventDoesNotWritePricedByEmpty(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -344,6 +345,83 @@ func TestAnUnpricedEventDoesNotWritePricedByEmpty(t *testing.T) {
 			t.Fatalf("%s: stored priced_by %q, want %q", name, pricedBy, PricedByNone)
 		}
 	}
+}
+
+// The live bug end to end (context-guru#1123): a request booked at write time with no price (the
+// price map had not loaded yet) is repriced once the price lands (dash/reprice.go). applyReprice
+// touches only requests.token_accounting and requests.cost_usd, never request_components.priced_by,
+// so the component row's mark must already be right at write time, or it never becomes right. After
+// the reprice, the read-time passes must still treat the row as unknown, not value it with the
+// legacy formula.
+func TestAnUnpricedFallbackRowStaysUnvaluedAfterReprice(t *testing.T) {
+	src := &lateLoader{p: modelinfo.Price{Input: 3e-06, Output: 1.5e-05, CacheRead: 3e-07, CacheWrite: 3.75e-06}}
+	rec, err := NewRecorder(Options{DBPath: filepath.Join(t.TempDir(), "d.db"), FlushInterval: time.Millisecond,
+		BatchSize: 1, Prices: src, RepriceInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Close()
+
+	e := &Event{TS: 0, SessionID: "s1", TenantID: "t1", Model: "claude-sonnet-4-5", Provider: "anthropic", Status: 200,
+		TokensBefore: 49, FreshInput: 10, CacheWrite: 29650, OutputTokens: 50,
+		Components: []CompRow{{Component: "mask", Acted: true, Mutated: true, SavedGross: 9999, SavedUnique: 9999}}}
+	e.PriceMode(modelinfo.Price{}, true) // the price map has not loaded: partial at $0, no price
+	if fb := e.AccountantFallback(); fb != FallbackUnpriced {
+		t.Fatalf("setup: fallback %q, want %q", fb, FallbackUnpriced)
+	}
+	if got := e.Components[0].PricedBy; got != PricedByNone {
+		t.Fatalf("setup: PricedBy %q, want %q", got, PricedByNone)
+	}
+	rec.Record(e)
+	testutil.WaitFor(t, "row written", func() bool { return rec.Stats().Written == 1 })
+
+	var pricedBy string
+	if err := rec.db.sql.QueryRow(`SELECT priced_by FROM request_components WHERE component = 'mask'`).Scan(&pricedBy); err != nil {
+		t.Fatal(err)
+	}
+	if pricedBy != PricedByNone {
+		t.Fatalf("before reprice: priced_by %q, want %q", pricedBy, PricedByNone)
+	}
+
+	src.loaded.Store(true)
+	testutil.WaitFor(t, "the row to be repriced", func() bool {
+		var acct string
+		if err := rec.db.sql.QueryRow(`SELECT token_accounting FROM requests WHERE session_id = 's1'`).Scan(&acct); err != nil {
+			t.Fatal(err)
+		}
+		return acct == AccountingComplete
+	})
+
+	// applyReprice never touches request_components, so the mark set at write time must still stand.
+	if err := rec.db.sql.QueryRow(`SELECT priced_by FROM request_components WHERE component = 'mask'`).Scan(&pricedBy); err != nil {
+		t.Fatal(err)
+	}
+	if pricedBy != PricedByNone {
+		t.Fatalf("after reprice: priced_by %q, want %q", pricedBy, PricedByNone)
+	}
+
+	rows, err := rec.db.Components(Filter{TenantAll: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.db.EstimateComponentSavedUSD(Filter{TenantAll: true}, handPrice, rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.db.DecomposeComponentSavedUSD(Filter{TenantAll: true}, handPrice, rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Component != "mask" {
+			continue
+		}
+		if r.SavedUSD != 0 || r.SavedUSDEstimated != 0 || r.SavedUSDEstimatedRows != 0 ||
+			r.SavedUSDFirstRemoval != 0 || r.SavedUSDReplay != 0 {
+			t.Fatalf("a repriced fallback row was valued at read time: saved %v estimated %v (%d rows) first %v replay %v",
+				r.SavedUSD, r.SavedUSDEstimated, r.SavedUSDEstimatedRows, r.SavedUSDFirstRemoval, r.SavedUSDReplay)
+		}
+		return
+	}
+	t.Fatal("no mask row")
 }
 
 // An event with no usage or no price books no saving, and says why: an empty reason would read as

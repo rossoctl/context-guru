@@ -993,8 +993,9 @@ var additiveColumns = []struct{ table, column, ddl string }{
 	// saved_first_usd is the saved tokens it priced at the write or input tier (content the provider
 	// had not cached), saved_replay_usd those at the read tier (content in the cached prefix), and
 	// saved_usd - first - replay is the costs (added tokens, breaks, the head-TTL legs). priced_by is
-	// 'accountant' on such a row; '' on a row from before the switch, which the read views still
-	// value with the legacy estimate (readvalue.go).
+	// 'accountant' on such a row; 'none' on a row the accountant path ran and could not price (a
+	// fallback: it books no saving, and the read views do not value it); '' on a row from before the
+	// switch, which the read views still value with the legacy estimate (readvalue.go).
 	{"request_components", "saved_first_usd", "REAL NOT NULL DEFAULT 0"},
 	{"request_components", "saved_replay_usd", "REAL NOT NULL DEFAULT 0"},
 	{"request_components", "priced_by", "TEXT NOT NULL DEFAULT ''"},
@@ -1075,8 +1076,9 @@ var additiveColumns = []struct{ table, column, ddl string }{
 // reason was not stored, so it reads 'unrecorded'. Recorded in meta, so a later open skips the scan.
 //
 // The rule is close to the live one, not the same. It cannot find a fallback with no component row, or one
-// PriceMode stopped before it marked the components (no usage or no price). And it marks a row the live code
-// leaves empty: one with components but no accountant record (the record panicked and was dropped). Both are
+// a PriceMode written before context-guru#1123's fix stopped before it marked the components (no usage or no
+// price: that gap is closed, so only pre-fix rows still have it). And it marks a row the live code leaves
+// empty: one with components but no accountant record (the record panicked and was dropped). Both are
 // rare, and the old rows age out with the dashboard's retention. The update and the meta mark are one
 // transaction, so a stop between them cannot run the update again over rows the new code wrote.
 func backfillAccFallback(db *sql.DB) error {

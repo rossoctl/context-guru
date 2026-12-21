@@ -705,7 +705,9 @@ type CompRow struct {
 	// SavedFirstUSD and SavedReplayUSD split SavedUSD by the tier the accountant library priced the
 	// saved tokens at: the write or input tier (a first removal) and the read tier (a replay of
 	// content in the cached prefix). SavedUSD minus both is the costs. PricedBy is "accountant" when
-	// the library priced the row; "" on a row priced before it (see the request_components schema).
+	// the library priced the row; "none" on a row the accountant path ran and could not price (a
+	// fallback, PricedByNone); "" on a row written before the accountant switch (see the
+	// request_components schema).
 	SavedFirstUSD  float64 `json:"saved_first_usd"`
 	SavedReplayUSD float64 `json:"saved_replay_usd"`
 	PricedBy       string  `json:"priced_by,omitempty"`
