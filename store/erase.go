@@ -21,33 +21,65 @@ const OwnPrefix = "cg:own:"
 // EraseAll deletes a whole table.
 const eraseDeleteTimeout = 10 * time.Second
 
+// EraseSnapshot is one EraseWatcher reading: this process's own erase count (Gen) and the
+// cross-process disk mark (DiskGen, DiskOK) at the moment it was taken. See EraseChanged for how
+// two of these compare.
+type EraseSnapshot struct {
+	// Gen is this process's own count of EraseSession and EraseAll calls (Memory.eraseGen). ONE
+	// number for every erase, not one per session: work for session A is also discarded by an
+	// unrelated erase of session B.
+	Gen uint64
+	// DiskGen is Disk.eraseMark's counter: odd while an erase's delete is running, even
+	// otherwise, bumped twice (start and finish) by deleteSession and deleteAll — see Disk's own
+	// comment on bumpEraseMark. Zero with no disk attached.
+	DiskGen int64
+	// DiskOK is false when the disk read that produced DiskGen failed, or there is no disk. A
+	// caller must not trust DiskGen when this is false.
+	DiskOK bool
+}
+
 // EraseWatcher is an OPTIONAL Store capability: telling a caller whether an erase (EraseSession or
-// EraseAll) ran since a snapshot it took earlier.
+// EraseAll) ran, or is running, since a snapshot it took earlier.
 //
 // It exists for work that starts before an erase of the session it is for and must not let its
 // result land after one — context-guru#1572 finding 2: components/offload's commitAsyncSummary
 // stashes a rewind payload and writes a checkpoint from a detached goroutine, with nothing that
-// told it an erase of that session had already run while the goroutine's model call was still in
-// flight.
+// told it an erase of that session had already run, in this process or (sharing the same disk
+// file) another one, while the goroutine's model call was still in flight.
 type EraseWatcher interface {
-	// EraseGen returns a number that changes every time EraseSession or EraseAll runs on this
-	// store. Like Memory's own eraseGen field, it is ONE number for every erase, not one per
-	// session: a caller's work for session A is discarded by an unrelated erase of session B too.
-	// A caller snapshots it before starting work and discards the work if a later call returns a
-	// different number.
-	EraseGen() uint64
+	// EraseSnapshot returns the current reading. A caller takes one before starting work and
+	// one when it is about to write, and compares them with EraseChanged.
+	EraseSnapshot() EraseSnapshot
 }
 
-// EraseGen reads s's erase generation through the EraseWatcher capability. ok is false when s does
-// not have it — the Nop store, for example, which never erases and so has nothing to compare
-// against. A caller that gets ok=false has no way to detect an erase either way, so it proceeds as
-// it always did before this capability existed.
-func EraseGen(s Store) (gen uint64, ok bool) {
+// EraseSnapshotOf reads s's current EraseSnapshot through the EraseWatcher capability. ok is
+// false when s does not have it — the Nop store, for example, which never erases and so has
+// nothing to compare against. A caller that gets ok=false has no way to detect an erase either
+// way, so it proceeds as it always did before this capability existed.
+func EraseSnapshotOf(s Store) (snap EraseSnapshot, ok bool) {
 	ew, ok := s.(EraseWatcher)
 	if !ok {
-		return 0, false
+		return EraseSnapshot{}, false
 	}
-	return ew.EraseGen(), true
+	return ew.EraseSnapshot(), true
+}
+
+// EraseChanged reports whether, between before and after (two EraseSnapshots of the SAME store),
+// an erase ran or was running. Equal Gen with a changed or in-progress DiskGen counts; either
+// DiskOK being false counts too, so a disk hiccup costs a discarded read rather than a chance of
+// missing a cross-process erase. A caller holding work from before `before` must discard it when
+// this returns true.
+func EraseChanged(before, after EraseSnapshot) bool {
+	if before.Gen != after.Gen {
+		return true
+	}
+	if !before.DiskOK || !after.DiskOK {
+		return true
+	}
+	if after.DiskGen%2 != 0 {
+		return true // an erase's delete is running right now
+	}
+	return before.DiskGen != after.DiskGen
 }
 
 // sessionPrefixes is every namespace whose key carries a session id: StatePrefixes without the
@@ -159,27 +191,40 @@ func (m *Memory) forgetSessionLocked(session string) {
 }
 
 // EraseGen implements EraseWatcher.
-func (m *Memory) EraseGen() uint64 {
+func (m *Memory) EraseSnapshot() EraseSnapshot {
 	if m == nil {
-		return 0
+		return EraseSnapshot{}
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.eraseGen
+	gen := m.eraseGen
+	d := m.disk
+	m.mu.Unlock()
+	if d == nil {
+		return EraseSnapshot{Gen: gen, DiskOK: true} // nothing cross-process to miss
+	}
+	diskGen, ok := d.eraseMark()
+	return EraseSnapshot{Gen: gen, DiskGen: diskGen, DiskOK: ok}
 }
 
-// deleteSession waits for a running flush, then deletes the session's rows and marks the erase
-// (see Disk.markErased) so another process sharing this database file can see it.
+// deleteSession waits for a running flush, then deletes the session's rows. It bumps the disk's
+// erase mark (Disk.bumpEraseMark) once before the deletes and once after, so a cross-process
+// LoadSession or getGlobal whose read overlaps ANY part of the delete — not only its end — sees
+// either a changed mark or one left on an odd (mid-erase) value, either way a reason to discard.
 func (d *Disk) deleteSession(session string) (int64, error) {
 	d.flushMu.Lock()
 	defer d.flushMu.Unlock()
-	n, err := deleteSessionState(d.db, session, eraseDeleteTimeout)
-	ctx, cancel := context.WithTimeout(context.Background(), eraseDeleteTimeout)
-	defer cancel()
-	if merr := d.markErased(ctx, d.now()); merr != nil {
-		d.fail("erasemark", merr)
+	if err := d.bumpEraseMark(); err != nil {
+		d.fail("erasemark", err)
 	}
-	return n, err
+	if d.afterEraseStart != nil {
+		d.afterEraseStart()
+	}
+	defer func() {
+		if err := d.bumpEraseMark(); err != nil {
+			d.fail("erasemark", err)
+		}
+	}()
+	return deleteSessionState(d.db, session, eraseDeleteTimeout)
 }
 
 // EraseAll removes everything this store holds, for a host that erases every session: every key in
@@ -228,12 +273,20 @@ func (m *Memory) forgetAllLocked() {
 	m.reclaimedOrder = nil
 }
 
-// deleteAll waits for a running flush, then empties the table and marks the erase (see
-// Disk.markErased) so another process sharing this database file can see it. A missing table is
-// not an error.
+// deleteAll waits for a running flush, then empties the table. It bumps the disk's erase mark
+// once before and once after, same as deleteSession — see that comment for why both bumps are
+// needed. A missing table is not an error.
 func (d *Disk) deleteAll() (int64, error) {
 	d.flushMu.Lock()
 	defer d.flushMu.Unlock()
+	if err := d.bumpEraseMark(); err != nil {
+		d.fail("erasemark", err)
+	}
+	defer func() {
+		if err := d.bumpEraseMark(); err != nil {
+			d.fail("erasemark", err)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), eraseDeleteTimeout)
 	defer cancel()
 	res, err := d.db.ExecContext(ctx, `DELETE FROM session_state`)
@@ -243,9 +296,6 @@ func (d *Disk) deleteAll() (int64, error) {
 	var n int64
 	if err == nil {
 		n, _ = res.RowsAffected()
-	}
-	if merr := d.markErased(ctx, d.now()); merr != nil {
-		d.fail("erasemark", merr)
 	}
 	return n, nil
 }

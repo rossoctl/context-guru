@@ -153,10 +153,11 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 	spanCopy := make([]bschemas.ChatMessage, len(span))
 	copy(spanCopy, span)
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
-	// Snapshotted HERE too, same reason as session/st/mode above: commitAsyncSummary checks it
-	// right before it writes, against st's state at COMMIT time — a read from inside the
-	// goroutine would never see an erase that ran and finished before the model call returned.
-	startGen, hasGen := store.EraseGen(st)
+	// Snapshotted HERE too, same reason as session/st/mode above: commitAsyncSummary and
+	// deferUsage both check it right before they write, against st's state at COMMIT time — a
+	// read from inside the goroutine would never see an erase that ran and finished before the
+	// model call returned.
+	before, hasGen := store.EraseSnapshotOf(st)
 	// Detached from the request's cancellation but keeping its logger, so the resolution line
 	// carries the same request-scoped fields the commission line did.
 	baseCtx := context.WithoutCancel(c.Ctx)
@@ -191,8 +192,11 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 		callMs := float64(time.Since(callStart).Milliseconds())
 		recordCacheAwareCacheTokens(callSink)
 		// Deferred BEFORE the error check: a call that timed out may still have been billed for its
-		// input, and a cost we incurred is a cost we report.
-		deferUsage(st, session, "cache_aware_summarizer", path, trigger, callMs, callSink)
+		// input, and a cost we incurred is a cost we report. Gated on the same erase check
+		// commitAsyncSummary uses below (#1801 review, finding 3).
+		if eraseStillSafe(st, before, hasGen) {
+			deferUsage(st, session, "cache_aware_summarizer", path, trigger, callMs, callSink)
+		}
 		if err != nil {
 			classifyCallErr(ctx, session, err)
 			return
@@ -207,7 +211,7 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 				"session", session)
 			return
 		}
-		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved, startGen, hasGen)
+		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved, before, hasGen)
 	}()
 	return ""
 }
@@ -232,16 +236,15 @@ func recordCacheAwareCacheTokens(sink *cheapmodel.Sink) {
 // reserves) and for cache_aware_summarizer's own cache_state: any (which has no reserve concept
 // at all — a fresh checkpoint there is live the moment it is committed, exactly as before).
 //
-// startGen/hasGen are the caller's snapshot of st's erase generation, taken before the model
-// call (startAsyncSummary) or before commissionSync's own synchronous call. See summarize_async.go's
-// commitAsyncSummary for why a generation that moved refuses the whole commit (#1572 finding 2).
+// before/hasGen are the caller's snapshot of st's erase state (see eraseStillSafe), taken before
+// the model call (startAsyncSummary) or before commissionSync's own synchronous call. See
+// summarize_async.go's commitAsyncSummary for why a change refuses the whole commit (#1572
+// finding 2).
 func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, st store.Store,
 	span []bschemas.ChatMessage, raw string, coveredCount int, reserved bool,
-	startGen uint64, hasGen bool) {
-	if hasGen {
-		if gen, ok := store.EraseGen(st); !ok || gen != startGen {
-			return
-		}
+	before store.EraseSnapshot, hasGen bool) {
+	if !eraseStillSafe(st, before, hasGen) {
+		return
 	}
 	// The reply is UNTRUSTED. The whole trajectory reached the summarizer, so planted text in any
 	// tool output had a long run at it — strip forged expand markers (both spellings), the summary
@@ -335,7 +338,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 	// Snapshotted before the call below, which can run for up to timeout (cacheAwareTimeout by
 	// default): the same race commitAsyncSummary's other callers guard against, just synchronous
 	// here instead of in a detached goroutine.
-	startGen, hasGen := store.EraseGen(st)
+	before, hasGen := store.EraseSnapshotOf(st)
 	if timeout <= 0 {
 		timeout = cacheAwareTimeout
 	}
@@ -367,7 +370,12 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		FreshInput: int(in), Output: int(outTok), CacheWrite: int(cw), CacheRead: int(cr),
 		CacheWrite1h: int(callSink.CacheWrite1h()), Header: callSink.Header()}
 	recordCacheAwareCacheTokens(callSink)
+	// Gated on the same erase check commitAsyncSummary uses below: an erased session gets neither
+	// the committed detail row nor the deferred usage one (#1801 review, finding 3).
 	defer func() {
+		if !eraseStillSafe(st, before, hasGen) {
+			return
+		}
 		if res.Committed {
 			deferDetailOnly(st, session, "cache_aware_summarizer", path, "keepalive_substitute_billed", callMs, callSink)
 		} else {
@@ -388,7 +396,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		return res
 	}
 	committedBefore := atomic.LoadInt64(&cacheAwareAsyncCommitted)
-	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, startGen, hasGen)
+	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen)
 	res.Committed = atomic.LoadInt64(&cacheAwareAsyncCommitted) != committedBefore
 	return res
 }

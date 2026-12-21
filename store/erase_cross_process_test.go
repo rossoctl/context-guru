@@ -57,3 +57,49 @@ func TestEraseSessionNotSeenAcrossProcesses(t *testing.T) {
 		t.Error("process B's flush wrote the erased row back to the shared disk file")
 	}
 }
+
+// Fixes the gap found in this fix's own #1801 review (both reviewers, independently): a single
+// erase mark bumped only AFTER the delete misses a read whose entire bracket falls inside the
+// delete itself — preMark and postMark would both read the SAME unchanged value, because the
+// mark had not moved yet either time. deleteSession now bumps the mark once BEFORE the delete
+// too, so a read entirely inside the delete sees that bump's odd value at both ends — not a
+// change, but a value LoadSession's EraseChanged treats as "an erase is running" regardless.
+func TestLoadSessionDuringTheDeleteItself(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+
+	m1, d1 := newDiskStore(t, path, DiskOptions{}, stateOpts()) // "process A"
+	defer d1.Close()
+	m2, d2 := newDiskStore(t, path, DiskOptions{}, stateOpts()) // "process B"
+	defer d2.Close()
+
+	m1.Put(SumPrefix+"s1", []byte("ORIGINAL"))
+	d1.Flush()
+
+	ranInside := false
+	// Fires right after A's start bump (gen now odd) and before any row is deleted: the rows are
+	// still all there, so B's read captures them, and the delete has not reached its own finish
+	// bump yet either — B's whole bracket completes while gen sits on that one odd value.
+	d1.afterEraseStart = func() {
+		d1.afterEraseStart = nil
+		m2.LoadSession("s1")
+		ranInside = true
+	}
+	if _, err := m1.EraseSession("s1"); err != nil {
+		t.Fatal(err)
+	}
+	if !ranInside {
+		t.Fatal("test setup: afterEraseStart hook did not run")
+	}
+
+	if got, ok := m2.Get(SumPrefix + "s1"); ok {
+		t.Errorf("process B's read, entirely inside process A's delete, installed the row %q "+
+			"anyway", got)
+	}
+	if v, ok := m2.Get(SumPrefix + "s1"); ok {
+		m2.Put(SumPrefix+"s1", v)
+	}
+	d2.Flush()
+	if keys := rowKeys(t, d1); keys[SumPrefix+"s1"] {
+		t.Error("process B's flush wrote the row back after a read that overlapped the delete")
+	}
+}
