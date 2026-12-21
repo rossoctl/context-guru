@@ -528,6 +528,22 @@ type sumCheckpoint struct {
 
 func sumKey(conv string) string { return store.SumPrefix + conv }
 
+// eraseStillSafe reports whether it is still safe to write for the session whose erase state
+// `before` snapshots — true when st has no EraseWatcher capability (nothing to check: the same
+// relaxation PutStash and StashRoom already use for a store without their own optional
+// capability) or when nothing has changed since `before`. Both callers of commitAsyncSummary's
+// async work (startAsyncSummary in summarize_async.go and cache_aware_async.go, and
+// commissionSync's synchronous call) use it to gate the deferred usage record as well as the
+// commit itself: a write refused because of an erase must not leave a usage row behind either —
+// context-guru#1572 finding 2, and the gap in its first fix (#1801 review, finding 3).
+func eraseStillSafe(st store.Store, before store.EraseSnapshot, hasGen bool) bool {
+	if !hasGen {
+		return true
+	}
+	after, ok := store.EraseSnapshotOf(st)
+	return ok && !store.EraseChanged(before, after)
+}
+
 // convKey is the key of the ONE conversation a request continues: its thread, not its session
 // (#430). A Claude Code session holds many threads (the main agent, each subagent, each fork), and
 // each thread is its own message list with its own provider cache entry (#423). Keyed by session,

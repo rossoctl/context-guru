@@ -261,6 +261,11 @@ func (s *Summarize) startAsyncSummary(c *components.Ctx, model components.Model,
 	// race; the race detector trips on it, and it is exactly the shape where the NEXT field write
 	// becomes a silent production race. A review found it.
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
+	// Snapshotting st's erase state HERE too, for the same reason: commitAsyncSummary and
+	// deferUsage both check it right before they write, and a snapshot read from inside the
+	// goroutine would be the store's state at COMMIT time, not at commission time, so it could
+	// never see an erase that ran and finished before the model call itself returned.
+	before, hasGen := store.EraseSnapshotOf(st)
 	// Detached from the request's cancellation but keeping its logger, so the resolution line
 	// carries the same request-scoped fields the commission line did.
 	baseCtx := context.WithoutCancel(c.Ctx)
@@ -302,8 +307,12 @@ func (s *Summarize) startAsyncSummary(c *components.Ctx, model components.Model,
 		summary, err := s.summarize(ctx, model, spanCopy, goal)
 		callMs := float64(time.Since(callStart).Milliseconds())
 		// Deferred BEFORE the error check: a call that timed out or failed may still have been
-		// billed for its input, and a cost we incurred is a cost we report.
-		deferUsage(st, session, "summarize", "", "turn", callMs, callSink)
+		// billed for its input, and a cost we incurred is a cost we report. Gated on the same
+		// erase check commitAsyncSummary uses below: a write refused because the session was
+		// erased must not leave a usage row behind either (#1801 review, finding 3).
+		if eraseStillSafe(st, before, hasGen) {
+			deferUsage(st, session, "summarize", "", "turn", callMs, callSink)
+		}
 		if err != nil {
 			// Classified here rather than swallowed: with nothing on the hot path waiting for
 			// this call, these two counters are the ONLY place a degraded summarizer shows up.
@@ -318,7 +327,8 @@ func (s *Summarize) startAsyncSummary(c *components.Ctx, model components.Model,
 		if strings.TrimSpace(summary) == "" {
 			return
 		}
-		s.commitAsyncSummary(mode, conv, st, spanCopy, stashCopy, coveredHash, summary, coveredCount)
+		s.commitAsyncSummary(mode, conv, st, spanCopy, stashCopy, coveredHash, summary, coveredCount,
+			before, hasGen)
 	}()
 	return ""
 }
@@ -334,8 +344,20 @@ func (s *Summarize) startAsyncSummary(c *components.Ctx, model components.Model,
 // and no Report to file against — both belong to a turn that has already been answered. Everything
 // it produces reaches the wire through the next turn's replay, which is the one place that splice
 // happens.
+//
+// before/hasGen are startAsyncSummary's snapshot of st's erase state, taken before the model
+// call (see eraseStillSafe). If st has no EraseWatcher capability, hasGen is false and this runs
+// unchanged — the pre-fix behavior. Otherwise, a change means EraseSession or EraseAll ran, or
+// was running, for SOME session (process-wide, not per-session, same as Memory.eraseGen itself)
+// while the model call was in flight, in THIS process or another one sharing the same disk file
+// — this goroutine has no way to tell whether it was its own session's erase, so it refuses the
+// whole commit rather than risk writing for an erased one (#1572 finding 2).
 func (s *Summarize) commitAsyncSummary(mode markerMode, conv string, st store.Store,
-	span []bschemas.ChatMessage, spanJSON []byte, coveredHash, summary string, coveredCount int) {
+	span []bschemas.ChatMessage, spanJSON []byte, coveredHash, summary string, coveredCount int,
+	before store.EraseSnapshot, hasGen bool) {
+	if !eraseStillSafe(st, before, hasGen) {
+		return
+	}
 	var key string
 	if mode == markerFull {
 		key = hashKey(string(spanJSON))

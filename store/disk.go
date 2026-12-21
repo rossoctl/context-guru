@@ -50,6 +50,10 @@ type Disk struct {
 	closeOnce   sync.Once
 	logged      sync.Map // op -> struct{}: each distinct op is logged once
 	errN        atomic.Int64
+	// afterEraseStart, when set, runs in deleteSession/deleteAll right after the start bump of
+	// the erase mark and before the delete itself. Tests only — lets a test run a concurrent
+	// read's whole bracket while gen sits on its odd, mid-erase value, without a sleep.
+	afterEraseStart func()
 }
 
 type pendingRow struct {
@@ -161,6 +165,7 @@ func OpenDisk(db *sql.DB, o DiskOptions) (*Disk, error) {
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS session_state (key BLOB PRIMARY KEY, val BLOB NOT NULL, updated INTEGER NOT NULL) WITHOUT ROWID`,
 		`CREATE INDEX IF NOT EXISTS session_state_updated ON session_state(updated)`,
+		`CREATE TABLE IF NOT EXISTS erase_marks (id INTEGER PRIMARY KEY CHECK (id = 0), gen INTEGER NOT NULL, active INTEGER NOT NULL)`,
 	} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			return nil, err
@@ -473,6 +478,79 @@ func boundaryOK(key, session string, prefixes []string) bool {
 
 func (d *Disk) isGlobal(key string) bool { return d.allowed(key) && hasAnyPrefix(key, globalPrefixes) }
 
+// erase_marks holds two counters every process sharing this database file can see, the
+// cross-process mirror of Memory.eraseGen (#1572 finding 1): eraseGen lives in one process's own
+// memory, so a LoadSession or getGlobal in another process reading the SAME disk cannot tell
+// that this process's EraseSession or EraseAll just ran, or is running right now.
+//
+// gen counts FINISHED erases: deleteSession and deleteAll's startErase/finishErase pair bumps it
+// once, in finishErase, each time a delete completes. active counts STARTED-BUT-NOT-FINISHED
+// erases, across every process: startErase increments it, finishErase decrements it. A reader
+// bracketing its own read with two eraseMark calls (see EraseChanged) discards when the LATER
+// reading's active is above zero (a delete is running right now) or when gen moved (one or more
+// finished during the read).
+//
+// A single parity bit on gen (odd = "a delete is running") was tried first and reviewed off
+// (#1801, round 2): two erases overlapping across processes — a second one STARTING while the
+// first is still deleting — flips gen back to even, so a read inside both windows would see "even,
+// unchanged" and install the rows the first erase is deleting. A separate active counter does not
+// have that failure mode: it only reaches zero when every MARKED started erase has also
+// finished. A startErase write can itself fail (see finishErase's own comment on the clamp this
+// leaves it needing).
+//
+// Like eraseGen, both counters are ONE for every erase, not one per session: a LoadSession in
+// flight for session A is discarded by an unrelated erase of session B exactly as it already is,
+// in-process, by eraseGen. The caller holds flushMu (deleteSession and deleteAll do), so each
+// mark and the delete between them commit relative to a flush the same way the delete itself
+// always has.
+
+// startErase increments erase_marks.active by one: a delete is now running. The caller holds
+// flushMu.
+func (d *Disk) startErase() error {
+	ctx, cancel := context.WithTimeout(context.Background(), eraseDeleteTimeout)
+	defer cancel()
+	_, err := d.db.ExecContext(ctx, `INSERT INTO erase_marks(id, gen, active) VALUES (0, 0, 1)
+		ON CONFLICT(id) DO UPDATE SET active = erase_marks.active + 1`)
+	return err
+}
+
+// finishErase decrements erase_marks.active by one (never below zero) and increments gen by
+// one: this delete is done. The caller holds flushMu.
+//
+// Clamped at zero because startErase's own write can fail (a transient disk error; startErase is
+// fail-open, same as the delete it brackets), and finishErase still runs regardless — unclamped,
+// that pairs a decrement with no matching increment, drives active negative, and the deficit
+// never repairs itself: every later erase's in-flight window would read a lower, eventually
+// non-positive active, silently weakening or killing the "a delete is running" signal for good
+// (#1801 review, round 3). The INSERT branch, which only runs when a row does not exist yet —
+// exactly the state a failed startErase leaves it in — writes active 0 for the same reason, not
+// -1.
+func (d *Disk) finishErase() error {
+	ctx, cancel := context.WithTimeout(context.Background(), eraseDeleteTimeout)
+	defer cancel()
+	_, err := d.db.ExecContext(ctx, `INSERT INTO erase_marks(id, gen, active) VALUES (0, 1, 0)
+		ON CONFLICT(id) DO UPDATE SET gen = erase_marks.gen + 1, active = MAX(erase_marks.active - 1, 0)`)
+	return err
+}
+
+// eraseMark reads the current erase_marks row's gen and active (both 0 if no erase has ever
+// run). ok is false on a disk error, which a caller bracketing a read with two eraseMark calls
+// must treat like "it changed": a hiccup costs a discarded read, not a chance of installing
+// erased data.
+func (d *Disk) eraseMark() (gen, active int64, ok bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), d.loadTimeout)
+	defer cancel()
+	err := d.db.QueryRowContext(ctx, `SELECT gen, active FROM erase_marks WHERE id = 0`).Scan(&gen, &active)
+	if err == sql.ErrNoRows {
+		return 0, 0, true
+	}
+	if err != nil {
+		d.fail("erasemark", err)
+		return 0, 0, false
+	}
+	return gen, active, true
+}
+
 // get reads one key.
 func (d *Disk) get(key string) ([]byte, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), d.loadTimeout)
@@ -534,10 +612,16 @@ func (m *Memory) LoadSession(session string) {
 	gen := m.eraseGen
 	m.mu.Unlock()
 
+	// before/after bracket the disk read with the one erase signal every process sharing this
+	// database file can see (#1572 finding 1: eraseGen lives in this process's own memory, so an
+	// erase another process ran, or one still running here, would otherwise be invisible).
+	preDiskGen, preDiskActive, preOK := d.eraseMark()
+	before := EraseSnapshot{Gen: gen, DiskGen: preDiskGen, DiskActive: preDiskActive, DiskOK: preOK}
 	rows, ok := d.loadSession(session) // outside the lock: this is a disk read
 	if m.afterLoadRead != nil {
 		m.afterLoadRead()
 	}
+	postDiskGen, postDiskActive, postOK := d.eraseMark()
 	if !ok {
 		// A failed read must not block a retry for a whole lifetime, so the mark goes (from the
 		// order list too, or a failing disk would grow it by one per request). It does block a
@@ -553,9 +637,10 @@ func (m *Memory) LoadSession(session string) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.eraseGen != gen {
-		// An erase ran during the read: the rows may be the erased ones. Keep none, and let the
-		// session's next request read the disk again.
+	after := EraseSnapshot{Gen: m.eraseGen, DiskGen: postDiskGen, DiskActive: postDiskActive, DiskOK: postOK}
+	if EraseChanged(before, after) {
+		// An erase ran, or was running, during the read: the rows may be the erased ones. Keep
+		// none, and let the session's next request read the disk again.
 		m.unmarkLoaded(session)
 		return
 	}
@@ -615,17 +700,23 @@ func (m *Memory) getGlobal(key string) ([]byte, bool) {
 	if d == nil || !d.isGlobal(key) {
 		return nil, false
 	}
+	// before/after are getGlobal's own #1572-finding-1 bracket: see LoadSession's comment on why
+	// eraseGen alone misses an erase another process ran, or one still running here.
+	preDiskGen, preDiskActive, preOK := d.eraseMark()
+	before := EraseSnapshot{Gen: gen, DiskGen: preDiskGen, DiskActive: preDiskActive, DiskOK: preOK}
 	v, ok := d.get(key)
 	if !ok {
 		return nil, false
 	}
+	postDiskGen, postDiskActive, postOK := d.eraseMark()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if el, live := m.items[key]; live && !m.now().After(el.Value.(*entry).expires) {
 		return el.Value.(*entry).payload, true // another goroutine wrote it meanwhile
 	}
-	if m.eraseGen != gen {
-		return nil, false // an erase ran during the read: the value may be an erased one
+	after := EraseSnapshot{Gen: m.eraseGen, DiskGen: postDiskGen, DiskActive: postDiskActive, DiskOK: postOK}
+	if EraseChanged(before, after) {
+		return nil, false // an erase ran, or was running, during the read: the value may be erased
 	}
 	m.putLocked(key, v)
 	return v, true
