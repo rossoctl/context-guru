@@ -124,10 +124,11 @@ func TestEnvelopeOpsStandaloneCachePointDiffersFromAccwire(t *testing.T) {
 // section matches byte for byte. This table runs with accwire's fingerprint flag at its default
 // (off): accwire gates BeforeHash/AfterHash/SetsTTL behind accwire.SetFingerprints, off until a host
 // turns it on; host/wire has no such gate (see TestEnvelopeOpsRootRelabelFingerprintDiffersFromAccwire
-// for why). The "declaration rewritten in place" case IS an in-place rewrite, so the flag does matter
-// for it: with the gate on, accwire would fingerprint that rewrite (accwire/envelope.go's
-// `fingerprinted` call in toolsOps) and host/wire would not (it only fingerprints a relabel), and
-// this case would fail. The table only passes with the gate at its default (off).
+// for why). The "declaration rewritten in place" case is NOT in this table (moved to
+// TestEnvelopeOpsPlainRewriteFingerprintMatchesAccwireWithTheGateOn below, context-guru#1599 Part 1 /
+// accountant#230): it is an in-place rewrite, and with the gate at its default (off) accwire reports
+// no fingerprint for it while host/wire (since accountant#230) always does, which would fail here.
+// With the gate ON -- the proxy's own production default -- the two now agree byte for byte.
 // The top-level cache_control relabel's ANCHOR now matches (accountant#223, accountant v0.23.0):
 // host/wire's root relabel moved to the #1762 anchor. Its fingerprint fields still differ; see the
 // test above. A system-block edit's ChangeID still differs by design on BOTH its branches: the
@@ -161,7 +162,6 @@ func TestEnvelopeOpsMatchAccwire(t *testing.T) {
 		{"adjudicate injector added", body(toolA, ""), body(toolA+","+adjTool, "")},
 		{"non-injector added (toolschema)", body(toolA, ""), body(toolA+","+toolRand, "")},
 		{"declaration removed (toolfilter)", body(toolA+","+toolB, ""), body(toolA, "")},
-		{"declaration rewritten in place (toolschema)", body(toolA, ""), body(toolAbig, "")},
 		{"no change", body(toolA, ""), body(toolA, "")},
 	}
 	for _, c := range cases {
@@ -172,6 +172,33 @@ func TestEnvelopeOpsMatchAccwire(t *testing.T) {
 				t.Fatalf("EnvelopeOps mismatch\nadapter: %+v\naccwire: %+v", got, want)
 			}
 		})
+	}
+}
+
+// TestEnvelopeOpsPlainRewriteFingerprintMatchesAccwireWithTheGateOn pins accountant#230
+// (context-guru#1599 Part 1, delta 1): a tools declaration rewritten in place now gets the same
+// real BeforeHash/AfterHash from host/wire as accwire gives it with accwire.SetFingerprints on --
+// the proxy's own production default (proxyapp/main_run.go). Before accountant#230, host/wire never
+// fingerprinted this case in any section; TestEnvelopeOpsMatchAccwire's table above only passed
+// because it runs with the gate at its (non-production) default of off, where both sides agreed by
+// both being empty. This test runs the real production gate state and checks the operations are now
+// byte-identical, not just both non-empty.
+func TestEnvelopeOpsPlainRewriteFingerprintMatchesAccwireWithTheGateOn(t *testing.T) {
+	accwire.SetFingerprints(true)
+	defer accwire.SetFingerprints(false)
+	const toolA = `{"name":"a","description":"da","input_schema":{"type":"object"}}`
+	const toolAbig = `{"name":"a","description":"da-rewritten-longer","input_schema":{"type":"object"}}`
+	body := func(tool string) []byte {
+		return []byte(`{"tools":[` + tool + `],"system":"you are a bot","messages":[{"role":"user","content":"hi"}]}`)
+	}
+	client, forwarded := body(toolA), body(toolAbig)
+	want := accwire.For(client).EnvelopeOps(client, forwarded)
+	got := acadapter.EnvelopeOps(client, forwarded)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("EnvelopeOps mismatch with the fingerprint gate on\nadapter: %+v\naccwire: %+v", got, want)
+	}
+	if len(got) != 1 || got[0].BeforeHash == 0 || got[0].AfterHash == 0 || got[0].BeforeHash == got[0].AfterHash {
+		t.Fatalf("expected one op with a real, differing fingerprint, got %+v", got)
 	}
 }
 
