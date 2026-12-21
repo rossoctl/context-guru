@@ -204,6 +204,16 @@ func excludeBobShapedChatCacheWrite(u gjson.Result, t *hostusage.Tiers) {
 	if t.CacheWrite == 0 && t.CacheWrite1h == 0 {
 		return
 	}
+	// Fail open on an inconsistent block (agent/bob's own ReadUsage keeps the same guard): a
+	// provider that reports CacheRead+CacheWrite larger than the prompt it is a subset of means
+	// something upstream of this function was already wrong, and adding CacheWrite back into
+	// FreshInput would only misreport it a second way (FreshInput would read the bare write count
+	// instead of something tied to the real prompt total). Leave t exactly as host/usage.Parse gave
+	// it; this is pathological-input-only, not a real provider's reachable shape.
+	prompt := u.Get("prompt_tokens").Int()
+	if t.CacheRead+t.CacheWrite > prompt {
+		return
+	}
 	t.FreshInput += t.CacheWrite
 	t.CacheWrite = 0
 	t.CacheWrite1h = 0

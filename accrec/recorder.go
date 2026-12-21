@@ -28,7 +28,7 @@ type (
 
 // Recorder runs the accountant calls around one request. It is record.Recorder with TrackRequests on,
 // plus Record. A host builds one with NewRecorder and calls Begin, End and Price for each request. It
-// keeps files, logs and metrics to itself (see SnapshotState and RestoreState for the state it keeps
+// keeps files, logs and metrics to itself (see BuildPayload and RestoreFrom for the state it keeps
 // across a restart). Its methods that accept a nil Recorder are written out below, because a method
 // promoted through the embedded pointer cannot.
 type Recorder struct {

@@ -116,8 +116,10 @@ func IsStub(billed []byte, i int) bool {
 func EnvelopeOpsFor(client, billed, preDefer []byte) []accountant.Operation {
 	// EnvelopeOps is accountant/host/wire.EnvelopeOps (accountant#150 phase 5): the pipeline-
 	// independent tools/system/root-TTL diff, bound to context-guru's own prefix, ChangeID
-	// namespace and injector Owner callback. Byte-equal to accwire's own (now-deleted) copy,
-	// proven so by context-guru#1622's differential check before this switch.
+	// namespace and injector Owner callback. It is NOT byte-equal to accwire's own copy (accwire
+	// is still here, used by MessageOps/WireIndex/Sections, which have no host/wire equivalent):
+	// context-guru#1599 Part 1's PR body names every known divergence between the two, with the
+	// decision on each. Read it before changing this call.
 	ops := acadapter.EnvelopeOps(client, billed)
 	if preDefer == nil {
 		return ops

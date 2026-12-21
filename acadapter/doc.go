@@ -9,11 +9,13 @@
 // conversions a future wiring step needs to swap a context-guru package for the matching host
 // package, so that swap is mechanical.
 //
-// This package is LEAF glue. Nothing in context-guru imports it yet: the proxy, accwire, accrec,
-// providerusage, respfacts and apply keep running on their own code (phase 5 item 1 adds the
-// library; a later PR wires the proxy to it, phase 5 item 2, and deletes the moved code, item 3).
-// It imports github.com/rossoctl/accountant, github.com/rossoctl/accountant/host/... and
-// context-guru's own packages; none of those import it back.
+// This package is LEAF glue. It imports github.com/rossoctl/accountant, github.com/rossoctl/
+// accountant/host/... and context-guru's own packages; none of those import it back.
+// context-guru#1599 Part 1 (accountant#150 phase 5 item 2) wired accrec (EnvelopeOps) and
+// respfacts (usage parsing) onto it; accwire, providerusage and apply still keep their own code,
+// either because this package's host/wire equivalent has no cover for what they need (accwire's
+// MessageOps, WireIndex, Sections, fingerprint.go) or because that move is a later PR (providerusage's
+// own callers in keepalive and cheapmodel).
 //
 // What each host package needed:
 //
@@ -30,8 +32,8 @@
 //   - host/skip: NO adapter. context-guru's accrec.Rejected and accrec.ShouldCompute already match
 //     skip.Rejected and skip.Reason's reason strings, so a caller can use skip directly. skip_test.go
 //     proves it; there is no skip.go on purpose.
-//   - host/snapshot: NO adapter here. context-guru's on-disk state format (accrec/state.go,
-//     proxy/accountant_state.go) is incompatible with snapshot.Payload, and a one-time cold start on
-//     the switch was already decided for the shared package. A context-guru legacy reader is out of
-//     scope for this adapter-only PR; the proxy-wiring PR accepts the one-time cold start.
+//   - host/snapshot: NO adapter here; accrec/state.go and proxy/accountant_state.go call
+//     snapshot.Save/Load/Payload directly (context-guru#1599 Part 1). The on-disk format changed
+//     with that move; a process crossing the upgrade cold-starts once, the tradeoff decided ahead
+//     of time for the shared package (same as Cortex's own adoption, cortex#2325).
 package acadapter
