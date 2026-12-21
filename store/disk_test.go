@@ -481,6 +481,50 @@ func TestFinishEraseAfterAFailedStartDoesNotGoNegative(t *testing.T) {
 	}
 }
 
+// Same as TestFinishEraseAfterAFailedStartDoesNotGoNegative, but with an earlier successful
+// erase first, so the erase_marks row already exists at active 0: the clamp's UPDATE branch
+// runs this time, not its INSERT branch (round-4 #1801 review coverage note).
+func TestFinishEraseAfterAFailedStartOnAnExistingRowDoesNotGoNegative(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	m, d := newDiskStore(t, path, DiskOptions{}, stateOpts())
+	defer d.Close()
+	m.Put(SumPrefix+"s1", []byte("A"))
+	m.Put(SumPrefix+"s2", []byte("B"))
+	d.Flush()
+
+	if _, err := m.EraseSession("s1"); err != nil {
+		t.Fatal(err)
+	}
+	if gen, active, ok := d.eraseMark(); !ok || gen != 1 || active != 0 {
+		t.Fatalf("test setup: eraseMark = %d, %d, %v; want 1, 0, true", gen, active, ok)
+	}
+
+	if _, err := d.db.Exec(`ALTER TABLE erase_marks RENAME TO erase_marks_x`); err != nil {
+		t.Fatal(err)
+	}
+	d.afterEraseStart = func() {
+		d.afterEraseStart = nil
+		if _, err := d.db.Exec(`ALTER TABLE erase_marks_x RENAME TO erase_marks`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.EraseSession("s2"); err != nil {
+		t.Fatal(err)
+	}
+
+	gen, active, ok := d.eraseMark()
+	if !ok {
+		t.Fatal("eraseMark failed")
+	}
+	if active != 0 {
+		t.Errorf("active = %d after a failed startErase on an existing row; want 0 (clamped), "+
+			"not negative", active)
+	}
+	if gen != 2 {
+		t.Errorf("gen = %d, want 2: finishErase still records the second completed erase", gen)
+	}
+}
+
 // At the pending cap, an update to a key already waiting is kept; a new key is dropped.
 func TestPendingCapKeepsUpdates(t *testing.T) {
 	_, d := newDiskStore(t, filepath.Join(t.TempDir(), "state.db"), DiskOptions{FlushEvery: time.Hour}, stateOpts())

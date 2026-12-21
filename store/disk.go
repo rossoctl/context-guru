@@ -494,7 +494,9 @@ func (d *Disk) isGlobal(key string) bool { return d.allowed(key) && hasAnyPrefix
 // (#1801, round 2): two erases overlapping across processes — a second one STARTING while the
 // first is still deleting — flips gen back to even, so a read inside both windows would see "even,
 // unchanged" and install the rows the first erase is deleting. A separate active counter does not
-// have that failure mode: it only reaches zero when every started erase has also finished.
+// have that failure mode: it only reaches zero when every MARKED started erase has also
+// finished. A startErase write can itself fail (see finishErase's own comment on the clamp this
+// leaves it needing).
 //
 // Like eraseGen, both counters are ONE for every erase, not one per session: a LoadSession in
 // flight for session A is discarded by an unrelated erase of session B exactly as it already is,
