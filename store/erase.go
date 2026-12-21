@@ -21,6 +21,35 @@ const OwnPrefix = "cg:own:"
 // EraseAll deletes a whole table.
 const eraseDeleteTimeout = 10 * time.Second
 
+// EraseWatcher is an OPTIONAL Store capability: telling a caller whether an erase (EraseSession or
+// EraseAll) ran since a snapshot it took earlier.
+//
+// It exists for work that starts before an erase of the session it is for and must not let its
+// result land after one — context-guru#1572 finding 2: components/offload's commitAsyncSummary
+// stashes a rewind payload and writes a checkpoint from a detached goroutine, with nothing that
+// told it an erase of that session had already run while the goroutine's model call was still in
+// flight.
+type EraseWatcher interface {
+	// EraseGen returns a number that changes every time EraseSession or EraseAll runs on this
+	// store. Like Memory's own eraseGen field, it is ONE number for every erase, not one per
+	// session: a caller's work for session A is discarded by an unrelated erase of session B too.
+	// A caller snapshots it before starting work and discards the work if a later call returns a
+	// different number.
+	EraseGen() uint64
+}
+
+// EraseGen reads s's erase generation through the EraseWatcher capability. ok is false when s does
+// not have it — the Nop store, for example, which never erases and so has nothing to compare
+// against. A caller that gets ok=false has no way to detect an erase either way, so it proceeds as
+// it always did before this capability existed.
+func EraseGen(s Store) (gen uint64, ok bool) {
+	ew, ok := s.(EraseWatcher)
+	if !ok {
+		return 0, false
+	}
+	return ew.EraseGen(), true
+}
+
 // sessionPrefixes is every namespace whose key carries a session id: StatePrefixes without the
 // global ones.
 func sessionPrefixes() []string {
@@ -129,11 +158,28 @@ func (m *Memory) forgetSessionLocked(session string) {
 	delete(m.sticky, session)
 }
 
-// deleteSession waits for a running flush, then deletes the session's rows.
+// EraseGen implements EraseWatcher.
+func (m *Memory) EraseGen() uint64 {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.eraseGen
+}
+
+// deleteSession waits for a running flush, then deletes the session's rows and marks the erase
+// (see Disk.markErased) so another process sharing this database file can see it.
 func (d *Disk) deleteSession(session string) (int64, error) {
 	d.flushMu.Lock()
 	defer d.flushMu.Unlock()
-	return deleteSessionState(d.db, session, eraseDeleteTimeout)
+	n, err := deleteSessionState(d.db, session, eraseDeleteTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), eraseDeleteTimeout)
+	defer cancel()
+	if merr := d.markErased(ctx, d.now()); merr != nil {
+		d.fail("erasemark", merr)
+	}
+	return n, err
 }
 
 // EraseAll removes everything this store holds, for a host that erases every session: every key in
@@ -182,19 +228,24 @@ func (m *Memory) forgetAllLocked() {
 	m.reclaimedOrder = nil
 }
 
-// deleteAll waits for a running flush, then empties the table. A missing table is not an error.
+// deleteAll waits for a running flush, then empties the table and marks the erase (see
+// Disk.markErased) so another process sharing this database file can see it. A missing table is
+// not an error.
 func (d *Disk) deleteAll() (int64, error) {
 	d.flushMu.Lock()
 	defer d.flushMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), eraseDeleteTimeout)
 	defer cancel()
 	res, err := d.db.ExecContext(ctx, `DELETE FROM session_state`)
-	if err != nil {
-		if strings.Contains(err.Error(), "no such table") {
-			return 0, nil
-		}
+	if err != nil && !strings.Contains(err.Error(), "no such table") {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
+	var n int64
+	if err == nil {
+		n, _ = res.RowsAffected()
+	}
+	if merr := d.markErased(ctx, d.now()); merr != nil {
+		d.fail("erasemark", merr)
+	}
 	return n, nil
 }

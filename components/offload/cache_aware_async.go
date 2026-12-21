@@ -153,6 +153,10 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 	spanCopy := make([]bschemas.ChatMessage, len(span))
 	copy(spanCopy, span)
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
+	// Snapshotted HERE too, same reason as session/st/mode above: commitAsyncSummary checks it
+	// right before it writes, against st's state at COMMIT time — a read from inside the
+	// goroutine would never see an erase that ran and finished before the model call returned.
+	startGen, hasGen := store.EraseGen(st)
 	// Detached from the request's cancellation but keeping its logger, so the resolution line
 	// carries the same request-scoped fields the commission line did.
 	baseCtx := context.WithoutCancel(c.Ctx)
@@ -203,7 +207,7 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 				"session", session)
 			return
 		}
-		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved)
+		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved, startGen, hasGen)
 	}()
 	return ""
 }
@@ -227,8 +231,18 @@ func recordCacheAwareCacheTokens(sink *cheapmodel.Sink) {
 // false for a commission summarize ever makes (it shares this store key namespace but never
 // reserves) and for cache_aware_summarizer's own cache_state: any (which has no reserve concept
 // at all — a fresh checkpoint there is live the moment it is committed, exactly as before).
+//
+// startGen/hasGen are the caller's snapshot of st's erase generation, taken before the model
+// call (startAsyncSummary) or before commissionSync's own synchronous call. See summarize_async.go's
+// commitAsyncSummary for why a generation that moved refuses the whole commit (#1572 finding 2).
 func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, st store.Store,
-	span []bschemas.ChatMessage, raw string, coveredCount int, reserved bool) {
+	span []bschemas.ChatMessage, raw string, coveredCount int, reserved bool,
+	startGen uint64, hasGen bool) {
+	if hasGen {
+		if gen, ok := store.EraseGen(st); !ok || gen != startGen {
+			return
+		}
+	}
 	// The reply is UNTRUSTED. The whole trajectory reached the summarizer, so planted text in any
 	// tool output had a long run at it — strip forged expand markers (both spellings), the summary
 	// sentinel and a premature </summary> before this text is framed as trustworthy context.
@@ -318,6 +332,10 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		"session", c.Session)
 
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
+	// Snapshotted before the call below, which can run for up to timeout (cacheAwareTimeout by
+	// default): the same race commitAsyncSummary's other callers guard against, just synchronous
+	// here instead of in a detached goroutine.
+	startGen, hasGen := store.EraseGen(st)
 	if timeout <= 0 {
 		timeout = cacheAwareTimeout
 	}
@@ -370,7 +388,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		return res
 	}
 	committedBefore := atomic.LoadInt64(&cacheAwareAsyncCommitted)
-	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved)
+	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, startGen, hasGen)
 	res.Committed = atomic.LoadInt64(&cacheAwareAsyncCommitted) != committedBefore
 	return res
 }

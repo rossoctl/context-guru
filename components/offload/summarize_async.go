@@ -261,6 +261,11 @@ func (s *Summarize) startAsyncSummary(c *components.Ctx, model components.Model,
 	// race; the race detector trips on it, and it is exactly the shape where the NEXT field write
 	// becomes a silent production race. A review found it.
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
+	// Snapshotting st's erase generation HERE too, for the same reason: commitAsyncSummary checks
+	// it right before it writes, and a generation read from inside the goroutine would be the
+	// store's state at COMMIT time, not at commission time, so it could never see an erase that
+	// ran and finished before the model call itself returned.
+	startGen, hasGen := store.EraseGen(st)
 	// Detached from the request's cancellation but keeping its logger, so the resolution line
 	// carries the same request-scoped fields the commission line did.
 	baseCtx := context.WithoutCancel(c.Ctx)
@@ -318,7 +323,8 @@ func (s *Summarize) startAsyncSummary(c *components.Ctx, model components.Model,
 		if strings.TrimSpace(summary) == "" {
 			return
 		}
-		s.commitAsyncSummary(mode, conv, st, spanCopy, stashCopy, coveredHash, summary, coveredCount)
+		s.commitAsyncSummary(mode, conv, st, spanCopy, stashCopy, coveredHash, summary, coveredCount,
+			startGen, hasGen)
 	}()
 	return ""
 }
@@ -334,8 +340,22 @@ func (s *Summarize) startAsyncSummary(c *components.Ctx, model components.Model,
 // and no Report to file against — both belong to a turn that has already been answered. Everything
 // it produces reaches the wire through the next turn's replay, which is the one place that splice
 // happens.
+//
+// startGen/hasGen are startAsyncSummary's snapshot of st's erase generation, taken before the
+// model call. If st has no EraseWatcher capability, hasGen is false and this runs unchanged — the
+// pre-fix behavior. Otherwise, a generation that moved means EraseSession or EraseAll ran for
+// SOME session (the generation is process-wide, not per-session, same as Memory.eraseGen itself)
+// while the model call was in flight: this goroutine has no way to tell whether it was its own
+// session's erase, so it refuses the whole commit rather than risk writing for an erased one
+// (#1572 finding 2).
 func (s *Summarize) commitAsyncSummary(mode markerMode, conv string, st store.Store,
-	span []bschemas.ChatMessage, spanJSON []byte, coveredHash, summary string, coveredCount int) {
+	span []bschemas.ChatMessage, spanJSON []byte, coveredHash, summary string, coveredCount int,
+	startGen uint64, hasGen bool) {
+	if hasGen {
+		if gen, ok := store.EraseGen(st); !ok || gen != startGen {
+			return
+		}
+	}
 	var key string
 	if mode == markerFull {
 		key = hashKey(string(spanJSON))

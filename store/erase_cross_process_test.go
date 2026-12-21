@@ -5,19 +5,16 @@ import (
 	"testing"
 )
 
-// Reproduces context-guru#1572 finding 1: eraseGen is a field on one *Memory, not something
-// every process sharing one context-guru-state.db can see.
+// Fixes context-guru#1572 finding 1: eraseGen is a field on one *Memory, not something every
+// process sharing one context-guru-state.db can see.
 //
 // m1 and m2 stand in for two separate proxy processes, each with its own *Memory and its own
 // *Disk/*sql.DB handle on the SAME database file. m1 erases a session while m2's LoadSession for
-// that session is already reading the disk rows. m2's own eraseGen never changed — only m1's
-// did — so m2's post-read generation check passes and it installs the stale row into its own
-// memory. If B's memory still holds that row, B's own next write for the session (a legal write
-// under EraseSession's own contract — see store/erase.go's comment on traffic that arrives after
-// the erase) carries it back to the shared disk.
+// that session is already reading the disk rows. m2's own eraseGen never changes — only m1's
+// does — but LoadSession now also brackets its read with Disk.eraseMark, the one signal every
+// process sharing the file can see, so m2 notices m1's erase even though its own eraseGen missed
+// it, and discards the stale row instead of installing it.
 func TestEraseSessionNotSeenAcrossProcesses(t *testing.T) {
-	t.Skip("known bug, context-guru#1572 finding 1: eraseGen does not span processes; " +
-		"remove this Skip once a fix lands")
 	path := filepath.Join(t.TempDir(), "state.db")
 
 	m1, d1 := newDiskStore(t, path, DiskOptions{}, stateOpts()) // "process A"
