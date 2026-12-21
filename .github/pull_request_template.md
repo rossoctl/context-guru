@@ -28,3 +28,13 @@ What it does at each level (see docs/data-dependence.md):
 If this PR CHANGES a row's Kind or any of its three level columns (in either direction), say so in the
 first line of the PR and ask the person in that row's "Decided by" to confirm before merge.
 -->
+
+## Local tests
+
+<!--
+Required. Keep one line. Reviewers block a PR without it.
+Interim rule: `Local tests: waived (owner rule)`. After it, a tier-2 comment from
+`scripts/dev/local-tests.sh <pr>` replaces it.
+-->
+
+Local tests: waived (owner rule)
