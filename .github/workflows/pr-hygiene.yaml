@@ -1,7 +1,7 @@
 name: PR hygiene
 
 # No path filter on purpose: a docs-only PR can add a binary or a pseudo-version too. The job is
-# fast (git only). It needs the full history for the merge base. Item 4 (the PR body) runs in
+# fast (git, plus go for the script tests; the runner image has it). It needs the full history for the merge base. Item 4 (the PR body) runs in
 # scripts/release/check-ready.sh.
 on:
   pull_request:
@@ -27,5 +27,8 @@ jobs:
           scripts/dev/pr-hygiene_test.sh
           scripts/ci/docs-only_test.sh
           scripts/release/check-ready_test.sh
+          scripts/release/pr-status_test.sh
+          scripts/release/merge-check_test.sh
+          scripts/release/squash-merge_test.sh
           scripts/release/part-b-setup_test.sh
           scripts/scenarios/scen-home_test.sh

@@ -2,6 +2,7 @@ package accrec
 
 import (
 	"testing"
+	"time"
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/components"
@@ -22,6 +23,26 @@ func TestUsageAccountantMapsEveryField(t *testing.T) {
 	}
 	if o := PingObservation(r, accountant.Result{}); o.Usage != ReportUsage(r).Accountant() {
 		t.Fatalf("PingObservation usage = %+v", o.Usage)
+	}
+}
+
+// PingFromReportAs with r.Route and r.Thread must equal PingFromReport (it is a thin wrapper), and with a
+// different host/thread -- as Cortex supplies, from its own pipeline context rather than the report -- only
+// Host and ThreadID change; everything else about the ping stays the same (accountant#85).
+func TestPingFromReportAsMatchesPingFromReportAndTakesItsOwnHostAndThread(t *testing.T) {
+	r := components.KeepAliveReport{Session: "s", Model: "m", Route: "proxy-host", Thread: "proxy-thread",
+		CacheRead: 48_000, CacheWrite: 700, CacheWrite1h: 200, FreshInput: 3, Output: 1,
+		Status: 200, DurationMs: 2000, Window: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)}
+	if got, want := PingFromReportAs(r, r.Route, r.Thread), PingFromReport(r); got != want {
+		t.Fatalf("PingFromReportAs(r, r.Route, r.Thread) = %+v, want PingFromReport(r) = %+v", got, want)
+	}
+	as := PingFromReportAs(r, "cortex-host", "cortex-thread")
+	if as.Host != "cortex-host" || as.ThreadID != "cortex-thread" {
+		t.Fatalf("PingFromReportAs host/thread = %q/%q, want the given cortex-host/cortex-thread", as.Host, as.ThreadID)
+	}
+	as.Host, as.ThreadID = r.Route, r.Thread
+	if want := PingFromReport(r); as != want {
+		t.Fatalf("PingFromReportAs with r's own host/thread swapped back in = %+v, want %+v (same ping otherwise)", as, want)
 	}
 }
 

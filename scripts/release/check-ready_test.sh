@@ -13,7 +13,8 @@ cat > "$d/gh" <<'STUB'
 #!/usr/bin/env bash
 dir=$(dirname "$0")
 case "$1 $2" in
-  "pr view") jq -n --rawfile b "$dir/body" '{state:"OPEN",isDraft:false,mergeable:"MERGEABLE",headRefOid:"abc123",title:"t",body:$b}' ;;
+  "pr view") c=$(cat "$dir/count" 2>/dev/null || echo 0); echo $((c+1)) > "$dir/count"; m=MERGEABLE; [ "$c" -ge "$(cat "$dir/unknown" 2>/dev/null || echo 0)" ] || m=UNKNOWN
+  jq -n --arg m "$m" --rawfile b "$dir/body" '{state:"OPEN",isDraft:false,mergeable:$m,headRefOid:"abc123",title:"t",body:$b}' ;;
   "api --paginate")
     case "$3" in
       */reviews) ;;
@@ -57,5 +58,15 @@ if grep -q 'NOT READY: .*close keyword in a negation' <<<"$out"; then echo "ok  
 printf 'Refs #5\nData dependence: no feature change\n' > "$d/body"
 out=$("$script" 1 2>&1)
 if grep -q 'NOT READY: .*close keyword' <<<"$out"; then echo "FAIL Refs #5 flagged"; fails=1; else echo "ok   Refs #5 passes"; fi
+
+# mergeable=UNKNOWN on the first reads is transient: check-ready must read again, not say "not ready".
+export CG_MERGEABLE_SLEEP=0
+printf 'Refs #5\nData dependence: no feature change\n' > "$d/body"; : > "$d/comments"
+echo 2 > "$d/unknown"; echo 0 > "$d/count"
+out=$("$script" 1 2>&1)
+if grep -q 'NOT READY: mergeable=' <<<"$out"; then echo "FAIL UNKNOWN twice then MERGEABLE"; fails=1; else echo "ok   UNKNOWN twice then MERGEABLE is not a failure"; fi
+echo 99 > "$d/unknown"; echo 0 > "$d/count"
+out=$("$script" 1 2>&1)
+if grep -q 'NOT READY: mergeable=UNKNOWN' <<<"$out"; then echo "ok   UNKNOWN for good still fails"; else echo "FAIL UNKNOWN for good"; fails=1; fi
 
 exit "$fails"

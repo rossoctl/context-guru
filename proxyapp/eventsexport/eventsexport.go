@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/cgevents"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 )
@@ -123,7 +124,12 @@ func Start(ctx context.Context, cfg Config) (*events.Emitter, Shutdown, error) {
 	)
 	logger := provider.Logger(loggerScope)
 
-	emitter, err := events.New(logger, hasher, producer, events.WithNames(events.Names{BuiltinTools: cfg.BuiltinTools}))
+	// names is cgevents.Names() (the engine's own component/preset/operator registries and its
+	// cg.* enum value lists) plus BuiltinTools, the one field this package already owned before
+	// this engine's own cg.* facts were wired in (accountant#85/#150).
+	names := cgevents.Names()
+	names.BuiltinTools = cfg.BuiltinTools
+	emitter, err := events.New(logger, hasher, producer, events.WithNames(names))
 	if err != nil {
 		// Give the exporter back before returning: it holds a goroutine and a connection.
 		_ = provider.Shutdown(ctx)

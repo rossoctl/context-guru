@@ -63,13 +63,16 @@ import (
 	"github.com/rossoctl/context-guru/internal/tokens"
 	cgschema "github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/store"
+	"github.com/rossoctl/context-guru/toolnames"
 	"github.com/tidwall/gjson"
 )
 
-// The server-side search tool. The version is pinned: an unknown date is a 400.
+// The server-side search tool. The version is pinned: an unknown date is a 400. Re-exported from
+// toolnames, these constants' dependency-light home, so a leaf package (eventfacts) can reference
+// them without importing tooldefer and its own dependencies, store included.
 const (
-	SearchType = "tool_search_tool_bm25_20251119"
-	SearchName = "tool_search_tool_bm25"
+	SearchType = toolnames.SearchType
+	SearchName = toolnames.SearchName
 )
 
 // The thresholds of the rule. See the package comment. MinTokens is in o200k tokens.

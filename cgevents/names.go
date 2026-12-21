@@ -1,0 +1,57 @@
+package cgevents
+
+import (
+	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/config"
+)
+
+// Names is the context-guru-sourced part of accountant/events.Names (accountant#150,
+// docs/events/events.md §8): the component registry, the preset registry, and every operator this
+// engine books, each with its host prefix (accwire.Operator) -- the same prefix a real
+// acct.ops[].operator carries on the wire, so Names.Operators must hold the PREFIXED form, unlike
+// Components, whose matching strips it.
+//
+// Unlike Cortex's own ContextGuruEventNames (core/plugins/all/eventnames_contextguru.go), which
+// lives behind a build tag because core/accounting/eventsexport must not pull in context-guru's
+// transitive dependencies on a binary that does not embed the engine at all, this proxy's own
+// proxyapp/eventsexport package already depends on this engine directly (it IS the engine's own
+// host), so there is no tag to gate this function behind: the caller (proxyapp/eventsexport.Start)
+// may call it unconditionally.
+func Names() events.Names {
+	componentNames := components.Names()
+	outside := accwire.OperatorsOutsideRegistry()
+	operators := make([]string, 0, len(componentNames)+len(outside))
+	for _, name := range componentNames {
+		operators = append(operators, accwire.Operator(name))
+	}
+	for _, name := range outside {
+		if name == accwire.OpKeeper {
+			// Bare "keeper" (accountant.PingOperator): PingOps books it with NO host prefix
+			// (accwire.OpKeeper is accountant.PingOperator itself, not one of this host's own
+			// OperatorPrefix names), so it is listed as-is. Unlike Cortex's own
+			// ContextGuruEventNames, which skips it here because Cortex's OWN core/accounting
+			// already names it once for Cortex's own keep-alive spend, this proxy has no second
+			// place that adds it: skipping it here would leave it off Names.Operators entirely.
+			operators = append(operators, name)
+			continue
+		}
+		operators = append(operators, accwire.Operator(name))
+	}
+	return events.Names{
+		Operators:  operators,
+		Components: componentNames,
+		Presets:    config.PresetNames(),
+		// The 5 cg.sweep.*/cg.defer.*/cg.ka.* enums (accountant/events §6.9.1, §6.9.3): each value
+		// list is built in this package's own cgevents.go/keeper.go, right beside the code that
+		// actually produces the runtime value, so the two can never drift apart.
+		Enums: map[string][]string{
+			"cg.sweep.warm_gate":              SweepWarmGateValues,
+			"cg.defer.client_search_disabled": DeferClientSearchDisabledValues,
+			"cg.defer.probe":                  DeferProbeValues,
+			"cg.ka.strategy":                  KAStrategyValues,
+			"cg.ka.skip_reason":               KASkipReasonValues,
+		},
+	}
+}
