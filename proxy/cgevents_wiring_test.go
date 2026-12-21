@@ -125,6 +125,13 @@ func TestCGEventsWiredThroughARealRequest(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("proxy returned %d, want 200", resp.StatusCode)
 	}
+	// Request 1's keeper Record runs in the handler's terminal defer (lifecycle.Finish Touch),
+	// after the response reaches the client. Its accountant record comes from finishAccountant,
+	// started later in the same defer. So one record means Touch 1 has run. Without this wait,
+	// Touch 2 can run first, keeper.go sees turn 0, and the thread is never held.
+	testutil.WaitForState(t, "first accountant.request record",
+		func() bool { return len(logger.all()) >= 1 },
+		func() string { return "waiting for the first request's emitEvent" })
 	resp = post()
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
