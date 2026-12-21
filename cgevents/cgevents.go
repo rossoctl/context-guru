@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/keepalive"
@@ -372,8 +373,13 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 // drop (capture.sweepFalseExp > 0). Returns nil when calls is 0: no expand was possible
 // (events/cgengine.go's own doc comment on a nil *ExpandFacts).
 //
-// ByOrigin holds at most one entry, "sweep", built from sweepCalls/sweepTokens/sweepFirstExpand
-// when sweepCalls > 0. The non-sweep remainder of calls/tokens (calls-sweepCalls,
+// ByOrigin holds at most one entry, the sweep's own booked operator name
+// (accwire.Operator(sweepComponentName), "context-guru.extract_llm_sweep" -- the allowlisted form
+// in Names.Operators, the same one acct.ops[].operator and cg.components[].name use for the
+// sweep, so by_origin joins against them; a bare "sweep" is not in that list and the encoder
+// (events/cgengine.go's expandAttrs, ops.go's opsEnumOr) would silently coerce it to "other"),
+// built from sweepCalls/sweepTokens/sweepFirstExpand when sweepCalls > 0. The non-sweep
+// remainder of calls/tokens (calls-sweepCalls,
 // tokens-sweepTokens) is deliberately left OUT of ByOrigin: nothing in this engine attributes a
 // non-sweep expand to the operator whose marker it restored (defer, split, summarize, ...), and
 // cg.expand.by_origin does not need to sum to cg.expand.calls/.tokens -- those two already carry
@@ -390,6 +396,16 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 // says it stays absent until the host's expand checks the returned bytes' hash against the
 // stored original, and this engine's own expand path (inband.RepairExpandErrors, the Drive loop)
 // does not do that check.
+//
+// Known gap: with the dashboard off, this function is never called at all (proxy/dashcapture.go's
+// noteCGExpand only runs from capture.finish's dashboard branch), because the counters it reads
+// live on the dashboard capture (cp), not the lean accountant-only capture (accCapture) that
+// finishAccountant's own emitEvent call runs on -- the same dashboard-on/off split
+// noteCGEngineFacts's own cgPreset fallback already documents for the preset field. So a
+// dashboard-off request that DID expand something still emits cg.Expand nil, which events/
+// cgengine.go's own doc comment on a nil *ExpandFacts reads as "no expand was possible" -- not
+// true here. Fixing this needs the expand sinks (proxy.go's expandSinks) wired onto whichever
+// capture the accountant runs on, in both modes, left for a follow-up.
 func ExpandFactsFor(calls, tokens, sweepCalls, sweepTokens int, sweepFirstExpand bool) *events.ExpandFacts {
 	if calls == 0 {
 		return nil
@@ -397,7 +413,7 @@ func ExpandFactsFor(calls, tokens, sweepCalls, sweepTokens int, sweepFirstExpand
 	x := &events.ExpandFacts{Calls: calls, Tokens: tokens}
 	if sweepCalls > 0 {
 		x.ByOrigin = []events.ExpandOrigin{{
-			Origin: "sweep", Calls: sweepCalls, Tokens: sweepTokens, First: sweepFirstExpand,
+			Origin: accwire.Operator(sweepComponentName), Calls: sweepCalls, Tokens: sweepTokens, First: sweepFirstExpand,
 		}}
 	}
 	return x

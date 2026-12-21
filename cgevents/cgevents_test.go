@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
@@ -131,8 +132,33 @@ func TestExpandFactsForTotalsAndSweepOrigin(t *testing.T) {
 		t.Fatalf("ByOrigin = %+v, want exactly one entry (sweep)", x.ByOrigin)
 	}
 	o := x.ByOrigin[0]
-	if o.Origin != "sweep" || o.Calls != 3 || o.Tokens != 300 || !o.First {
-		t.Errorf("ByOrigin[0] = %+v, want {sweep 3 300 true}", o)
+	wantOrigin := accwire.Operator(sweepComponentNameForTest)
+	if o.Origin != wantOrigin || o.Calls != 3 || o.Tokens != 300 || !o.First {
+		t.Errorf("ByOrigin[0] = %+v, want {%s 3 300 true}", o, wantOrigin)
+	}
+}
+
+// TestExpandFactsForSweepOriginIsAllowlisted encodes a real ExpandFacts through the accountant
+// events emitter with this host's own Names() (the same allowlist proxyapp/eventsexport.go wires
+// in), so the "sweep" origin's wire value is pinned against the encoder, not just the struct
+// ExpandFactsFor returns. A bare "sweep" is not in Names.Operators and would silently read
+// "other" on the wire -- exactly the bug a struct-only assertion cannot catch.
+func TestExpandFactsForSweepOriginIsAllowlisted(t *testing.T) {
+	x := cgevents.ExpandFactsFor(1, 10, 1, 10, true)
+	wantOrigin := accwire.Operator(sweepComponentNameForTest)
+	if x.ByOrigin[0].Origin != wantOrigin {
+		t.Fatalf("ByOrigin[0].Origin = %q, want %q", x.ByOrigin[0].Origin, wantOrigin)
+	}
+	names := cgevents.Names()
+	found := false
+	for _, op := range names.Operators {
+		if op == wantOrigin {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("%q is not in Names().Operators, so the encoder would coerce it to \"other\"", wantOrigin)
 	}
 }
 

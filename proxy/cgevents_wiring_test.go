@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/internal/testutil"
 	"github.com/rossoctl/context-guru/metrics"
@@ -28,8 +29,9 @@ func TestNoteCGExpandFillsExpandFromCapturesOwnCounters(t *testing.T) {
 	if c.cg.Expand.Calls != 4 || c.cg.Expand.Tokens != 400 {
 		t.Errorf("Calls/Tokens = %d/%d, want 4/400", c.cg.Expand.Calls, c.cg.Expand.Tokens)
 	}
-	if len(c.cg.Expand.ByOrigin) != 1 || c.cg.Expand.ByOrigin[0].Origin != "sweep" {
-		t.Errorf("ByOrigin = %+v, want one sweep entry", c.cg.Expand.ByOrigin)
+	wantOrigin := accwire.Operator("extract_llm_sweep")
+	if len(c.cg.Expand.ByOrigin) != 1 || c.cg.Expand.ByOrigin[0].Origin != wantOrigin {
+		t.Errorf("ByOrigin = %+v, want one entry with origin %q", c.cg.Expand.ByOrigin, wantOrigin)
 	}
 }
 
