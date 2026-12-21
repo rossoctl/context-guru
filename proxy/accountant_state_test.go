@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/snapshot"
 )
 
 // twoTurns runs turn 1 (the change is made and reported) on a tracker, saves it, and returns the bodies
@@ -165,7 +166,11 @@ func TestAccDropForgetsTheClientHash(t *testing.T) {
 	(*capture)(nil).accDrop() // nil-safe, as before
 }
 
-// A file from another proxy version is ignored (fail open). A file without the wrap is the old format (issue #917).
+// A file from another proxy version is ignored (fail open). A file without the snapshot.Payload
+// wrap (the format from before context-guru#1599's move to accountant/host/snapshot, or the even
+// older unwrapped-library-snapshot format from issue #917) is ignored the same way: both fail
+// Payload's own json.Unmarshal or its Format check, a one-time cold start on the upgrade crossing
+// (see accrec/state.go's package doc).
 func TestSavingsStateRefusesAnotherProxyVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	twoTurns(t, path)
@@ -173,16 +178,18 @@ func TestSavingsStateRefusesAnotherProxyVersion(t *testing.T) {
 		t.Fatal("a file of the current version was not restored")
 	}
 	raw, _ := os.ReadFile(path)
-	old := strings.Replace(string(raw), fmt.Sprintf(`"cgStateVersion":%d`, accStateVersion), `"cgStateVersion":1`, 1)
+	old := strings.Replace(string(raw), fmt.Sprintf(`"format":%d`, accStateVersion), `"format":1`, 1)
 	if old == string(raw) {
-		t.Fatal("the version field is not in the file")
+		t.Fatal("the format field is not in the file")
 	}
 	os.WriteFile(path, []byte(old), 0o600)
 	if newSavingsTracker().restore(path, time.Now()) {
 		t.Error("a file with an old proxy version was restored")
 	}
-	// The bare library snapshot, as the first release wrote it.
-	var f accStateFile
+	// The bare library snapshot alone, as the pre-snapshot.Payload format wrote the whole file.
+	var f struct {
+		Snapshot json.RawMessage `json:"snapshot"`
+	}
 	json.Unmarshal(raw, &f)
 	os.WriteFile(path, f.Snapshot, 0o600)
 	if newSavingsTracker().restore(path, time.Now()) {
@@ -190,14 +197,22 @@ func TestSavingsStateRefusesAnotherProxyVersion(t *testing.T) {
 	}
 }
 
-// restore removes the temp files a crash left, and only those.
+// restore removes the temp files a crash left, and only those. accountant/host/snapshot's own temp
+// naming is path+".tmp-*" (a hyphen before the random suffix), not the previous path+".tmp*" this
+// file used to glob for itself -- the fixture name below matches the real shape snapshot.Save now
+// creates. snapshot.Load also only removes a temp at least a minute old (its own race-safety bound,
+// so it never deletes a concurrent Save's own in-flight temp); os.Chtimes backdates the fixture past
+// that bound so this test does not depend on real wall-clock sleep.
 func TestSavingsStateRemovesStaleTemps(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.json")
-	stale := filepath.Join(dir, "state.json.tmp123")
-	other := filepath.Join(dir, "other.tmp1")
+	stale := filepath.Join(dir, "state.json.tmp-123")
+	other := filepath.Join(dir, "other.tmp-1")
 	os.WriteFile(stale, []byte("x"), 0o600)
 	os.WriteFile(other, []byte("x"), 0o600)
+	old := time.Now().Add(-2 * time.Minute)
+	os.Chtimes(stale, old, old)
+	os.Chtimes(other, old, old)
 	newSavingsTracker().restore(path, time.Now())
 	if _, err := os.Stat(stale); err == nil {
 		t.Error("the stale temp file stayed")
@@ -237,5 +252,59 @@ func TestSavingsStateSkipsAnUnchangedWrite(t *testing.T) {
 		if strings.Contains(e.Name(), ".tmp") {
 			t.Errorf("save left %s", e.Name())
 		}
+	}
+}
+
+// TestSavingsStateSavesIntoAMissingDirectory pins the context-guru#1617 fix: the first save used to
+// have no os.MkdirAll, so it failed whenever the state directory did not exist yet (a fresh deploy
+// with no prior run, or a config pointing the state file at a directory nothing else had created).
+// accountant/host/snapshot.Save creates the directory before writing. Mutation-checked: reverting
+// this file to call os.CreateTemp directly on a path whose directory does not exist reproduces the
+// original failure this test catches.
+func TestSavingsStateSavesIntoAMissingDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "does", "not", "exist", "yet")
+	path := filepath.Join(dir, "state.json")
+	if _, err := os.Stat(dir); err == nil {
+		t.Fatal("precondition: the directory must not exist yet")
+	}
+	s := newSavingsTracker()
+	if err := s.save(path); err != nil {
+		t.Fatalf("save into a missing directory failed (context-guru#1617): %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("state file was not created: %v", err)
+	}
+}
+
+// TestSavingsStateAgeComesFromSavedAtNotFileModTime pins the context-guru#1618 fix: the age check
+// used to read the file's mtime (os.Stat's ModTime), not an embedded timestamp, so a copy, a backup
+// or a restore of the file corrupted the age it was judged by. This builds a payload whose OWN
+// content is already older than accStateMaxAge, but whose FILE mtime is set to right now -- exactly
+// what a backup/restore (or any tool that preserves content but touches mtime) does. Under the old
+// mtime-based rule this file would wrongly read as fresh and be restored; accountant/host/snapshot's
+// embedded SavedAt means it is correctly refused as too old regardless of the file's mtime.
+func TestSavingsStateAgeComesFromSavedAtNotFileModTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s := newSavingsTracker()
+	oldSavedAt := time.Now().Add(-(accStateMaxAge + time.Minute))
+	p, err := s.BuildPayload(oldSavedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot.Save(path, p); err != nil {
+		t.Fatal(err)
+	}
+	// A backup/restore tool changes the file's mtime to the moment it wrote the copy, not the
+	// moment the content was produced.
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(path); err != nil || now.Sub(fi.ModTime()) > time.Second {
+		t.Fatalf("precondition: the file's mtime must read as fresh, got err=%v mtime=%v", err, fi)
+	}
+	if s2 := newSavingsTracker(); s2.restore(path, now) {
+		t.Fatal("a payload whose content is older than accStateMaxAge was restored, because its " +
+			"file's mtime (not its embedded SavedAt) read as fresh (context-guru#1618)")
 	}
 }

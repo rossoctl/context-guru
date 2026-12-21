@@ -187,7 +187,13 @@ func TestThinkingCountsRestoreOnTheirOwn(t *testing.T) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		t.Fatal(err)
 	}
-	f["snapshot"] = json.RawMessage(`{"version":999}`) // a library snapshot version Restore refuses
+	// snapshot.Payload.State is a []byte, which encoding/json carries as base64 -- the state key's
+	// value must be a base64 string of the bad snapshot, not the raw JSON itself.
+	badSnap, err := json.Marshal([]byte(`{"version":999}`)) // a library snapshot version Restore refuses
+	if err != nil {
+		t.Fatal(err)
+	}
+	f["state"] = badSnap
 	bad, err := json.Marshal(f)
 	if err != nil {
 		t.Fatal(err)

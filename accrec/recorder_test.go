@@ -1,7 +1,6 @@
 package accrec
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/host/record"
+	"github.com/rossoctl/accountant/host/snapshot"
 	"github.com/rossoctl/context-guru/accwire"
 )
 
@@ -131,27 +131,25 @@ func TestStateRoundTripAndRefusals(t *testing.T) {
 	recOneRequest(r, 1, ThreadOf("main", "", false))
 	req := recOneRequest(r, 2, ThreadOf("main", "", false))
 	r.Compute(req, Usage{FreshInput: 10, CacheRead: 100})
-	data, err := r.SnapshotState(time.Time{})
+	p, err := r.BuildPayload(time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res := NewRecorder().RestoreState(data, time.Minute, time.Time{}); !res.Restored || res.Err != nil || res.TooOld {
+	if res := NewRecorder().RestoreFrom(p, time.Minute, time.Time{}); !res.Restored || res.Err != nil || res.TooOld {
 		t.Fatalf("a fresh snapshot must restore: %+v", res)
 	}
-	if res := NewRecorder().RestoreState(data, StateMaxAge+time.Minute, time.Time{}); res.Restored || !res.TooOld {
+	if res := NewRecorder().RestoreFrom(p, StateMaxAge+time.Minute, time.Time{}); res.Restored || !res.TooOld {
 		t.Fatalf("an old snapshot must be refused as too old: %+v", res)
 	}
-	var f StateFile
-	if err := json.Unmarshal(data, &f); err != nil {
-		t.Fatal(err)
-	}
-	f.Version = StateVersion - 1
-	old, _ := json.Marshal(f)
-	if res := NewRecorder().RestoreState(old, time.Minute, time.Time{}); res.Restored || res.Err == nil {
+	old := p
+	old.Format = StateVersion - 1
+	if res := NewRecorder().RestoreFrom(old, time.Minute, time.Time{}); res.Restored || res.Err == nil {
 		t.Fatalf("another version must be refused: %+v", res)
 	}
-	if res := NewRecorder().RestoreState([]byte("{not json"), time.Minute, time.Time{}); res.Restored || res.Err == nil {
-		t.Fatalf("a bad file must be refused: %+v", res)
+	// A zero-value Payload (the shape snapshot.Load gives back for malformed JSON or a missing
+	// Format) carries Format 0, which also fails the version check above.
+	if res := NewRecorder().RestoreFrom(snapshot.Payload{}, time.Minute, time.Time{}); res.Restored || res.Err == nil {
+		t.Fatalf("an empty/zero payload must be refused: %+v", res)
 	}
 }
 

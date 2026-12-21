@@ -10,6 +10,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/host/record"
+	"github.com/rossoctl/accountant/host/snapshot"
 	"github.com/rossoctl/context-guru/components"
 )
 
@@ -413,12 +414,12 @@ func TestRestartKeepsTheSiblings(t *testing.T) {
 		pw, nw := pUsage(evs, true), pUsage(evs, false)
 		truth = nw["b2"][1] - pw["b2"][1]
 		h := newPHost(pw)
-		var snap []byte
+		var snap snapshot.Payload
 		restarted := false
 		for _, a := range pActions(h, evs) {
 			if restart && a.at.Equal(pAt(4*pMin+500*pMs)) && a.ord == 2 {
 				h.rec = NewRecorder()
-				if res := h.rec.RestoreState(snap, 30*time.Second, a.at); !res.Restored {
+				if res := h.rec.RestoreFrom(snap, 30*time.Second, a.at); !res.Restored {
 					t.Fatalf("restore failed: %+v", res)
 				}
 				h.pings = record.NewPingStore()
@@ -428,7 +429,7 @@ func TestRestartKeepsTheSiblings(t *testing.T) {
 			// The snapshot is taken after a2 ENDED (the action just ran), so it holds a2 under any fix.
 			if restart && a.at.Equal(pAt(2*pMin+500*pMs)) && a.ord == 1 {
 				var err error
-				if snap, err = h.rec.SnapshotState(a.at); err != nil {
+				if snap, err = h.rec.BuildPayload(a.at); err != nil {
 					t.Fatal(err)
 				}
 			}
