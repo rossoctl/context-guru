@@ -56,6 +56,17 @@ cannot read something, say so in the review and use `Verdict: blocking`.
   for a new signal. The PR must list each supported client as covered or fallback and update
   `docs/client-coverage.md`. See `CLAUDE.md`, *Client-specific code*. Code that fails both this
   check and *Host boundary* is reported once, as a client rule.
+- **Local-tests line.** The PR body, or a PR comment, must carry the local-tests hand-off. It is
+  one of two things:
+  - the line `Local tests: waived (owner rule)`, or
+  - a tier-2 marker for the head: `<!-- local-tests sha=<head> result=pass tier=2 ... -->`.
+
+  Read the body with `gh pr view <pr> --json body --jq .body`. Search the comments for the line
+  only. In round 1, do not read other reviews:
+  `gh api --paginate repos/<repo>/issues/<pr>/comments --jq '.[].body' | grep -E 'Local tests:|local-tests sha='`.
+  If neither is there, raise a **blocking** finding. Name the exact line to add:
+  `Local tests: waived (owner rule)`. `scripts/release/check-ready.sh` refuses a PR without it,
+  so the merge would stall. A marker for an older head does not count.
 - Report real defects: wrong behavior, data loss, a broken fail-open path, a missing test for
   new behavior, a security problem.
 - Leave out style nitpicks. If a small point is worth noting, put it under "Non-blocking".
