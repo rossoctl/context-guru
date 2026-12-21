@@ -67,6 +67,13 @@ func TestBuildPingSweepQuestion(t *testing.T) {
 	}
 }
 
+func TestBuildPingSummarySubstitute(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{Pings: 1, Status: 200, SummarySubstitute: true})
+	if p.Host.Fields.Kind != "summary" {
+		t.Errorf("Kind = %q, want summary", p.Host.Fields.Kind)
+	}
+}
+
 func TestBuildPingTTLFromOneHour(t *testing.T) {
 	if got := BuildPing(components.KeepAliveReport{}).Ping.TTL; got != 0 {
 		t.Errorf("TTL = %v, want 0 (not known) by default", got)

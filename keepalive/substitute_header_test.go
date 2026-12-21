@@ -94,6 +94,9 @@ func TestSummarySubstituteReportCarriesTheResponseHeader(t *testing.T) {
 	if got := reps[0].Header.Get("anthropic-ratelimit-unified-5h-utilization"); got != "0.42" {
 		t.Errorf("report header utilization = %q, want 0.42", got)
 	}
+	if !reps[0].SummarySubstitute {
+		t.Errorf("SummarySubstitute = false, want true (#1785: a sink must tell this from a plain ping)")
+	}
 }
 
 // A sweep question in the place of a ping reports its answer's headers on the ping row too.

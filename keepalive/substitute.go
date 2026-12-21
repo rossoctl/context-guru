@@ -243,7 +243,7 @@ func (k *Keeper) recordSummarySubstitute(j pingJob, res offload.KeepAliveSummary
 	u := Usage{FreshInput: int64(res.FreshInput), CacheRead: int64(res.CacheRead),
 		CacheWrite: int64(res.CacheWrite), Output: int64(res.Output),
 		CacheWrite1h: int64(res.CacheWrite1h)}
-	cost := k.recordSubstitutePing(j, res.Model, u, ms, startedAt, 0, components.SweepAnswerTokens{}, res.Header)
+	cost := k.recordSubstitutePing(j, res.Model, u, ms, startedAt, 0, components.SweepAnswerTokens{}, res.Header, true)
 	k.summarySubstituted.Add(1)
 	return cost
 }
@@ -254,9 +254,12 @@ func (k *Keeper) recordSummarySubstitute(j pingJob, res offload.KeepAliveSummary
 // answerUSD is what the answer cost beyond the ping's own read (0 for the summary): it is carried on
 // the ping row in its own field.
 //
+// summary is true only from recordSummarySubstitute: it sets the report's SummarySubstitute (#1785),
+// since this call's answerUSD/answerTok are always 0/zero and so cannot carry that signal themselves.
+//
 // hdr is the substitute call's response headers, passed through to the report as record1 does for
 // an ordinary ping (#1016). The keeper reads nothing from them; nil when the call had none.
-func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float64, startedAt time.Time, answerUSD float64, answerTok components.SweepAnswerTokens, hdr http.Header) float64 {
+func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float64, startedAt time.Time, answerUSD float64, answerTok components.SweepAnswerTokens, hdr http.Header, summary bool) float64 {
 	e := j.e
 	k.mu.Lock()
 	provider, route, preset, agent := e.provider, e.route, e.preset, e.agentLabel()
@@ -312,11 +315,12 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 			Route: route, Pings: j.ping, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite,
 			Output: u.Output, CostUSD: cost, Status: 200, DurationMs: ms,
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset,
-			Strategy:       appliedStrategy,
-			FreshInput:     u.FreshInput,
-			CacheWrite1h:   u.CacheWrite1h,
-			SweepAnswerUSD: answerUSD,
-			SweepAnswer:    answerTok,
+			Strategy:          appliedStrategy,
+			FreshInput:        u.FreshInput,
+			CacheWrite1h:      u.CacheWrite1h,
+			SweepAnswerUSD:    answerUSD,
+			SweepAnswer:       answerTok,
+			SummarySubstitute: summary,
 			// 0, not pingOutputBudget(route): this call asked for a full answer, not the 1-token read
 			// an ordinary ping would have, so reporting the ping's own budget here would misdescribe
 			// what was actually requested.
@@ -558,7 +562,7 @@ func (k *Keeper) askSweep(j *pingJob) (substituted bool) {
 	u := Usage{FreshInput: int64(res.FreshInput), CacheRead: int64(res.CacheRead),
 		CacheWrite: int64(res.CacheWrite), Output: int64(res.Output), CacheWrite1h: int64(res.CacheWrite1h)}
 	answerUSD, answerTok := k.sweepAnswer(*j, res.Model, u)
-	spent := k.recordSubstitutePing(*j, res.Model, u, ms, start, answerUSD, answerTok, res.Header)
+	spent := k.recordSubstitutePing(*j, res.Model, u, ms, start, answerUSD, answerTok, res.Header, false)
 	k.sweepSubstituted.Add(1)
 	// THE guard, as in fire(): a question that wrote more than it read did not match the prefix. The
 	// cache is refreshed by the write, but a repeat would pay the same mismatch, so stop.

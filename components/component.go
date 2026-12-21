@@ -1317,6 +1317,13 @@ type KeepAliveReport struct {
 	// sets it, from the split it priced SweepAnswerUSD with, so a host splits the ledger without a price. Zero
 	// when SweepAnswerUSD is 0.
 	SweepAnswer SweepAnswerTokens
+	// SummarySubstitute marks a ping row booked by cache_aware_summarizer's own committed call
+	// (recordSummarySubstitute) standing in for the keeper's plain read, as SweepAnswerUSD marks the
+	// sweep's own substitute. Unlike the sweep, the summary's call has no split: the keeper's own read
+	// contributed nothing beyond what the committed call already paid for, so the WHOLE CostUSD is the
+	// summarizer's own call cost. A sink uses this, not SweepAnswerUSD/SweepAnswer (always 0/zero here),
+	// to tell a summary substitute from a plain ping (#1785).
+	SummarySubstitute bool
 	// Window is the start of the idle gap this ping served: the start of the last upstream
 	// request the entry was kept warm after (kaEntry.startedAt as it stood before this ping
 	// began). Zero when the emitter site cannot know it; consumers must then not treat the ping
