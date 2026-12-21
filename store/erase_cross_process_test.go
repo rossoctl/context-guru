@@ -11,8 +11,10 @@ import (
 // m1 and m2 stand in for two separate proxy processes, each with its own *Memory and its own
 // *Disk/*sql.DB handle on the SAME database file. m1 erases a session while m2's LoadSession for
 // that session is already reading the disk rows. m2's own eraseGen never changed — only m1's
-// did — so m2's post-read generation check passes, it installs the stale rows into its own
-// memory, and a flush then writes them back to disk: the erase that m1 ran is undone.
+// did — so m2's post-read generation check passes and it installs the stale row into its own
+// memory. If B's memory still holds that row, B's own next write for the session (a legal write
+// under EraseSession's own contract — see store/erase.go's comment on traffic that arrives after
+// the erase) carries it back to the shared disk.
 func TestEraseSessionNotSeenAcrossProcesses(t *testing.T) {
 	t.Skip("known bug, context-guru#1572 finding 1: eraseGen does not span processes; " +
 		"remove this Skip once a fix lands")
@@ -46,11 +48,13 @@ func TestEraseSessionNotSeenAcrossProcesses(t *testing.T) {
 			"row %q into memory", got)
 	}
 
-	// The stale row, now resident in B's memory, is what B's own next write for this session
-	// builds on — the shape of live traffic, since putLocked (the disk read's own install path)
-	// does not itself enqueue a disk write. That write then flushes to the shared disk, undoing
-	// A's erase from B's side of the database.
-	m2.Put(SumPrefix+"s1", []byte("ORIGINAL")) // B's next turn for s1, unaware it was erased
+	// B's next write for the session depends on the stale value still sitting in B's memory: with
+	// the bug, that value is there and this write re-saves it; with a fix, the Get above already
+	// found nothing, so there is nothing to re-save and this Put never runs. Only the leaked
+	// state can drive the row back to the shared disk.
+	if v, ok := m2.Get(SumPrefix + "s1"); ok {
+		m2.Put(SumPrefix+"s1", v)
+	}
 	d2.Flush()
 	if keys := rowKeys(t, d1); keys[SumPrefix+"s1"] {
 		t.Error("process B's flush wrote the erased row back to the shared disk file")

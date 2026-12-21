@@ -2,7 +2,7 @@ package store
 
 import "testing"
 
-// Reproduces context-guru#1572 finding 3: EraseSession("a") also erases "a:b", because
+// Documents context-guru#1572 finding 3: EraseSession("a") also erases "a:b", because
 // boundaryOK treats ':' right after the session id as a valid continuation (same rule
 // DeleteSessionState uses for disk rows). This is working as documented in EraseSession's own
 // comment, not a crash — but it means a session id containing ':' erases every OTHER session
