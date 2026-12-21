@@ -6,9 +6,9 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/host/record"
+	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/accountant/host/wire"
 	"github.com/rossoctl/context-guru/accwire"
-	"github.com/rossoctl/context-guru/thinkcount"
 )
 
 // The Recorder lives in the accountant's host/record, once for every host. accrec adds only what is

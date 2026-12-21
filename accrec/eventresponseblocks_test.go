@@ -3,7 +3,7 @@ package accrec
 import (
 	"testing"
 
-	"github.com/rossoctl/context-guru/thinkcount"
+	"github.com/rossoctl/accountant/host/thinkcount"
 )
 
 func TestBuildResponseBlocksBytesAlwaysFilled(t *testing.T) {

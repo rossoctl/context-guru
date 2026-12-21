@@ -4,8 +4,8 @@ import (
 	"sync"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/context-guru/accrec"
-	"github.com/rossoctl/context-guru/thinkcount"
 )
 
 // savingsTracker is the proxy's host of the accrec.Recorder. The Recorder holds the accountant logic and the

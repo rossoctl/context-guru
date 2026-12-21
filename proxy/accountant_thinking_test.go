@@ -13,8 +13,8 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 
+	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/context-guru/agent"
-	"github.com/rossoctl/context-guru/thinkcount"
 )
 
 // Issue #1187: a thinking block the client sends back is priced at the thinking tokens of the response that

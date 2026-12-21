@@ -47,7 +47,6 @@ infrastructure the components sit on.
 | `providerusage/` | the billed token tiers of one response (fresh, cache read, cache write by lifetime): `Parse`, `Tiers`. Returned by `respfacts`; read by `keepalive` and `cheapmodel` |
 | `waitcause/` | what a thread waits for after a reply (a person, a tool, a subagent): `Tracker`, `Scan`, `ClassifyWaitingFor`. `keepalive` and `campaign` read it, and a host feeds it |
 | `adjudicate/` | the in-band tool the cheap model answers through: `ToolName`, the tool definition, and the stray-call answer (`StrayAnswer`, `ResponseCallIDs`). Used by `accwire`, `cheapmodel` and `inband` |
-| `thinkcount/` | the token count of each thinking block, for the accountant: reads a response's signatures and `thinking_tokens` (JSON, or a stream as it goes by) and keeps a bounded table by signature hash, which the host passes to `accountant.NewBodyCounted` |
 | `metrics/` | `Emitter` implementations: `Slog`, `Aggregator` (for `/stats`), `Tee` |
 | `dash/` | the persistent observability layer: SQLite store, off-hot-path capture, SSE hub, JSON API, embedded UI |
 | `config/` | strict YAML loader, presets, pipeline builder |

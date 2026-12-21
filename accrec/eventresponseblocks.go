@@ -1,6 +1,6 @@
 package accrec
 
-import "github.com/rossoctl/context-guru/thinkcount"
+import "github.com/rossoctl/accountant/host/thinkcount"
 
 // BuildResponseBlocks fills §6.6's resp.bytes/resp.blk.thinking (events.md §6.6): bytes is the
 // response body's own size, thinking is the response's own thinking/redacted_thinking block count

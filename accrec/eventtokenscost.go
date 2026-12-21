@@ -1,6 +1,6 @@
 package accrec
 
-import "github.com/rossoctl/context-guru/thinkcount"
+import "github.com/rossoctl/accountant/host/thinkcount"
 
 // BuildTokensCost fills §6.7's two H-sourced token counts, tokens.output and tokens.reasoning
 // (events.md §6.7; events.CostFacts.Output/.Reasoning). The provider's own token tiers
