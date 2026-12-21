@@ -12,8 +12,16 @@ import (
 
 // bareKeeper builds a *Keeper the way New does, but without New's panic on a nil Dispatcher: the
 // only way to get a *Keeper whose Options.Check() is non-empty, since New's panic on Dispatcher
-// makes that unreachable through the normal constructor (#1796, see Start's doc).
+// makes that unreachable through the normal constructor (#1796, see Start's doc). It fills Now and
+// Go exactly as New does, even though Dispatcher stays unset: Start launches the sweep goroutine
+// regardless of Check(), and a nil o.Now would panic that goroutine's first tick.
 func bareKeeper(o Options) *Keeper {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Go == nil {
+		o.Go = func(f func()) { go f() }
+	}
 	return &Keeper{o: o, stop: make(chan struct{}), done: make(chan struct{}),
 		live: map[string]*kaEntry{}, turns: map[string]int{}, tier1h: map[string]bool{}, headTok: map[string]int64{}, toolSeen: map[string]bool{}, lastVary: map[string]int{}, oneHourRoutes: map[string]*oneHourRouteState{}, oneHourFirst: map[string]bool{}, lastTouch: map[string]touchRec{}, inflight: map[string]int{},
 		routeFails: map[string]int{}, routeTripped: map[string]time.Time{}, credDead: map[string]time.Time{}}
