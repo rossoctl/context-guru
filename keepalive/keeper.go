@@ -18,6 +18,7 @@ import (
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/dispatch"
+	"github.com/rossoctl/context-guru/hostcheck"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/kvcache"
 	"github.com/rossoctl/context-guru/store"
@@ -689,10 +690,17 @@ func (k *Keeper) spare(tenant string) (func(), error) {
 }
 
 // Start launches the sweep goroutine. Nil-safe, and a no-op when the kill switch is set.
+//
+// It also logs one WARN, via hostcheck.Warn, when o.Check() (the Options this Keeper was built
+// with) names a Required field this host left unset (#1796, split from #1616). Options is the
+// one host input in this package with no per-request data, so it is the natural place for the
+// at-start check; Record (built fresh per finished request) has its own Check method, which a
+// host calls at its own discretion.
 func (k *Keeper) Start() {
 	if k == nil {
 		return
 	}
+	hostcheck.Warn("keepalive.Options", k.o.Check())
 	if Disabled() {
 		slog.Info("context-guru: cache keep-alive disabled by CONTEXT_GURU_KEEPALIVE")
 		close(k.done)

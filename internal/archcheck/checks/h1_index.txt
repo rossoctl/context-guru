@@ -216,6 +216,9 @@ expand	InjectAuto	2	untyped string	"auto"
 expand	InjectNever	2	untyped string	"never"
 expand	SummaryMarker	2	untyped string	"⟪cg⟫"
 expand	ToolName	2	untyped string	"context_guru_expand"
+hostcheck	Optional	3	github.com/rossoctl/context-guru/hostcheck.Kind	1
+hostcheck	ProxyOnly	3	github.com/rossoctl/context-guru/hostcheck.Kind	2
+hostcheck	Required	3	github.com/rossoctl/context-guru/hostcheck.Kind	0
 inband	MaxExpandRounds	3	untyped int	3
 internal/coref	Closed	2	github.com/rossoctl/context-guru/internal/coref.Class	"closed"
 internal/coref	Opaque	2	github.com/rossoctl/context-guru/internal/coref.Class	"opaque"

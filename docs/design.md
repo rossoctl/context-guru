@@ -19,6 +19,7 @@ infrastructure the components sit on.
 | `accwire/` | the accountant's reader for each wire (Anthropic Messages and Chat Completions, Responses): hashed body positions, cache-mark breakpoints, envelope operations, slot path to wire position. Chosen once per body by `accwire.For` |
 | `accrec/` | the accountant's glue rules, shared by every host: the billed body of a tool deferral, entry facts and the billed-tier TTL, ping pricing, the rules for which request books no figure, `HeldFloorUSD` (the floor of a held figure), the `Recorder` (`Begin`/`End`/`Record`/`LowerTTL`/`Price`: the per-thread state and the finish-time pricing), the aliases of the accountant's `host/record` ping, tier and sibling stores, and the state-file format (`SnapshotState`/`RestoreState`) |
 | `acadapter/` | the context-guru glue for `github.com/rossoctl/accountant/host` (accountant#150, phase 5 item 1): the injector `Owner` callback and envelope op binding for `host/wire`, the primary-thread mapping for `host/record`, a usage-struct field copy for `host/usage`, and the bifrost-provider classifier for `host/providerfacts`. Library only; nothing imports it yet (phase 5 item 2 wires the proxy) |
+| `hostcheck/` | classifies a host-input struct's fields (Required/Optional/ProxyOnly) and reports the unset Required ones, each with its effect: `apply.Opts.Check()`, `keepalive.Options.Check()`, `keepalive.Record.Check()`, `lifecycle.Pre.Check()`, `lifecycle.Fin.Check()`. See [Host input classification](#host-input-classification) |
 | `apply/` | the one place the pipeline meets a raw wire body: extract `messages` → run → byte-lossless splice |
 | `expand/` | reversibility: `<<cg:HASH>>` marker, the `context_guru_expand` tool def, response parsing + continuation |
 | `inband/` | the in-band loop: answers our own tool calls (expand, adjudicate, tool search), the follow-up body, the retry without deferral, and the SSE splicers that hide our call from the client. Its test helpers are in `internal/inbandtest` |
@@ -55,6 +56,42 @@ infrastructure the components sit on.
 | `adapters/bifrost/` | `LLMPlugin` adapter to embed the pipeline in a bifrost deployment |
 | `proxyapp/` | the proxy's startup, `proxyapp.Main`: flags, configuration, the dashboard, hosted mode and the server. A host adds its own parts through `proxyapp.Hooks` instead of copying the startup. Also a facade over the few `internal/` symbols a host needs |
 | `cmd/context-guru-proxy/` | the proxy binary / eval-containers gateway: one call, `proxyapp.Main(proxyapp.Hooks{})` |
+
+## Host input classification
+
+`apply.Opts`, `keepalive.Options`, `keepalive.Record`, `lifecycle.Pre` and `lifecycle.Fin` are
+plain structs: a nil hook or a zero field is valid Go, and the library reads it as "this host does
+not support the feature" — fail open, on purpose. That also means a host that forgets to wire a
+field gets the same answer as a host that genuinely does not want the feature, with no error and
+no log line. It happened 3 times in Cortex before anyone noticed, from odd savings figures weeks
+later (#1616).
+
+Every field of those five types has a `hostcheck.Class` (`hostcheck/hostcheck.go`):
+
+- **Required** — every host that wants the field's feature must set it. A zero value is a gap, not
+  a choice: `Check()` reports it, with its effect, for example `"Tracker unset: no cold detection;
+  ColdCache never becomes true and the cold-only cuts (the sweep) never apply (#1611, #2277)"`.
+- **Optional** — a documented fallback applies; a host that leaves the field zero gets exactly that
+  fallback, on purpose. `Check()` never reports it.
+- **ProxyOnly** — only the proxy (or a host with the proxy's own concept, such as a dashboard label)
+  has a reason to set the field; every other host's zero value is fine.
+
+Each owning package keeps a `hostcheck.Registry` next to its type (`apply/opts.go`,
+`keepalive/hostcheck.go`, `lifecycle/hostcheck.go`) and a reflection test that fails when a field
+of the struct has no entry, or an entry names a field the struct no longer has — so a new field
+cannot ship without its author deciding its class.
+
+A host calls `<Type>.Check()` and logs a non-empty result with `hostcheck.Warn`, one `slog.Warn`
+naming every unset Required field. This library does that once per process: `keepalive.Keeper.Start`
+for `Options` (the one input here with no per-request data, so the check is meaningful before the
+first request), and `lifecycle.Prepare`/`lifecycle.Finish` for `Pre`/`Fin` (guarded by a
+`sync.Once`, since those are rebuilt fresh every request but a host's wiring of them does not
+change request to request). `apply.Opts` and `keepalive.Record` carry no such at-start hook in this
+library — a host calls `Check()` on its own wiring at a point of its choosing.
+
+This classifies and reports only; it changes no request-path behavior. A host-side conformance
+test that asserts `Check()` is empty on its real inputs (so a new Required field fails that host's
+CI until it wires it) is each host's own addition, tracked per host (#1796).
 
 ## The component model
 

@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"sync"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
@@ -11,9 +12,15 @@ import (
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
+	"github.com/rossoctl/context-guru/hostcheck"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/thread"
 )
+
+// preWarnOnce logs Pre.Check() at most once per process (#1796): Pre is rebuilt fresh for every
+// request, but a host's wiring of it — which hooks it sets — does not change request to request,
+// so the first call is effectively "at host start" for this purpose.
+var preWarnOnce sync.Once
 
 // Pre is the input of Prepare: the facts of one request and the steps only the host can do.
 // Every hook may be nil; a nil hook is skipped.
@@ -142,6 +149,7 @@ type Prepared struct {
 // In step 7 only the effort offer is gated that way. Pre.Done and Pre.Account always run.
 // Prepare fails open: a panic in any step, hooks included, gives back Pre.Orig.
 func Prepare(p Pre) *Prepared {
+	preWarnOnce.Do(func() { hostcheck.Warn("lifecycle.Pre", p.Check()) })
 	out := &Prepared{Body: p.Orig}
 	body := p.Orig
 	func() {
