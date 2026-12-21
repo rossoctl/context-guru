@@ -512,13 +512,22 @@ func (d *Disk) startErase() error {
 	return err
 }
 
-// finishErase decrements erase_marks.active by one and increments gen by one: this delete is
-// done. The caller holds flushMu.
+// finishErase decrements erase_marks.active by one (never below zero) and increments gen by
+// one: this delete is done. The caller holds flushMu.
+//
+// Clamped at zero because startErase's own write can fail (a transient disk error; startErase is
+// fail-open, same as the delete it brackets), and finishErase still runs regardless — unclamped,
+// that pairs a decrement with no matching increment, drives active negative, and the deficit
+// never repairs itself: every later erase's in-flight window would read a lower, eventually
+// non-positive active, silently weakening or killing the "a delete is running" signal for good
+// (#1801 review, round 3). The INSERT branch, which only runs when a row does not exist yet —
+// exactly the state a failed startErase leaves it in — writes active 0 for the same reason, not
+// -1.
 func (d *Disk) finishErase() error {
 	ctx, cancel := context.WithTimeout(context.Background(), eraseDeleteTimeout)
 	defer cancel()
-	_, err := d.db.ExecContext(ctx, `INSERT INTO erase_marks(id, gen, active) VALUES (0, 1, -1)
-		ON CONFLICT(id) DO UPDATE SET gen = erase_marks.gen + 1, active = erase_marks.active - 1`)
+	_, err := d.db.ExecContext(ctx, `INSERT INTO erase_marks(id, gen, active) VALUES (0, 1, 0)
+		ON CONFLICT(id) DO UPDATE SET gen = erase_marks.gen + 1, active = MAX(erase_marks.active - 1, 0)`)
 	return err
 }
 

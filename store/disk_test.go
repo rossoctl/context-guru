@@ -441,6 +441,46 @@ func TestFailedLoadAllowsRetry(t *testing.T) {
 	}
 }
 
+// Fixes a round-3 #1801 review finding (both reviewers, independently): a failed startErase
+// write followed by a successful finishErase must not drive erase_marks.active negative. An
+// unclamped decrement would, and a negative active never repairs itself: every LATER erase's
+// in-flight window reads active <= 0, so EraseChanged's "a delete is running" signal (active > 0)
+// goes silently, permanently blind, reopening the read-during-delete gap this PR exists to close.
+func TestFinishEraseAfterAFailedStartDoesNotGoNegative(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	m, d := newDiskStore(t, path, DiskOptions{}, stateOpts())
+	defer d.Close()
+	m.Put(SumPrefix+"s1", []byte("A"))
+	d.Flush()
+
+	// Break startErase: erase_marks renamed away, so its INSERT fails. Restored inside
+	// afterEraseStart, before the deferred finishErase runs.
+	if _, err := d.db.Exec(`ALTER TABLE erase_marks RENAME TO erase_marks_x`); err != nil {
+		t.Fatal(err)
+	}
+	d.afterEraseStart = func() {
+		d.afterEraseStart = nil
+		if _, err := d.db.Exec(`ALTER TABLE erase_marks_x RENAME TO erase_marks`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.EraseSession("s1"); err != nil {
+		t.Fatal(err)
+	}
+
+	gen, active, ok := d.eraseMark()
+	if !ok {
+		t.Fatal("eraseMark failed")
+	}
+	if active != 0 {
+		t.Errorf("active = %d after one failed startErase and one successful finishErase; want "+
+			"0 (clamped), not negative", active)
+	}
+	if gen != 1 {
+		t.Errorf("gen = %d, want 1: finishErase still records the completed erase", gen)
+	}
+}
+
 // At the pending cap, an update to a key already waiting is kept; a new key is dropped.
 func TestPendingCapKeepsUpdates(t *testing.T) {
 	_, d := newDiskStore(t, filepath.Join(t.TempDir(), "state.db"), DiskOptions{FlushEvery: time.Hour}, stateOpts())
