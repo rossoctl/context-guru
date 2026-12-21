@@ -305,6 +305,47 @@ func TestAFallbackRowIsNotEstimatedAtReadTime(t *testing.T) {
 	t.Fatal("no mask row")
 }
 
+// An event the accountant path handled but could not price because the request itself has no usage
+// or no price (PriceMode's own FallbackUnpriced, before accOverride ever runs) must mark its
+// components PricedByNone too, exactly like a fallback accOverride finds. Left at the zero value,
+// the stored row reads priced_by ”, indistinguishable from genuine pre-accountant-switch history,
+// and keeps feeding the legacy estimate formula forever instead of aging out (context-guru#1123).
+func TestAnUnpricedEventDoesNotWritePricedByEmpty(t *testing.T) {
+	for name, tc := range map[string]struct {
+		price    modelinfo.Price
+		complete bool
+	}{
+		"no usage": {accTestPrice, false},
+		"no price": {modelinfo.Price{}, true},
+	} {
+		db := openTestDB(t)
+		e := mkEvent(DayMs+1, "s", "m1", 5000, 4000)
+		e.TenantID = "t1"
+		e.FreshInput, e.CacheRead, e.CacheWrite, e.OutputTokens = 100, 1000, 0, 10
+		e.Components = []CompRow{{Component: "mask", Acted: true, Mutated: true, SavedGross: 9999, SavedUnique: 9999}}
+		e.PriceMode(tc.price, tc.complete)
+		if fb := e.AccountantFallback(); fb != FallbackUnpriced {
+			t.Fatalf("%s: fallback %q, want %q", name, fb, FallbackUnpriced)
+		}
+		if got := e.Components[0].PricedBy; got != PricedByNone {
+			t.Fatalf("%s: PricedBy %q, want %q", name, got, PricedByNone)
+		}
+		if err := db.insertBatch([]*Event{e}); err != nil {
+			t.Fatal(err)
+		}
+		var pricedBy string
+		if err := db.sql.QueryRow(`SELECT priced_by FROM request_components WHERE component = 'mask'`).Scan(&pricedBy); err != nil {
+			t.Fatal(err)
+		}
+		if pricedBy == "" {
+			t.Fatalf("%s: stored priced_by is '', indistinguishable from a true pre-switch legacy row", name)
+		}
+		if pricedBy != PricedByNone {
+			t.Fatalf("%s: stored priced_by %q, want %q", name, pricedBy, PricedByNone)
+		}
+	}
+}
+
 // An event with no usage or no price books no saving, and says why: an empty reason would read as
 // "the override applied".
 func TestPriceMode_AnUnpricedEventSaysWhyItBooksNoSaving(t *testing.T) {
@@ -323,6 +364,14 @@ func TestPriceMode_AnUnpricedEventSaysWhyItBooksNoSaving(t *testing.T) {
 		}
 		if w := e.UnpricedWhy(); w != tc.why {
 			t.Errorf("%s: UnpricedWhy = %q, want %q (#939)", name, w, tc.why)
+		}
+		// This path returns before accOverride runs, so it has its own place that must mark
+		// PricedBy; left at the zero value it is indistinguishable from a row written before
+		// the accountant switch (context-guru#1123).
+		for _, c := range e.Components {
+			if c.PricedBy != PricedByNone {
+				t.Errorf("%s: component %q PricedBy %q, want %q", name, c.Component, c.PricedBy, PricedByNone)
+			}
 		}
 	}
 }
