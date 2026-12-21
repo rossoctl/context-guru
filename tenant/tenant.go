@@ -39,6 +39,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rossoctl/context-guru/store"
 	_ "modernc.org/sqlite" // pure-Go driver, same as dash: no extra C toolchain
 )
 
@@ -341,7 +342,7 @@ func Open(path string, o Options) (*Registry, error) {
 		// for the ON DELETE CASCADE from tenants to tokens. synchronous(FULL), unlike
 		// dash's NORMAL: losing the tail of the request log to a power cut is
 		// acceptable, losing an account is not.
-		dsn = "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)" +
+		dsn = store.SQLiteURI(path) + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)" +
 			"&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 	}
 	db, err := sql.Open("sqlite", dsn)

@@ -5,22 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/rossoctl/context-guru/store"
 	_ "modernc.org/sqlite" // the driver behind OpenFile
 )
-
-// uriEscaper escapes the characters SQLite gives a meaning in a file: URI. Without it a '#' in the
-// path (in $HOME, $XDG_CACHE_HOME or a username) ends the path at the '#', so SQLite opens another
-// file, with the umask's mode, outside the 0700 directory; a '?' does the same, and a '%XX' is
-// decoded. '%' is escaped first so an already-literal percent survives the round trip.
-var uriEscaper = strings.NewReplacer("%", "%25", "#", "%23", "?", "%3f")
-
-// sqliteURI is the "file:" URI that names path exactly, with the URI-special characters escaped.
-func sqliteURI(path string) string { return "file:" + uriEscaper.Replace(path) }
 
 // File is tool deferral's own on-disk state, for a proxy whose session store does not survive a
 // restart (no dashboard database, the session state off, hosted mode). Without it, a restart loses
@@ -54,7 +44,7 @@ func OpenFile(path string, retention time.Duration) (*File, error) {
 			return nil, err
 		}
 	}
-	db, err := sql.Open("sqlite", sqliteURI(path)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
+	db, err := sql.Open("sqlite", store.SQLiteURI(path)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +75,7 @@ func OpenFile(path string, retention time.Duration) (*File, error) {
 // OpenForPurge opens an EXISTING file for a purge only: a plain connection, with no store.Disk
 // writer and no write test, and it never creates the file (mode=rw). The caller closes it.
 func OpenForPurge(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", sqliteURI(path)+"?mode=rw&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", store.SQLiteURI(path)+"?mode=rw&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}
