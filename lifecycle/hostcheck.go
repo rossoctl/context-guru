@@ -1,0 +1,92 @@
+package lifecycle
+
+import (
+	"reflect"
+
+	"github.com/rossoctl/context-guru/hostcheck"
+)
+
+// preClass classifies every field of Pre (#1796, split from #1616). Required means every host
+// that calls Prepare must set it; a missing one is not merely a skipped step — Pre's own doc
+// says "a nil hook is skipped", but Pipe, Store, Apply, Arrive and Account are read or called
+// unconditionally, so a nil one either panics (caught by Prepare's own recover, which then
+// forwards the request unchanged for this one request) or silently drops a whole feature.
+// hostcheck_test.go fails when a field here has no entry, or an entry here names no field.
+var preClass = hostcheck.Registry{
+	"Wire":     {Kind: hostcheck.Optional, Effect: "selects the default wire shape (Chat Completions/Messages)"},
+	"Provider": {Kind: hostcheck.Optional, Effect: "Anthropic-only steps (the adjudication tool injection) are skipped"},
+	"Mode":     {Kind: hostcheck.Optional, Effect: "runs as ModeSync, the default Enforcing reads"},
+	"Bypassed": {Kind: hostcheck.Optional, Effect: "treated as not bypassed"},
+	"Pipe": {Kind: hostcheck.Required,
+		Effect: "FixedRestore, InjectTools and the effort gate have no pipeline to read; a nil Pipe panics on the first call, which Prepare's own recover turns into \"forward the original\" for this request"},
+	"Store": {Kind: hostcheck.Required,
+		Effect: "expand injection cannot ask whether the store persists; a nil Store panics on the call, caught by Prepare's recover, so this request forwards unchanged"},
+	"Client": {Kind: hostcheck.Optional, Effect: "the effort offer step uses the generic client fallback rules"},
+	"EffortStore": {Kind: hostcheck.Optional,
+		Effect: "no refusal memory; the host retries a refused request on its own each time"},
+	"InjectExpand":      {Kind: hostcheck.Optional, Effect: "defaults to expand.InjectAuto"},
+	"InjectAdjudicate":  {Kind: hostcheck.Optional, Effect: "defaults to adjudicate.InjectAuto"},
+	"EffortCanResend":   {Kind: hostcheck.Optional, Effect: "treated as yes, today's default behavior"},
+	"EffortBodyApplied": {Kind: hostcheck.Optional, Effect: "treated as yes"},
+	"Orig": {Kind: hostcheck.Required,
+		Effect: "Prepare has nothing to forward when a step panics"},
+	"MakeThreadOf": {Kind: hostcheck.Optional,
+		Effect: "Apply gets no per-request thread resolver; a request not resolved by apply falls back to the primary thread"},
+	"RepairExpand": {Kind: hostcheck.Optional,
+		Effect: "runs no repair of a client's own error answer to the expand tool"},
+	"Apply": {Kind: hostcheck.Required,
+		Effect: "the pipeline never runs; a nil Pre.Apply panics on the call, caught by Prepare's recover, so every request forwards unchanged"},
+	"Applied":  {Kind: hostcheck.Optional, Effect: "no note of latency and trace right after the pipeline"},
+	"Observed": {Kind: hostcheck.Optional, Effect: "no note of the thread and savings record once the thread is known"},
+	"Arrive": {Kind: hostcheck.Required,
+		Effect: "the keep-alive and the predictor are never told a real request arrived on this thread; stale-candidate clearing and prediction degrade with no error"},
+	"Settled":   {Kind: hostcheck.Optional, Effect: "no note runs after the stale keep-alive candidate is cleared"},
+	"ToolDefer": {Kind: hostcheck.Optional, Effect: "no tool-deferral rewrite on the final tools array"},
+	"Done":      {Kind: hostcheck.Optional, Effect: "no note of the body that goes upstream, before the effort offer step"},
+	"Account": {Kind: hostcheck.Required,
+		Effect: "the accountant record this request's cost and savings are read from is never opened"},
+	"OnRepair": {Kind: hostcheck.Optional, Effect: "no log of repaired stray calls"},
+	"OnStray":  {Kind: hostcheck.Optional, Effect: "no log of answered stray calls"},
+}
+
+// Check returns every Required field of p that is currently unset, each with its effect. Prepare
+// calls it once per process and logs the result with hostcheck.Warn (#1796).
+func (p Pre) Check() []string {
+	return hostcheck.Check(reflect.ValueOf(p), preClass)
+}
+
+// finClass classifies every field of Fin (#1796, split from #1616).
+var finClass = hostcheck.Registry{
+	"Store": {Kind: hostcheck.Required,
+		Effect: "RecordBilledInput and RecordRatioThread write nothing; the next turn's fraction gate reads unknown"},
+	"Shadow": {Kind: hostcheck.Optional, Effect: "observe mode's off-path shadow record is skipped"},
+	"Mode":   {Kind: hostcheck.Optional, Effect: "runs as ModeSync's default; the shadow-record branch never runs"},
+	// Session and ThreadID are Optional, not Required: "" is thread.Primary, the common and
+	// correct value for a single-thread conversation, not a sign the host forgot to set it.
+	"Session":  {Kind: hostcheck.Optional, Effect: "reads as the primary session (a content hash), the common case"},
+	"ThreadID": {Kind: hostcheck.Optional, Effect: "reads as the primary thread (thread.Primary), the common case"},
+	"UsageOK": {Kind: hostcheck.Optional,
+		Effect: "this turn's billed input is not recorded; the previous turn's figure is kept, right when usage is genuinely unknown this turn"},
+	"Billed":      {Kind: hostcheck.Optional, Effect: "0 billed tokens recorded for this turn"},
+	"RatioTokens": {Kind: hostcheck.Optional, Effect: "the next turn's byte-to-token fallback uses the model's table, not the live ratio (#1533)"},
+	"RatioBytes":  {Kind: hostcheck.Optional, Effect: "same fallback as RatioTokens"},
+	"Forwarded": {Kind: hostcheck.Optional,
+		Effect: "treated as not forwarded; the warm sweep's question does not run for this response"},
+	"CacheRead":      {Kind: hostcheck.Optional, Effect: "0 cache-read tokens recorded for the response"},
+	"ObserveSession": {Kind: hostcheck.Optional, Effect: "the shadow record is skipped"},
+	"ObserveThread":  {Kind: hostcheck.Optional, Effect: "the off-path run keeps Fin.ThreadID"},
+	"Compaction": {Kind: hostcheck.Optional,
+		Effect: "this request is not treated as the client's own compaction; no observation of the client's compaction point"},
+	"Learn":   {Kind: hostcheck.Optional, Effect: "the zero key means no observation key to learn under"},
+	"Learner": {Kind: hostcheck.Optional, Effect: "the zero Learner silently ignores the observation (documented as valid)"},
+	"Touch": {Kind: hostcheck.Required,
+		Effect: "the finished request never reaches the keep-alive; pings and the thread's liveness clock are never refreshed from a real request"},
+	"Ledger":   {Kind: hostcheck.Optional, Effect: "the tool-deferral ledger is never booked for this request"},
+	"Counters": {Kind: hostcheck.Optional, Effect: "the host's SSE and usage counters do not run here"},
+}
+
+// Check returns every Required field of f that is currently unset, each with its effect. Finish
+// calls it once per process and logs the result with hostcheck.Warn (#1796).
+func (f Fin) Check() []string {
+	return hostcheck.Check(reflect.ValueOf(f), finClass)
+}

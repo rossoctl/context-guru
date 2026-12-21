@@ -2,14 +2,20 @@ package lifecycle
 
 import (
 	"log/slog"
+	"sync"
 
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
+	"github.com/rossoctl/context-guru/hostcheck"
 	"github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
 )
+
+// finWarnOnce logs Fin.Check() at most once per process (#1796): see preWarnOnce in prepare.go
+// for why the first call stands in for "at host start" here too.
+var finWarnOnce sync.Once
 
 // Fin is the input of Finish: the facts of one finished request and the steps only the host can do.
 type Fin struct {
@@ -62,6 +68,7 @@ type Fin struct {
 // A response without usage leaves the previous turn's figure in place: a zero would read as
 // "unknown" and shut the fraction gate.
 func Finish(f Fin) {
+	finWarnOnce.Do(func() { hostcheck.Warn("lifecycle.Fin", f.Check()) })
 	// Fail open: one recover per step, so a panic in one step costs that step only and the steps after it still run.
 	if f.Touch != nil {
 		failOpen("touch", f.Touch)

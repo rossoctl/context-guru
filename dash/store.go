@@ -213,7 +213,7 @@ func carryNonDerived(fresh *DB, oldPath string) {
 	// Read-only and immutable: this file is history now, and a corrupt one must fail
 	// the ATTACH rather than get repaired in place.
 	if _, err := conn.ExecContext(ctx,
-		`ATTACH DATABASE ? AS old`, "file:"+oldPath+"?mode=ro"); err != nil {
+		`ATTACH DATABASE ? AS old`, store.SQLiteURI(oldPath)+"?mode=ro"); err != nil {
 		slog.Error("dash: could not open the preserved database to carry non-derived tables across; "+
 			"the cold-storage index and month-to-date spend in it are NOT in the new file",
 			"preserved_at", oldPath, "err", err)
@@ -260,7 +260,7 @@ func dsn(path string) string {
 	// journal_mode statement needs a lock: with the timeout set after it, a connection opened while
 	// another held the WAL (a checkpoint, a commit) failed at once with SQLITE_BUSY instead of
 	// waiting, and a burst of concurrent reads opens a burst of connections.
-	return "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)" +
+	return store.SQLiteURI(path) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)" +
 		"&_pragma=foreign_keys(1)&_pragma=auto_vacuum(2)"
 }
 
@@ -320,7 +320,7 @@ func OpenReadOnly(path string) (*DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	sdb, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)&cg_ro=1")
+	sdb, err := sql.Open("sqlite", store.SQLiteURI(path)+"?mode=ro&_pragma=busy_timeout(5000)&cg_ro=1")
 	if err != nil {
 		return nil, err
 	}
