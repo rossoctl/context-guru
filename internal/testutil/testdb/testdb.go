@@ -13,6 +13,7 @@ package testdb
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,11 +27,17 @@ const openBound = 10 * time.Second
 // maxOpenConns is the pool size of tooldefer.Open, the smallest production pool.
 const maxOpenConns = 4
 
+// sqliteURIEscaper escapes the characters SQLite gives a meaning in a file: URI (store.SQLiteURI's
+// escaper, copied rather than imported: this package imports no other package of the module). A '#'
+// or '?' in path (from $HOME, $XDG_CACHE_HOME or a username) would otherwise truncate it at SQLite's
+// own URI parse, before any pragma is even reached.
+var sqliteURIEscaper = strings.NewReplacer("%", "%25", "#", "%23", "?", "%3f")
+
 // DSN returns the dash DSN for a file path (dash/store.go dsn): busy_timeout first (the driver runs
 // the pragmas in order, and journal_mode needs a lock), then WAL, synchronous NORMAL, foreign keys
 // and incremental auto_vacuum. The last 2 are inert for the store and tooldefer schemas.
 func DSN(path string) string {
-	return "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)" +
+	return "file:" + sqliteURIEscaper.Replace(path) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)" +
 		"&_pragma=foreign_keys(1)&_pragma=auto_vacuum(2)"
 }
 
