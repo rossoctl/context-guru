@@ -22,7 +22,7 @@
 #     approval-still-valid.sh is accepted and printed. The script then compares the PR's own net
 #     diff at <approved-sha> with the net diff now, file by file. It refuses when a file was added
 #     to or removed from the PR's diff, or when more than --rebase-max-lines (default 20) lines
-#     differ. Blank lines, whole-line comments (.go, .sh) and docs/data-dependence.md do not count.
+#     differ. Blank lines, whole-line comments (`// ` in .go, `# ` in .sh) and docs/data-dependence.md do not count.
 #     The squash body then gets the line "Approval at <sha> kept under the rebase rule: ...";
 #   - `git merge-tree` finds no conflict with the base.
 # --dry-run runs these checks, prints the message, and stops. Without it the script runs
@@ -51,6 +51,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$assisted" ] || { echo "ERROR: Assisted-By is required (--assisted-by or ASSISTED_BY)" >&2; exit 2; }
+[ "$maxlines" = 20 ] || [ -n "$rebase" ] || { echo "ERROR: --rebase-max-lines needs --accept-rebase" >&2; exit 2; }
 [ -z "$carry" ] || [ -z "$rebase" ] || { echo "ERROR: use --accept-carry-over or --accept-rebase, not both" >&2; exit 2; }
 case "$maxlines" in ''|*[!0-9]*) echo "ERROR: --rebase-max-lines needs a number" >&2; exit 2 ;; esac
 [ -z "$note" ] || [ -f "$note" ] || { echo "ERROR: no note file $note" >&2; exit 2; }
@@ -85,7 +86,9 @@ else
   done
   arc=0; aout=$("$approval" "$pr" "$approved" "$repo" 2>&1) || arc=$?
   if [ -n "$rebase" ]; then
-    echo "approval-still-valid: $(grep -E '^(SAME CHANGE|COMMENTS ONLY|LISTS ONLY|CHANGED)' <<<"$aout" | cut -d: -f1 | head -1)"
+    verdict=$(grep -E '^(SAME CHANGE|COMMENTS ONLY|LISTS ONLY|CHANGED)' <<<"$aout" | cut -d: -f1 | head -1 || true)
+    [ -n "$verdict" ] || { echo "$aout" | tail -5; refuse "approval-still-valid.sh gave no verdict for ${rebase:0:12}"; }
+    echo "approval-still-valid: $verdict"
   else
     grep -qE '^(SAME CHANGE|COMMENTS ONLY|LISTS ONLY)' <<<"$aout" || { echo "$aout" | tail -5; refuse "the approval of ${carry:0:12} does not carry over"; }
     echo "approval carries over: $(grep -E '^(SAME CHANGE|COMMENTS ONLY|LISTS ONLY)' <<<"$aout" | cut -d: -f1)"
@@ -117,9 +120,9 @@ if [ -n "$rebase" ] && [ "$rc" != 0 ]; then
     esac
     return 0
   }
-  changed() { git diff -U0 --no-color "$1" "$2" -- "$3" | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' | LC_ALL=C sort || true; }
-  oldf=$(git diff --name-only "$ob" "$rebase" | grep -vxF "$generated" || true)
-  newf=$(git diff --name-only "$nb" "$sha" | grep -vxF "$generated" || true)
+  changed() { git -c core.quotePath=false diff -U0 --no-color "$1" "$2" -- "$3" | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' | LC_ALL=C sort || true; }
+  oldf=$(git -c core.quotePath=false diff --name-only "$ob" "$rebase" | grep -vxF "$generated" || true)
+  newf=$(git -c core.quotePath=false diff --name-only "$nb" "$sha" | grep -vxF "$generated" || true)
   [ "$oldf" = "$newf" ] || { diff <(echo "$oldf") <(echo "$newf") || true; refuse "a file was added to or removed from the PR's own diff since ${rebase:0:12}"; }
   total=0; differ=
   while IFS= read -r f; do

@@ -162,6 +162,27 @@ ok "a file added to the PR is refused" "$rc" 1; check "names the file rule" 'add
 extra= newhead cmt < <(seq 1 10 | sed 's/^/line /'); rebase_reset
 out=$(run --assisted-by X --accept-rebase "$appr" --note-file "$d/note-rule" --dry-run); rc=$?
 ok "identical net diff is accepted" "$rc" 0; check "zero lines" 'Approval at .* 0 lines differ in no files'
+# Line classes: blank lines and whole-line comments in a .sh file do not count. A directive counts.
+# The generated page does not count.
+mkh() { # name, then contents of t.sh on stdin
+  g checkout -q -b "$1" main; seq 1 10 | sed 's/^/line /' > "$d/work/b"; cat > "$d/work/t.sh"
+  mkdir -p "$d/work/docs"; echo "$1" > "$d/work/docs/data-dependence.md"
+  g add -A; g commit -q -m "$1"; head=$(g rev-parse HEAD); g push -q -f origin "HEAD:refs/pull/1/head"; g checkout -q main
+}
+g checkout -q -b appr2 main; seq 1 10 | sed 's/^/line /' > "$d/work/b"; printf 'echo hi\n' > "$d/work/t.sh"
+mkdir -p "$d/work/docs"; echo old > "$d/work/docs/data-dependence.md"; g add -A; g commit -q -m appr2; appr=$(g rev-parse HEAD); g checkout -q main
+mkh cmts < <(printf 'echo hi\n\n# a note\n#\n# another note\n')
+rebase_reset
+out=$(run --assisted-by X --accept-rebase "$appr" --note-file "$d/note-rule" --dry-run); rc=$?
+ok "blank lines, # comments and the generated page count 0" "$rc" 0; check "zero lines for comments" 'Approval at .* 0 lines differ in no files'
+mkh dirs < <(printf '#!/bin/sh\necho hi\n# shellcheck disable=SC2086\n')
+rebase_reset
+out=$(run --assisted-by X --accept-rebase "$appr" --note-file "$d/note-rule" --rebase-max-lines 1 --dry-run); rc=$?
+ok "#! and shellcheck lines count" "$rc" 1; check "two directive lines" 'REFUSED: 2 lines differ'
+out=$(run --assisted-by X --rebase-max-lines 3 --dry-run); rc=$?; ok "--rebase-max-lines without --accept-rebase exits 2" "$rc" 2
+rebase_reset; echo "" > "$d/approval-out"
+out=$(run --assisted-by X --accept-rebase "$appr" --note-file "$d/note-rule" --dry-run); rc=$?
+ok "no verdict is refused" "$rc" 1; check "names the missing verdict" 'gave no verdict'
 # restore the PR head for the conflict test below
 head=$(g rev-parse pr); g push -q -f origin "pr:refs/pull/1/head"
 
