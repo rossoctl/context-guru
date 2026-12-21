@@ -22,9 +22,13 @@ func TestEraseSessionAlsoErasesColonContinuedID(t *testing.T) {
 	if _, ok := m.Get(SumPrefix + "a"); ok {
 		t.Error("EraseSession(\"a\") left its own data behind")
 	}
+	// This pins today's documented behavior: the ':' continuation after a session id also goes,
+	// per EraseSession's own doc comment and DeleteSessionState's convention. If "a:b" survives
+	// here, that rule changed, and finding 3 in #1572 is answered the other way: a session id
+	// containing ':' no longer risks erasing an unrelated session of the form "a:...".
 	if got, ok := m.Get(SumPrefix + "a:b"); ok {
-		t.Errorf("EraseSession(%q) also erased %q's data (%q): the ':' prefix match erases any "+
-			"session id of the form \"a:...\", not only intended child threads of \"a\"",
+		t.Errorf("EraseSession(%q) left %q's data behind (%q); its doc comment says the ':' "+
+			"continuation after a session id also goes, same as DeleteSessionState's rows",
 			"a", "a:b", got)
 	}
 	if got, ok := m.Get(SumPrefix + "ab"); !ok || string(got) != "DIFFERENT SESSION, NO BOUNDARY" {

@@ -46,8 +46,11 @@ func TestEraseSessionNotSeenAcrossProcesses(t *testing.T) {
 			"row %q into memory", got)
 	}
 
-	// The stale row, now resident in B's memory, survives a flush and reappears on disk —
-	// undoing A's erase from B's side of the shared database.
+	// The stale row, now resident in B's memory, is what B's own next write for this session
+	// builds on — the shape of live traffic, since putLocked (the disk read's own install path)
+	// does not itself enqueue a disk write. That write then flushes to the shared disk, undoing
+	// A's erase from B's side of the database.
+	m2.Put(SumPrefix+"s1", []byte("ORIGINAL")) // B's next turn for s1, unaware it was erased
 	d2.Flush()
 	if keys := rowKeys(t, d1); keys[SumPrefix+"s1"] {
 		t.Error("process B's flush wrote the erased row back to the shared disk file")
