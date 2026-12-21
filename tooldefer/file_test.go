@@ -7,12 +7,13 @@ import (
 	"time"
 )
 
-// TestOpenFileEscapesURISpecialPathChars pins the fix for the SQLite "file:" URI path bug: a '#' or
-// '?' in the path must not truncate it. Without store.SQLiteURI escaping, SQLite reads the '#' as
-// a URI fragment and the '?' as the query start, so it opens a different file at the truncated
-// path with the umask's mode, outside the 0700 directory. The real-path file is then never created.
+// TestOpenFileEscapesURISpecialPathChars pins the fix for the SQLite "file:" URI path bug: a '#',
+// '?' or literal '%23' in the path must not truncate it (or decode). Without store.SQLiteURI
+// escaping, SQLite reads the '#' as a URI fragment, the '?' as the query start, and decodes '%23'
+// back to '#' before doing the same, so it opens a different file at the truncated path with the
+// umask's mode, outside the 0700 directory. The real-path file is then never created.
 func TestOpenFileEscapesURISpecialPathChars(t *testing.T) {
-	for _, name := range []string{"state#1.db", "state?1.db"} {
+	for _, name := range []string{"state#1.db", "state?1.db", "state%231.db"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, name)
@@ -39,7 +40,7 @@ func TestOpenFileEscapesURISpecialPathChars(t *testing.T) {
 // OpenForPurge open: mode=rw never creates, so without the escape it truncates at the special
 // character to a path that does not exist and fails to open.
 func TestOpenForPurgeEscapesURISpecialPathChars(t *testing.T) {
-	for _, name := range []string{"state#1.db", "state?1.db"} {
+	for _, name := range []string{"state#1.db", "state?1.db", "state%231.db"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, name)
