@@ -218,9 +218,10 @@ func TestEnvelopeOpsPlainRewriteFingerprintMatchesAccwireWithTheGateOn(t *testin
 // hash-based end rule (markByHash) stays messages-only -- it is built for a splice, which never
 // touches tools or system -- so a tools/system relabel now falls to the position rule instead,
 // which decides it the same way. The ChangeID still differs, for the SAME, already-documented
-// reason as TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire below: accountant#230 keyed
-// every system-block ChangeID by block index, accwire still books the bare hash. This test checks
-// only the fingerprint fields now agree; the ChangeID divergence is that other test's to own.
+// reason as TestEnvelopeOpsMatchAccwire's own comment above gives for both of a system block's
+// branches (the W6.4 fix keyed every system-block ChangeID by block index; accwire still books the
+// bare hash). This test checks only the fingerprint fields now agree; the ChangeID divergence is
+// TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire's to pin for the rewrite branch.
 func TestEnvelopeOpsSystemRelabelFingerprintMatchesAccwireWithTheGateOn(t *testing.T) {
 	accwire.SetFingerprints(true)
 	defer accwire.SetFingerprints(false)
@@ -240,10 +241,35 @@ func TestEnvelopeOpsSystemRelabelFingerprintMatchesAccwireWithTheGateOn(t *testi
 	if got[0].BeforeHash != want[0].BeforeHash || got[0].AfterHash != want[0].AfterHash || got[0].SetsTTL != want[0].SetsTTL {
 		t.Errorf("fingerprint mismatch with the fingerprint gate on (accountant#233 should have closed this)\nadapter: %+v\naccwire: %+v", got[0], want[0])
 	}
-	// The ChangeID itself still differs (see TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire):
+	// The ChangeID itself still differs (see TestEnvelopeOpsMatchAccwire's own comment above):
 	// accwire books the bare hash, host/wire books the index-keyed form.
 	if got[0].ChangeID == want[0].ChangeID {
 		t.Errorf("expected the already-documented ChangeID divergence to persist, got the same ChangeID %q on both sides", got[0].ChangeID)
+	}
+}
+
+// TestEnvelopeOpsToolsRelabelFingerprintMatchesAccwireWithTheGateOn is the other half of the
+// common 1h-relabel shape (round-1 review on this PR): apply/headttl.go's headTTLPaths relabels
+// both the tools and the system mark, and the test above only covered system. The tools path runs
+// through different caller code on each side (host/wire's toolsOps, accwire/envelope.go's own
+// tools branch) before both end in relabelOp/relabelled, so this pins the shared path too.
+func TestEnvelopeOpsToolsRelabelFingerprintMatchesAccwireWithTheGateOn(t *testing.T) {
+	accwire.SetFingerprints(true)
+	defer accwire.SetFingerprints(false)
+	body := func(cc string) []byte {
+		return []byte(`{"tools":[{"name":"a","description":"da","input_schema":{"type":"object"},"cache_control":` + cc + `}],"system":"you are a bot","messages":[{"role":"user","content":"hi"}]}`)
+	}
+	client, forwarded := body(`{"type":"ephemeral"}`), body(`{"type":"ephemeral","ttl":"1h"}`)
+	want := accwire.For(client).EnvelopeOps(client, forwarded)
+	got := acadapter.EnvelopeOps(client, forwarded)
+	if len(want) != 1 || len(got) != 1 {
+		t.Fatalf("want 1 op on each side, got accwire=%+v acadapter=%+v", want, got)
+	}
+	if want[0].SetsTTL != "1h" || want[0].BeforeHash == 0 {
+		t.Fatalf("accwire (gate on) should set SetsTTL and a real fingerprint for this relabel, got %+v", want[0])
+	}
+	if got[0].BeforeHash != want[0].BeforeHash || got[0].AfterHash != want[0].AfterHash || got[0].SetsTTL != want[0].SetsTTL {
+		t.Errorf("fingerprint mismatch with the fingerprint gate on (accountant#233 should have closed this)\nadapter: %+v\naccwire: %+v", got[0], want[0])
 	}
 }
 

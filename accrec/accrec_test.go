@@ -80,6 +80,19 @@ func TestBilledTTL(t *testing.T) {
 	if BilledTTL(tiers, "k", accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact}, 100, 0, time.Time{}) {
 		t.Error("a 5m entry has nothing to lower")
 	}
+	// accountant#234: a write billed at 5m, below an already-5m ask, still teaches the tier store its
+	// own tier, so a later 1h-ask read-only turn on the same thread reads that tier, not a stale
+	// earlier one. Fixed upstream in accountant v0.25.0 (accountant#237).
+	five := record.NewTierStore()
+	if BilledTTL(five, "five", exact1h, 100, 100, time.Time{}) {
+		t.Error("a write billed at 1h lowered the TTL")
+	}
+	if BilledTTL(five, "five", accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact}, 100, 0, time.Time{}) {
+		t.Error("a 5m-ask write has nothing of its own to lower")
+	}
+	if !BilledTTL(five, "five", exact1h, 0, 0, time.Time{}) {
+		t.Error("a read-only turn after a 5m-ask write forgot the 5m tier it just taught (accountant#234)")
+	}
 }
 
 type sink struct {
