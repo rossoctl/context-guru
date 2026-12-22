@@ -364,14 +364,14 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 	return nil
 }
 
-// ExpandFactsFor builds cg.expand.* (events/cgengine.go's ExpandFacts) from this proxy's own
-// response-time expand counters (proxy/dashcapture.go's capture.expands/.expandTok and
-// capture.sweepExpands/.sweepExpandTok/.sweepFalseExp). calls/tokens are the whole request's
-// expand totals (every origin); sweepCalls/sweepTokens are the part of each that restored a
-// sweep marker specifically (a subset, dashcapture.go's own doc comment on sweepExpands);
-// sweepFirstExpand is whether at least one of those sweep restores was a first expand of its own
-// drop (capture.sweepFalseExp > 0). Returns nil when calls is 0: no expand was possible
-// (events/cgengine.go's own doc comment on a nil *ExpandFacts).
+// ExpandFactsFor builds cg.expand.* (events/cgengine.go's ExpandFacts) from a host's own
+// response-time expand counters -- ExpandAccumulator (expand.go) is the shared way a host
+// gathers them, and its own Facts() is the usual caller of this function. calls/tokens are the
+// whole request's expand totals (every origin); sweepCalls/sweepTokens are the part of each that
+// restored a sweep marker specifically (a subset, ExpandAccumulator.NoteSweepExpand's own doc
+// comment); sweepFirstExpand is whether at least one of those sweep restores was a first expand
+// of its own drop. Returns nil when calls is 0: no expand was possible (events/cgengine.go's own
+// doc comment on a nil *ExpandFacts).
 //
 // ByOrigin holds at most one entry, the sweep's own booked operator name
 // (accwire.Operator(sweepComponentName), "context-guru.extract_llm_sweep" -- the allowlisted form
