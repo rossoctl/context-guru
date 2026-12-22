@@ -995,7 +995,8 @@ var additiveColumns = []struct{ table, column, ddl string }{
 	// saved_usd - first - replay is the costs (added tokens, breaks, the head-TTL legs). priced_by is
 	// 'accountant' on such a row; 'none' on a row the accountant path ran and could not price (a
 	// fallback: it books no saving, and the read views do not value it); '' on a row from before the
-	// switch, which the read views still value with the legacy estimate (readvalue.go).
+	// switch — old enough now that the read views no longer value it either (context-guru#1123
+	// removed the legacy estimate they used to run over it, readvalue.go, with no replacement).
 	{"request_components", "saved_first_usd", "REAL NOT NULL DEFAULT 0"},
 	{"request_components", "saved_replay_usd", "REAL NOT NULL DEFAULT 0"},
 	{"request_components", "priced_by", "TEXT NOT NULL DEFAULT ''"},

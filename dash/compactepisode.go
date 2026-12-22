@@ -31,19 +31,14 @@ import (
 //
 // # Why almost nothing is computed here
 //
-// The economics already exist. The legacy rule (Event.ComponentSavedUSD, which still values rows
-// from before the accountant library) prices a removal as
-// `SavedUnique × cacheWriteRate + (Saved − SavedUnique) × repeatRate`, and repeatRate prices the
-// re-sent remainder at the cache-READ rate on a turn whose cache hit, the cache-CREATION rate on a
-// turn whose cache missed, and fresh otherwise — with three documented guards against inflation.
-// request_components.saved_usd stores that per component per request, priced at write time with
-// the rates that were in force.
+// The economics already exist. The accountant library prices every new row's removal and stores
+// the figure on request_components.saved_usd, at write time, with the rates that were in force
+// (a row it could not price, or one written before the switch, carries no split — see Accountant).
 //
 // So both halves of the question — "what would the cold rewrites have cost uncompacted" and "the
 // warm reads are cheaper too" — are already per-request columns, attributed to summarize by name.
 // This file SCOPES them into episodes and SPLITS them by the cache state of the turn that earned
-// them. It introduces no new pricing, which is the reason it can be trusted: a second pricing path
-// would be a second thing to keep in agreement with Event.repeatRate.
+// them. It introduces no new pricing, which is the reason it can be trusted.
 //
 // # Two rulers, and which one each half uses
 //
@@ -101,29 +96,31 @@ type compactRow struct {
 	// of the same content by ~12% at the transcript sizes compaction happens at — issue #240.
 	// Conservative for a savings figure, and stated in the panel's assumptions.
 	SavedGross int64
-	// SavedUSD is summarize's share of this request's baseline delta: the credit this turn earns.
-	// The dataset loader prices it through Event.ComponentSavedUSD, the path the legacy
-	// write-time rules stored it with, so a row written before the first-removal rule changed is valued like a new one.
-	// Zero means summarize did nothing priceable on this turn (or the row predates the column).
+	// SavedUSD is summarize's share of this request's baseline delta: the credit this turn earns,
+	// as the accountant library priced it at write time (see Accountant). Zero means summarize did
+	// nothing priceable on this turn, or the request fell back, or the row predates the switch and
+	// carries no stored figure.
 	SavedUSD float64
 	// FirstUSD is the part of SavedUSD that is a FIRST removal: the unique tokens, priced at the rate
-	// the turn before paid for them (Event.uniqueRate). Zero for a replay, and for a row that was not
-	// re-priced. On the async path the unique part reaches the table on the turn that replays the
-	// checkpoint, one turn after the turn that commissioned it, so this is the row-level fact the
-	// first removal is read from, not the event name.
+	// the turn before paid for them. Zero for a replay, and for a row whose split is unknown (not
+	// accountant-priced). On the async path the unique part reaches the table on the turn that
+	// replays the checkpoint, one turn after the turn that commissioned it, so this is the row-level
+	// fact the first removal is read from, not the event name.
 	FirstUSD float64
 	// StoredUSD is request_components.saved_usd as the row was written. The ledger compares it
 	// with what is counted, so the headline can be corrected by the difference.
 	StoredUSD float64
-	// FreshInput and SavedUnique are the stored inputs the first removal is priced from again.
+	// FreshInput and SavedUnique are the stored tokens behind the removal (not re-priced: see Accountant).
 	FreshInput, SavedUnique int64
 	// Events is summarize's Report.Events for this request, as stored JSON. It says whether this
 	// turn PAID for a summary or replayed one, which is what identifies an episode's t0.
 	Events string
 	// Acted is the stored flag: summarize removed tokens on this turn. True on a replay too.
 	Acted bool
-	// Accountant is true when the accountant library priced the row: SavedUSD is its figure and
-	// storedFirstUSD its first-removal part, and no read-time formula re-prices it (rePriceRow).
+	// Accountant is true when the accountant library priced the row (priced_by = 'accountant'):
+	// SavedUSD is its figure and storedFirstUSD its first-removal part (rePriceRow). A row it did
+	// not price (priced_by 'none' or '', context-guru#1123) keeps whatever SavedUSD it already
+	// carries but FirstUSD stays 0: its split is unknown, and is no longer valued at read time.
 	Accountant     bool
 	storedFirstUSD float64
 }
@@ -764,8 +761,8 @@ func conversationEpisodes(conv []compactRow, w int, p kvcache.Pricing, spanFrac 
 				// An earlier version gave t0 no credit, because the dashboard priced it at the
 				// cache-WRITE rate for content the turn before had READ from cache: $2.945 against a
 				// real saving of about $0.14. That was a pricing bug, not a reason to hide the turn.
-				// Event.uniqueRate now prices a summary's removal as a read when the entry was live,
-				// and the headline credits this turn, so this view must too or the two disagree.
+				// The accountant library now prices a summary's removal as a read when the entry was
+				// live, and the headline credits this turn, so this view must too or the two disagree.
 				if !credited {
 					creditOpening(cur, led, r)
 				}
@@ -852,12 +849,13 @@ func chargeRowCosts(e *CompactionEpisode, r compactRow, p kvcache.Pricing, opens
 //
 // # The amount is the ledger's, not a price of its own
 //
-// r.SavedUSD is Event.ComponentSavedUSD: the first removal at uniqueRate, the re-sent remainder
-// at repeatRate, both with the tokenizer correction (#240). This function used to re-price the
-// quantity itself (SavedGross at a rate picked from the verdict), so the episode view had a
-// pricing path of its own. It could disagree with repeatRate, and did: the headline and this view
-// priced the same turn two ways. Now the verdict only decides WHICH BUCKET the one figure lands
-// in, and whether it counts.
+// r.SavedUSD is the accountant library's own figure (see Accountant), already priced at write
+// time. This function used to re-price the quantity itself (SavedGross at a rate picked from the
+// verdict), so the episode view had a pricing path of its own. It could disagree with the write
+// path, and did: the headline and this view priced the same turn two ways. Now the verdict only
+// decides WHICH BUCKET the one figure lands in, and whether it counts — and a row whose first
+// removal is unknown (FirstUSD 0: not accountant-priced) has its whole credit fall into that
+// bucket, never split by a guess.
 //
 // # Which buckets count
 //
@@ -1237,7 +1235,7 @@ func compactEpisodeSelectFor(components []string) string {
 		acted = append(acted, "COALESCE("+al+".acted, 0)")
 		unique = append(unique, "COALESCE("+al+".saved_unique, 0)")
 		first = append(first, "COALESCE("+al+".saved_first_usd, 0)")
-		acc = append(acc, "COALESCE("+al+".priced_by <> '', 0)")
+		acc = append(acc, "COALESCE("+al+".priced_by = '"+PricedByAccountant+"', 0)")
 	}
 	if len(joins) == 0 {
 		return "" // no valid component: the caller reads nothing
@@ -1269,8 +1267,8 @@ func summarizeSessionsOnly() string {
 // rePriceFn resolves a model's rates for the read-time pricing of a stored row.
 type rePriceFn func(model string) (modelinfo.Price, bool)
 
-// compactEpisodeDataset reads the ordered rows one filter selects. price, when set, values each
-// summarize first removal again through Event.ComponentSavedUSD (see rePriceRow).
+// compactEpisodeDataset reads the ordered rows one filter selects. price is kept for callers'
+// convenience (rePriceRow no longer uses it: see its doc for why).
 func (d *DB) compactEpisodeDataset(f Filter, price rePriceFn, summarizeOnly bool, components []string) ([]compactRow, error) {
 	if components == nil {
 		components = SummarizerComponents
@@ -1302,7 +1300,6 @@ func (d *DB) compactEpisodeDataset(f Filter, price rePriceFn, summarizeOnly bool
 		r.Acted = acted != 0
 		r.StoredUSD = r.SavedUSD
 		rePriceRow(&r, price)
-		apportionFirst(&r)
 		out = append(out, r)
 	}
 	return out, rows.Err()

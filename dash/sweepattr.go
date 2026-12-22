@@ -13,10 +13,10 @@ import (
 
 // THE SWEEP'S LEDGER (#404 PR C, points 7 and 9).
 //
-// WHAT THE CREDIT IS. extract_llm_sweep's stored saved_usd already follows point 9, because it is
-// priced by the same rule as every component (Event.ComponentSavedUSD): the tokens a cold apply
-// removes are NEW content keys, so they are priced at the cache-write rate (1.25 x the input price),
-// and every later request replays the same bytes, so they are priced at the tier that request paid.
+// WHAT THE CREDIT IS. extract_llm_sweep's stored saved_usd already follows point 9, because the
+// accountant library prices it like every component: the tokens a cold apply removes are NEW
+// content keys, so they are priced at the cache-write rate (1.25 x the input price), and every
+// later request replays the same bytes, so they are priced at the tier that request paid.
 // This file does not re-price the credit. It reads what sits beside it and takes from it:
 //
 //   - THE EXPANDS. A sweep drop the agent asked back for is content that came back into the prompt.

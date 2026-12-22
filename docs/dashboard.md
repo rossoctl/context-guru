@@ -314,9 +314,13 @@ Limits:
   (`implausible_size`). The library measures the client messages itself. The bound counts message tokens, so it leaves out the tokens of tool
   declarations (removed or rewritten).
 - The cost and the provider's cache saving are not the library's.
-- Rows stored before the switch (`priced_by` empty) keep their legacy figures. The Components tab,
-  the summarize ledger and the replay cap value those rows with the legacy rule at read time, and
-  sum the stored split on the rows the library priced. A window that spans the switch mixes the two.
+- Rows stored before the switch (`priced_by` empty) keep whatever dollar figure they were written
+  with, but no first-removal/replay split: the Components tab, the summarize ledger and the replay
+  cap no longer value such a row at read time (context-guru#1123). They sum only the stored split
+  on the rows the library priced (`priced_by = 'accountant'`); a pre-switch row's own saving is
+  reported as unknown, not zero, and the replay cap drops it from its credit entirely. These rows
+  are old enough now (the switch predates this by months on a live deployment) that read-time
+  support for them was removed rather than replaced.
 - The replay cap works in epochs (#940). A close ends the replay credit of the removals made before it.
   A removal first made after a close earns credit until the next close. There are two kinds of close:
   - A real client compaction. Both worlds pay for it, so there is no one-time credit. The close is on

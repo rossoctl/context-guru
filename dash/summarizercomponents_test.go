@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/rossoctl/context-guru/components/offload"
-	"github.com/rossoctl/context-guru/internal/tokens"
 )
 
 // The medium, high and xhigh presets run cache_aware_summarizer, and its rows carry that name. Every
@@ -49,16 +48,26 @@ func asComponent(e *Event, name string) *Event {
 }
 
 func TestEveryNamedSummarizerGoesThroughTheLedgerAndCostAttribution(t *testing.T) {
-	bf, _ := tokens.BilledDeltaFactor("m1")
 	for _, name := range namedSummarizers {
 		t.Run(name, func(t *testing.T) {
 			db := openTestDB(t)
-			const stored1, storedReplay = 1000 * 1.25e-6, 1000 * 1e-7
+			const first1, storedReplay = 1000 * 1e-7, 1000 * 1e-7
 			reused := map[string]int{offload.EventReusedCheckpoint: 1}
-			mk := func(ts int64, before int, fresh int64, gross, unique int, stored float64, ev map[string]int) *Event {
-				return asComponent(summarizeEvent(ts, before, "s", fresh, 50_000, CacheHit, gross, unique, stored, ev), name)
+			// Priced by the accountant library (its own stored split is read as is, never
+			// re-priced — context-guru#1123): the first removal at the already-correct read rate,
+			// since the previous turn's entry was live.
+			mk := func(ts int64, before int, fresh int64, gross, unique int, usd float64, ev map[string]int) *Event {
+				e := asComponent(summarizeEvent(ts, before, "s", fresh, 50_000, CacheHit, gross, unique, usd, ev), name)
+				c := &e.Components[0]
+				c.PricedBy = PricedByAccountant
+				if unique > 0 {
+					c.SavedFirstUSD = usd
+				} else {
+					c.SavedReplayUSD = usd
+				}
+				return e
 			}
-			a := mk(DayMs+1, 300_000, 1_000, 1000, 1000, stored1, map[string]int{offload.EventFreshSummary: 1})
+			a := mk(DayMs+1, 300_000, 1_000, 1000, 1000, first1, map[string]int{offload.EventFreshSummary: 1})
 			a.CGLLMCostUSD = 0.40
 			if err := db.insertBatch([]*Event{
 				a,
@@ -76,7 +85,7 @@ func TestEveryNamedSummarizerGoesThroughTheLedgerAndCostAttribution(t *testing.T
 			if l == nil {
 				t.Fatalf("no ledger for %s: it is not on SummarizerComponents", name)
 			}
-			nearEq(t, "first removal", l.FirstRemovalUSD, 1000*1e-7*bf)
+			nearEq(t, "first removal", l.FirstRemovalUSD, first1)
 			nearEq(t, "replay", l.ReplayUSD, 2*storedReplay)
 			nearEq(t, "past span", l.PastSpanUSD, storedReplay)
 			for _, other := range namedSummarizers {

@@ -334,16 +334,21 @@ func TestAdaptMovesPrefersTheCurrentShape(t *testing.T) {
 }
 
 // The capture cap hides the newest blocks of a long session, which is where an offloader acts.
-// The product booked that saving in request_components; an arm dropping the component must be
-// charged what the replay could not see of it.
+// The product booked that saving in request_components, priced by the accountant library; an arm
+// dropping the component must be charged what the replay could not see of it, from that stored
+// figure — not re-derived from tokens (context-guru#1123 removed that read-time formula, which
+// used to run over exactly this kind of row when it had no priced_by at all).
 func TestAdaptChargesDroppingAComponentForTheSavingTheReplayCannotSee(t *testing.T) {
 	blocks := map[string]string{"messages.1.content.0.content": prettyJSON()}
 	db := adaptFixtureDB(t, "acct", map[string][]adaptFixtureReq{"s1": {
 		{ts: 1_000_000, fresh: 10, write: 5000, blocks: blocks},
 	}})
-	// Booked in tokens; the stored dollars are deliberately wrong, to show they are not read.
-	if _, err := db.sql.Exec(`INSERT INTO request_components(request_id, component, saved_gross, saved_unique, saved_usd)
-		SELECT id, 'dedup', 100000, 100000, 99 FROM requests`); err != nil {
+	factor, _ := tokens.BilledDeltaFactor("m")
+	want := 100000 * adaptTestPrice.CacheWrite * factor // the unique part, first written as tail
+	// Booked in tokens AND priced by the accountant library: the stored dollar figure is what
+	// must be read, not recomputed from the token counts that sit beside it.
+	if _, err := db.sql.Exec(`INSERT INTO request_components(request_id, component, saved_gross, saved_unique, saved_usd, saved_first_usd, priced_by)
+		SELECT id, 'dedup', 100000, 100000, ?, ?, ? FROM requests`, want, want, PricedByAccountant); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := db.AdaptCompaction(context.Background(), Filter{Tenant: "acct"},
@@ -351,8 +356,6 @@ func TestAdaptChargesDroppingAComponentForTheSavingTheReplayCannotSee(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	factor, _ := tokens.BilledDeltaFactor("m")
-	want := 100000 * adaptTestPrice.CacheWrite * factor // the unique part, first written as tail
 	if len(rep.Measured) != 2 || rep.Measured[1].Component != "dedup" || math.Abs(rep.Measured[1].MeasuredUSD-want) > 1e-12 {
 		t.Fatalf("measured %+v, want dedup %g", rep.Measured, want)
 	}
@@ -363,6 +366,30 @@ func TestAdaptChargesDroppingAComponentForTheSavingTheReplayCannotSee(t *testing
 	}
 	if rep.Recommendation != nil && !adaptOpt(t, rep, rep.Best).spec.has("dedup") {
 		t.Fatalf("recommended dropping dedup: %+v", rep.Recommendation)
+	}
+}
+
+// context-guru#1123: a row written before the accountant switch (priced_by ”) now contributes
+// NOTHING to Observed/Measured, the same as a fallback ('none') row always did — it used to be
+// re-priced from its own tokens at the replay's rates; that read-time formula is gone, not
+// replaced.
+func TestALegacyUnpricedComponentContributesNothingObserved(t *testing.T) {
+	blocks := map[string]string{"messages.1.content.0.content": prettyJSON()}
+	db := adaptFixtureDB(t, "acct", map[string][]adaptFixtureReq{"s1": {
+		{ts: 1_000_000, fresh: 10, write: 5000, blocks: blocks},
+	}})
+	// Booked in tokens, no priced_by at all: a genuine pre-accountant-switch row.
+	if _, err := db.sql.Exec(`INSERT INTO request_components(request_id, component, saved_gross, saved_unique, saved_usd)
+		SELECT id, 'dedup', 100000, 100000, 42 FROM requests`); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := db.AdaptCompaction(context.Background(), Filter{Tenant: "acct"},
+		staticTable{"m": adaptTestPrice}, "pipeline: [format, dedup, toolfilter]\n", defaultAdaptDocForTest, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Measured) != 2 || rep.Measured[1].Component != "dedup" || rep.Measured[1].MeasuredUSD != 0 {
+		t.Fatalf("measured %+v, want dedup 0 (a legacy row with no priced_by is not valued)", rep.Measured)
 	}
 }
 
@@ -654,8 +681,16 @@ func formattedHistory(t *testing.T, bookScale int64) *DB {
 		{ts: 1_060_000, fresh: 10, read: 5000, write: 50, blocks: blocks, sent: after},
 	}})
 	d := int64(before-after) * bookScale
-	if _, err := db.sql.Exec(`INSERT INTO request_components(request_id, component, saved_gross, saved_unique)
-		SELECT id, 'format', ?, CASE WHEN ts = 1000000 THEN ? ELSE 0 END FROM requests`, d, d); err != nil {
+	// Priced as the accountant library would: the first turn's removal is new content (tier
+	// write), the second turn's is a replay (tier read, from that turn's own cache_read).
+	first, replay := float64(d)*bigPrice.CacheWrite, float64(d)*bigPrice.CacheRead
+	if _, err := db.sql.Exec(`INSERT INTO request_components(request_id, component, saved_gross, saved_unique, saved_usd, saved_first_usd, saved_replay_usd, priced_by)
+		SELECT id, 'format', ?, CASE WHEN ts = 1000000 THEN ? ELSE 0 END,
+			CASE WHEN ts = 1000000 THEN ? ELSE ? END,
+			CASE WHEN ts = 1000000 THEN ? ELSE 0 END,
+			CASE WHEN ts = 1000000 THEN 0 ELSE ? END,
+			?
+		FROM requests`, d, d, first, replay, first, replay, PricedByAccountant); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -831,9 +866,11 @@ func TestSaveMoreOffersThePresetWithoutTheAccountsOverrides(t *testing.T) {
 	}
 }
 
-// The adapt report's "savings to date" is what the rows booked. A row the library priced contributes
-// its stored dollars, not a re-pricing of its tokens; a fallback row booked nothing and contributes
-// nothing; a row from before the switch is re-priced from its tokens.
+// The adapt report's "savings to date" is what the rows booked. A row the library priced
+// contributes its stored dollars, not a re-pricing of its tokens. A fallback row booked nothing and
+// contributes nothing. context-guru#1123: a row from before the accountant switch (priced_by ”)
+// used to be re-priced from its own tokens; that read-time formula is gone now, not replaced, so
+// such a row contributes nothing too — the same treatment as a fallback.
 func TestAdaptObservedFollowsWhatTheRowsBooked(t *testing.T) {
 	text := prettyJSON()
 	blocks := map[string]string{"messages.1.content.0.content": text}
@@ -842,13 +879,12 @@ func TestAdaptObservedFollowsWhatTheRowsBooked(t *testing.T) {
 		{ts: 1_060_000, fresh: 10, read: 5000, write: 50, blocks: blocks},
 		{ts: 1_120_000, fresh: 10, read: 5050, write: 50, blocks: blocks},
 	}})
-	// Request 1 was priced by the library at $0.5 (its tokens would re-price to something else),
-	// request 2 fell back, request 3 predates the switch.
+	// Request 1 was priced by the library at $0.5, request 2 fell back, request 3 predates the switch.
 	for _, r := range []struct {
 		ts       int64
 		usd      float64
 		pricedBy string
-	}{{1_000_000, 0.5, PricedByAccountant}, {1_060_000, 0, PricedByNone}, {1_120_000, 0, ""}} {
+	}{{1_000_000, 0.5, PricedByAccountant}, {1_060_000, 0, PricedByNone}, {1_120_000, 0.3, ""}} {
 		if _, err := db.sql.Exec(`INSERT INTO request_components(request_id, component, saved_gross, saved_unique, saved_usd, priced_by)
 			SELECT id, 'format', 4000, 4000, ?, ? FROM requests WHERE ts = ?`, r.usd, r.pricedBy, r.ts); err != nil {
 			t.Fatal(err)
@@ -858,10 +894,8 @@ func TestAdaptObservedFollowsWhatTheRowsBooked(t *testing.T) {
 	if _, err := db.adaptDataset(context.Background(), Filter{Tenant: "acct"}, staticTable{"m": adaptTestPrice}, cov); err != nil {
 		t.Fatal(err)
 	}
-	// The pre-switch row re-prices 4000 tokens at the rate that turn paid: strictly positive, and far
-	// below the $0.5 the library booked, so the sum tells the three rows apart.
-	legacy := cov.ObservedUSD - 0.5
-	if legacy <= 0 || legacy >= 0.5 {
-		t.Fatalf("ObservedUSD %v: want 0.5 (library row) + a small re-priced legacy row + 0 (fallback row)", cov.ObservedUSD)
-	}
+	// Exactly the library row's $0.5: the fallback contributes 0 (it always did), and the pre-switch
+	// row's real $0.3 — never read before this change either, but now for a different reason: no
+	// read-time formula runs over it at all, accountant-priced or not.
+	nearEq(t, "observed", cov.ObservedUSD, 0.5)
 }

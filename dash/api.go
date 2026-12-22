@@ -1699,21 +1699,20 @@ func (a *API) components(w http.ResponseWriter, r *http.Request) {
 			<-repDone
 			return nil, err
 		}
-		// Value the rows whose saved_usd predates the column, into their own field. Without this
-		// the most-read tab in the dashboard reports $0.00 for every component over all history
-		// that predates the last restart — measured, 6 populated rows out of 100,579.
+		// Both read-time valuations: the decomposition splits every accountant-priced row into its
+		// first-removal and replay halves so the two opposite-signed verdicts can be shown
+		// together; the estimate counts, per component, the rows whose saving is unknown rather
+		// than zero (a fallback, or a row written before the accountant switch — context-guru#1123)
+		// so the column reads n/a instead of a confident $0. Both are re-groupings of what was just
+		// read, so neither touches the database.
 		if a.pricer != nil {
-			// Both read-time valuations: the estimate fills history that predates the saved_usd
-			// column, the decomposition splits every priced row into its first-removal and replay
-			// halves so the two opposite-signed verdicts can be shown together. Both are
-			// re-groupings of what was just read, so neither touches the database.
 			if err := decomposeFromGroups(groups, a.pricer, rows); err != nil {
 				repCancel()
 				<-repDone
 				return nil, err
 			}
-			if err := estimateFromGroups(groups, a.pricer, rows); err != nil {
-				slog.Warn("context-guru: component saved_usd estimate failed; pre-column rows read $0.00",
+			if err := estimateFromGroups(groups, rows); err != nil {
+				slog.Warn("context-guru: component saved_usd unpriced-rows count failed",
 					"err", err)
 			}
 			// summarize's credit, put through the attribution rule: nothing past its span, and the

@@ -6,36 +6,31 @@ import (
 
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
-	"github.com/rossoctl/context-guru/internal/tokens"
 )
 
-// rePriceRow is the read-time twin of the legacy write path (legacyPrice): a row stored under the
-// old rule reads like a row written under the newer one. An accountant row is never re-priced.
-func TestRePriceRowMatchesWhatPriceWouldHaveStored(t *testing.T) {
+// rePriceRow sets a row's first-removal part from the accountant library's own stored split.
+// context-guru#1123: a row it did not price (priced_by ” or 'none') used to be re-split by a
+// read-time formula over its own tokens when priced_by was ”; that is gone now, not replaced, so
+// such a row's SavedUSD stands exactly as read and its FirstUSD stays 0 (unknown split).
+func TestRePriceRowOnlySetsFirstUSDForAnAccountantRow(t *testing.T) {
 	price := handPrice["m1"]
-	e := &Event{
-		Model: "m1", FreshInput: 10, CacheRead: 49_000, CacheWrite: 7_400,
-		CacheMissReason: CacheHit, TokenAccounting: AccountingComplete,
-		Components: []CompRow{{Component: SummarizerComponents[0], SavedGross: 589_000, SavedUnique: 589_000}},
-	}
-	legacyPrice(e, price)
-	r := compactRow{
+
+	// A legacy row with a real stored figure (priced_by ''): untouched. No split is invented.
+	legacy := compactRow{
 		Model: "m1", MissReason: CacheHit, FreshInput: 10, CacheRead: 49_000, CacheWrite: 7_400,
 		SavedGross: 589_000, SavedUnique: 589_000,
-		// What the old rule stored: the whole removal at the write rate.
 		SavedUSD: 589_000 * price.CacheWrite, StoredUSD: 589_000 * price.CacheWrite,
 	}
-	rePriceRow(&r, func(string) (modelinfo.Price, bool) { return price, true })
-	nearEq(t, "re-priced", r.SavedUSD, e.Components[0].SavedUSD)
-	if r.SavedUSD >= r.StoredUSD {
-		t.Errorf("re-priced %v is not below the stored %v: a read is cheaper than a write", r.SavedUSD, r.StoredUSD)
+	rePriceRow(&legacy, func(string) (modelinfo.Price, bool) { return price, true })
+	if legacy.SavedUSD != 589_000*price.CacheWrite || legacy.FirstUSD != 0 {
+		t.Errorf("a legacy row was modified: saved %v first %v", legacy.SavedUSD, legacy.FirstUSD)
 	}
 
-	// A pure replay (no unique part) keeps its stored figure, and so its historical rates.
+	// A pure replay with no priced_by: also untouched.
 	replay := compactRow{Model: "m1", MissReason: CacheHit, SavedGross: 1000, SavedUSD: 0.5, StoredUSD: 0.5}
 	rePriceRow(&replay, func(string) (modelinfo.Price, bool) { return price, true })
-	if replay.SavedUSD != 0.5 {
-		t.Errorf("a replay row was re-priced: %v", replay.SavedUSD)
+	if replay.SavedUSD != 0.5 || replay.FirstUSD != 0 {
+		t.Errorf("a replay row was modified: saved %v first %v", replay.SavedUSD, replay.FirstUSD)
 	}
 
 	// A row the accountant library priced keeps its figure and its stored first-removal part.
@@ -68,25 +63,34 @@ func summarizeEvent(ts int64, before int, session string, fresh, read int64, rea
 	return e
 }
 
-// The ledger through SQL: the first removal is re-priced, replay inside the span counts, and
-// credit after the span closed is handed back.
+// The ledger through SQL: the accountant library's own stored first-removal part is read as is
+// (never re-priced — context-guru#1123 removed the read-time formula that used to correct a
+// write-rate-priced row down to the read rate), replay inside the span counts, and credit after
+// the span closed is handed back.
 func TestSummarizeLedgerCapsCreditAtTheSpanAndRePricesTheFirstRemoval(t *testing.T) {
 	db := openTestDB(t)
-	const stored1, storedReplay = 1000 * 1.25e-6, 1000 * 1e-7
+	const first1, storedReplay = 1000 * 1e-7, 1000 * 1e-7
+	mk := func(ts int64, before int, fresh int64, gross, unique int, usd float64, ev map[string]int) *Event {
+		e := summarizeEvent(ts, before, "s", fresh, 50_000, CacheHit, gross, unique, usd, ev)
+		c := &e.Components[0]
+		c.PricedBy = PricedByAccountant
+		if unique > 0 {
+			c.SavedFirstUSD = usd
+		} else {
+			c.SavedReplayUSD = usd
+		}
+		return e
+	}
 	err := db.insertBatch([]*Event{
-		// t0: a summary. The old rule stored the whole removal at the write rate.
-		summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, CacheHit, 1000, 1000, stored1,
-			map[string]int{offload.EventFreshSummary: 1}),
-		summarizeEvent(DayMs+2, 310_000, "s", 10_000, 50_000, CacheHit, 1000, 0, storedReplay,
-			map[string]int{offload.EventReusedCheckpoint: 1}),
+		// t0: a summary, priced by the accountant library at the (already correct) read rate — the
+		// previous turn's entry was live, so the removal is a read, not a write.
+		mk(DayMs+1, 300_000, 1_000, 1000, 1000, first1, map[string]int{offload.EventFreshSummary: 1}),
+		mk(DayMs+2, 310_000, 10_000, 1000, 0, storedReplay, map[string]int{offload.EventReusedCheckpoint: 1}),
 		// 100k of new content: the span (ceiling 1.00 - fill 0.90 of a 1M window) closes here.
-		summarizeEvent(DayMs+3, 320_000, "s", 100_000, 50_000, CacheHit, 1000, 0, storedReplay,
-			map[string]int{offload.EventReusedCheckpoint: 1}),
+		mk(DayMs+3, 320_000, 100_000, 1000, 0, storedReplay, map[string]int{offload.EventReusedCheckpoint: 1}),
 		// After the span: not ours.
-		summarizeEvent(DayMs+4, 330_000, "s", 10, 50_000, CacheHit, 1000, 0, storedReplay,
-			map[string]int{offload.EventReusedCheckpoint: 1}),
-		summarizeEvent(DayMs+5, 340_000, "s", 10, 50_000, CacheHit, 1000, 0, storedReplay,
-			map[string]int{offload.EventReusedCheckpoint: 1}),
+		mk(DayMs+4, 330_000, 10, 1000, 0, storedReplay, map[string]int{offload.EventReusedCheckpoint: 1}),
+		mk(DayMs+5, 340_000, 10, 1000, 0, storedReplay, map[string]int{offload.EventReusedCheckpoint: 1}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -95,12 +99,11 @@ func TestSummarizeLedgerCapsCreditAtTheSpanAndRePricesTheFirstRemoval(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	bf, _ := tokens.BilledDeltaFactor("m1")
-	nearEq(t, "first removal", l.FirstRemovalUSD, 1000*1e-7*bf)
+	nearEq(t, "first removal", l.FirstRemovalUSD, first1)
 	nearEq(t, "replay", l.ReplayUSD, 2*storedReplay)
 	nearEq(t, "past span", l.PastSpanUSD, 2*storedReplay)
-	nearEq(t, "stored", l.StoredUSD, stored1+4*storedReplay)
-	nearEq(t, "delta", l.DeltaUSD(), 1000*1e-7*bf+2*storedReplay-stored1-4*storedReplay)
+	nearEq(t, "stored", l.StoredUSD, first1+4*storedReplay)
+	nearEq(t, "delta", l.DeltaUSD(), first1+2*storedReplay-first1-4*storedReplay)
 	if l.DeltaUSD() >= 0 {
 		t.Errorf("delta = %v, want negative: the stored credit over-states this session", l.DeltaUSD())
 	}

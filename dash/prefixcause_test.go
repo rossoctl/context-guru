@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
@@ -485,19 +484,6 @@ func TestTTLTierSurvivesAReadOnlyTurn(t *testing.T) {
 	f.SystemHash = "s2"
 	if got := ttlTurn(r, t0+30*min, f, 0, 400_000, 400_000).CacheMissReason; got != CachePrefixChange {
 		t.Errorf("reason = %q, want %q", got, CachePrefixChange)
-	}
-}
-
-func TestSummarizerOnA1hThreadMissIsPricedAtTheRead(t *testing.T) {
-	const t0 = int64(1_700_000_000_000)
-	r := newFactsRecorder()
-	ttlTurn(r, t0, base(), 0, 400_000, 400_000)
-	f := base()
-	f.SystemHash = "s2"
-	e := ttlTurn(r, t0+20*60_000, f, 0, 400_000, 400_000)
-	p := modelinfo.Price{CacheRead: 1, CacheWrite: 10}
-	if got := e.uniqueRate(p, SummarizerComponents[0]); got != p.CacheRead {
-		t.Errorf("summarizer rate = %v, want the read rate %v", got, p.CacheRead)
 	}
 }
 

@@ -532,37 +532,28 @@ func TestPrefixChangeCostIsAnObservationNotADebt(t *testing.T) {
 	}
 }
 
-// TestPreColumnComponentRowsAreValuedNotZeroed is the fix for the loudest complaint this
-// dashboard has had: "I don't see numbers that represent our value".
+// TestPreColumnComponentRowsAreCountedUnpricedNotEstimated is context-guru#1123's behavior change,
+// the other side of what TestPreColumnComponentRowsAreValuedNotZeroed used to pin.
 //
-// request_components.saved_usd is an additive column. It arrived with a restart, so every row
-// written before that restart reads exactly 0.00 — measured on production, 6 populated rows of
-// 100,579, which made the most-read tab report $0.00 for `format` over 483,697 tokens removed
-// and a flat −$17.48 for extract_llm (its whole spend against six rows of its saving). The
-// write path was never broken; there was simply no read-time fallback, unlike the one
-// split_stable_tokens already had.
-//
-// The estimate is only legitimate if it is the SAME arithmetic as the write path over the same
-// inputs, so that is what this asserts: price an event, keep the figures, blank the column the
-// way history has it blanked, and require the read path to reproduce them to the cent. It runs
-// over all three billing tiers, because the whole subtlety is that a replayed reduction is
-// worth the tier the request actually paid.
-func TestPreColumnComponentRowsAreValuedNotZeroed(t *testing.T) {
+// request_components.saved_usd is an additive column. A row written before it shipped — the same
+// rows as a row written before the accountant switch, priced_by ” — reads exactly 0.00 on it. This
+// dashboard used to reproduce a dollar figure for such a row at read time, from its own tokens and
+// a formula matching the write path (Event.ComponentSavedUSD). The product decision is that these
+// rows are old enough now (months, on the real deployment this was measured against) that read-time
+// support for them is dropped rather than replaced: the column must report the honest "we cannot
+// say" (SavedUSDUnpricedRows), not invent a figure, however faithfully computed.
+func TestPreColumnComponentRowsAreCountedUnpricedNotEstimated(t *testing.T) {
 	for _, tc := range tierCases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)
 			e := perComponentEvent(tc.read, tc.write, tc.fresh)
-			legacyPrice(e, ibmOpus) // history: written by the legacy rule, before the accountant library
+			e.Price(ibmOpus, true) // priced_by stays '': no accountant override, just like real pre-switch history
 			if err := db.insertBatch([]*Event{e}); err != nil {
 				t.Fatal(err)
 			}
-			want := map[string]float64{}
+			removedSomething := map[string]bool{}
 			for _, c := range e.Components {
-				want[c.Component] = c.SavedUSD
-			}
-			// Exactly how history looks: the rows are there, the column is not.
-			if _, err := db.sql.Exec(`UPDATE request_components SET saved_usd = 0`); err != nil {
-				t.Fatal(err)
+				removedSomething[c.Component] = c.SavedGross > 0
 			}
 			rows, err := db.Components(Filter{})
 			if err != nil {
@@ -570,36 +561,24 @@ func TestPreColumnComponentRowsAreValuedNotZeroed(t *testing.T) {
 			}
 			for _, r := range rows {
 				if r.SavedUSD != 0 {
-					t.Fatalf("%s: stored figure survived the blanking", r.Component)
+					t.Fatalf("%s: stored saved_usd is nonzero; the fixture must leave it unpriced", r.Component)
 				}
 			}
 			if err := db.EstimateComponentSavedUSD(Filter{}, staticPricer{ibmOpus}, rows); err != nil {
 				t.Fatal(err)
 			}
 			for _, r := range rows {
-				// A component that removed nothing is worth $0, and must be left at $0 with
-				// no estimated rows behind it: a valuation that invents value for an inert
-				// component is the failure mode this whole change has to avoid.
-				if want[r.Component] == 0 {
-					if r.SavedUSDEstimated != 0 || r.SavedUSDEstimatedRows != 0 {
-						t.Errorf("%s removed nothing and was valued at %.10f over %d rows",
-							r.Component, r.SavedUSDEstimated, r.SavedUSDEstimatedRows)
+				if r.SavedUSDEstimated != 0 || r.SavedUSDEstimatedRows != 0 {
+					t.Errorf("%s: estimated %.10f over %d rows; the read-time estimate is gone, not replaced",
+						r.Component, r.SavedUSDEstimated, r.SavedUSDEstimatedRows)
+				}
+				if removedSomething[r.Component] {
+					if r.SavedUSDUnpricedRows != 1 {
+						t.Errorf("%s removed content with no stored figure: unpriced rows = %d, want 1",
+							r.Component, r.SavedUSDUnpricedRows)
 					}
-					continue
-				}
-				if math.Abs(r.SavedUSDEstimated-want[r.Component]) > 1e-12 {
-					t.Errorf("%s valued on read at %.10f, want the write path's %.10f — the "+
-						"estimate is only defensible while it is the same arithmetic",
-						r.Component, r.SavedUSDEstimated, want[r.Component])
-				}
-				if r.SavedUSDEstimatedRows != 1 {
-					t.Errorf("%s: %d rows behind the estimate, want 1", r.Component, r.SavedUSDEstimatedRows)
-				}
-				// The verdict has to move with it, or the tab still judges a component's
-				// whole spend against a saving of zero.
-				if wantNet := r.SavedUSD + r.SavedUSDEstimated - r.LLMCostUSD; math.Abs(r.NetUSDWithEstimate-wantNet) > 1e-12 {
-					t.Errorf("%s net_usd_with_estimate = %.10f, want %.10f",
-						r.Component, r.NetUSDWithEstimate, wantNet)
+				} else if r.SavedUSDUnpricedRows != 0 {
+					t.Errorf("%s removed nothing; it must not count as unpriced: %d", r.Component, r.SavedUSDUnpricedRows)
 				}
 			}
 		})

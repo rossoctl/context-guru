@@ -710,7 +710,7 @@ func TestTheQueryFeedsTheWalkAClosedEpisode(t *testing.T) {
 	t0.CGLLMCostUSD = 0.05
 	t0.Components = []CompRow{{
 		Component: "summarize", Kind: "offload", Acted: true, Mutated: true,
-		SavedGross: 200_000, SavedUnique: 200_000, SavedUSD: 2.5,
+		SavedGross: 200_000, SavedUnique: 200_000, SavedUSD: 2.5, SavedFirstUSD: 2.5, PricedBy: PricedByAccountant,
 		Events: map[string]int{offload.EventFreshSummary: 1},
 	}}
 
@@ -719,7 +719,7 @@ func TestTheQueryFeedsTheWalkAClosedEpisode(t *testing.T) {
 	t1.CacheMissReason = CacheTTLExpiry
 	t1.Components = []CompRow{{
 		Component: "summarize", Kind: "offload", Acted: true, Mutated: true,
-		SavedGross: 200_000, SavedUnique: 0, SavedUSD: 1.5,
+		SavedGross: 200_000, SavedUnique: 0, SavedUSD: 1.5, SavedReplayUSD: 1.5, PricedBy: PricedByAccountant,
 		Events: map[string]int{offload.EventReusedCheckpoint: 1},
 	}}
 

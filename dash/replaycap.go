@@ -62,9 +62,9 @@ import (
 //   - It does not subtract the turns where our trimmed transcript is larger than the baseline's
 //     summary. It can over-count on those turns.
 //   - S is an estimate (assumedSummaryTokens), as is C. The ledger says so (SummaryAssumed).
-//   - It keeps the stored figure for turns it counts. The first-removal-as-read rule of summarize
-//     (Event.uniqueRate) does not apply here: extract_llm fires on cold turns, where the
-//     uncompacted prefix would have been re-written, so the write rate is the right one.
+//   - It keeps the stored figure for turns it counts. Summarize's own first-removal-as-read rule
+//     does not apply here: extract_llm fires on cold turns, where the uncompacted prefix would
+//     have been re-written, so the write rate is the right one.
 //   - It sees only the rows the filter selects. A window that starts mid-session cannot know of
 //     a close before it.
 
@@ -186,16 +186,15 @@ func (l *ReplayLedger) comp(name string) *ComponentLedger {
 	return c
 }
 
-// compCredit is one component's stored credit on one request.
+// compCredit is one component's stored credit on one request. capSelect's join already restricts
+// every credit row to one the accountant library priced (priced_by = 'accountant'), so storedFirst
+// is always its real first-removal part and FirstUSD is always set from it, never re-split.
 type compCredit struct {
-	Component string
-	Gross     int64
-	Unique    int64
-	USD       float64
-	FirstUSD  float64
-	// Accountant marks a credit the accountant library priced: storedFirst is its first-removal
-	// part as stored, and no read-time formula splits it again (firstShare).
-	Accountant  bool
+	Component   string
+	Gross       int64
+	Unique      int64
+	USD         float64
+	FirstUSD    float64
 	storedFirst float64
 }
 
@@ -221,9 +220,6 @@ type capRow struct {
 	CPoint       int
 	CPointSource string
 	Credits      []compCredit
-	// What Event.ComponentSavedUSD needs to price the first-removal split.
-	reason             string
-	fresh, read, write int64
 	// factor is the provider's tokens for each host token this request removed, from its own ratio and the bytes its
 	// components removed (#1533). 0 when the row has none: the table's factor stands.
 	factor float64
@@ -467,38 +463,24 @@ func (l *ReplayLedger) addAvoided(model string, ceiling float64) { // its summar
 // capSelect streams every request of the scope with its credit rows (one output row per credit,
 // or one with NULLs). summarize has its own ledger. The join is by request id, so a session-scoped
 // call touches only that session's component rows.
+//
+// The join requires priced_by = 'accountant': a row the accountant library did not price books no
+// credit here, whether it is a fallback (priced_by 'none', saved_usd already 0 so this would exclude
+// it anyway) or a row written before the accountant switch (priced_by ”, context-guru#1123). Such a
+// row no longer gets read-time support — it used to be split into first-removal/replay by a formula
+// over its own tokens (firstShare/Event.ComponentSavedUSD), which is gone now, not replaced.
 const capSelect = `SELECT r.id, r.tenant_id, r.session_id, r.model, r.ts, r.bypassed, r.agent_compaction, r.tokens_before,
 		r.compaction_point, r.compaction_point_source, r.client_compaction,
 		r.tokens_after, r.fresh_input + r.cache_read + r.cache_write,
-		r.cache_miss_reason, r.fresh_input, r.cache_read, r.cache_write,
-		c.component, c.saved_gross, c.saved_unique, c.saved_usd, c.saved_first_usd, c.priced_by <> '',
+		c.component, c.saved_gross, c.saved_unique, c.saved_usd, c.saved_first_usd,
 		(SELECT SUM(x.saved_bytes) FROM request_components x WHERE x.request_id = r.id),
 		r.body_text_bytes, r.body_billed_tokens, r.ratio_capped
 	FROM requests r
 	LEFT JOIN request_components c ON c.request_id = r.id AND %c
 
-		AND c.saved_usd <> 0 AND c.saved_gross > 0
+		AND c.saved_usd <> 0 AND c.saved_gross > 0 AND c.priced_by = '` + PricedByAccountant + `'
 	WHERE %s
 	ORDER BY r.tenant_id, r.session_id, r.model, r.ts, r.id`
-
-// firstShare is the fraction of a row's credit that is a first removal: the unique part priced
-// through Event.ComponentSavedUSD against the whole, so the split follows the same pricing path
-// as the stored figure. Without a price it falls back to the token share.
-func firstShare(ev *Event, p modelinfo.Price, priced bool, comp string, gross, unique int64) float64 {
-	if unique <= 0 {
-		return 0
-	}
-	if unique > gross {
-		unique = gross // same clamp as ComponentSavedUSD
-	}
-	if priced {
-		whole := ev.ComponentSavedUSD(p, comp, int(gross), int(unique))
-		if whole > 0 {
-			return math.Min(ev.ComponentSavedUSD(p, comp, int(unique), int(unique))/whole, 1)
-		}
-	}
-	return float64(unique) / float64(gross)
-}
 
 // notSummarizerSQL excludes the summarizers (SummarizerComponents): they have their own ledger.
 func notSummarizerSQL() string {
@@ -541,23 +523,11 @@ func (d *DB) ReplayLedgerForCtx(ctx context.Context, f Filter, windows modelinfo
 	flush := func() {
 		for i := range buf {
 			r := &buf[i]
-			if len(r.Credits) == 0 {
-				continue
-			}
-			ev := Event{Model: r.Model, CacheMissReason: r.reason, FreshInput: r.fresh, CacheRead: r.read, CacheWrite: r.write}
-			ev.BilledTokenFactor, _ = tokens.LegacyFactor(r.Model)
-			var pr modelinfo.Price
-			priced := false
-			if price != nil {
-				pr, priced = price(r.Model)
-			}
+			// Every credit row capSelect returns is accountant-priced (its join condition), so
+			// its first-removal part is always the stored one.
 			for j := range r.Credits {
 				c := &r.Credits[j]
-				if c.Accountant {
-					c.FirstUSD = c.storedFirst
-					continue
-				}
-				c.FirstUSD = c.USD * firstShare(&ev, pr, priced, c.Component, c.Gross, c.Unique)
+				c.FirstUSD = c.storedFirst
 			}
 		}
 		walkCapSession(buf, window, operatorPoint(ctx, windows), out)
@@ -570,11 +540,10 @@ func (d *DB) ReplayLedgerForCtx(ctx context.Context, f Filter, windows modelinfo
 		var comp, verdict sql.NullString
 		var gross, unique sql.NullInt64
 		var usd, first sql.NullFloat64
-		var acc sql.NullBool
 		var savedBytes, textBytes, billedTok, capped sql.NullInt64
 		if err := rs.Scan(&id, &r.Tenant, &r.Session, &r.Model, &r.TS, &bypassed, &agentComp, &r.TokensBefore,
-			&r.CPoint, &r.CPointSource, &verdict, &r.TokensAfter, &r.Billed, &r.reason, &r.fresh, &r.read, &r.write,
-			&comp, &gross, &unique, &usd, &first, &acc, &savedBytes, &textBytes, &billedTok, &capped); err != nil {
+			&r.CPoint, &r.CPointSource, &verdict, &r.TokensAfter, &r.Billed,
+			&comp, &gross, &unique, &usd, &first, &savedBytes, &textBytes, &billedTok, &capped); err != nil {
 			return nil, err
 		}
 		if id != lastID {
@@ -604,7 +573,7 @@ func (d *DB) ReplayLedgerForCtx(ctx context.Context, f Filter, windows modelinfo
 		}
 		cur := &buf[len(buf)-1]
 		c := compCredit{Component: comp.String, Gross: gross.Int64, Unique: unique.Int64, USD: usd.Float64,
-			Accountant: acc.Bool, storedFirst: first.Float64}
+			storedFirst: first.Float64}
 		dup := false
 		for i := range cur.Credits { // request_components has no UNIQUE: keep the larger of duplicates
 			if cur.Credits[i].Component == c.Component {

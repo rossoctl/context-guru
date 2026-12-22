@@ -870,13 +870,13 @@ type ComponentRow struct {
 	// over turns IS the amortization: value realized turn by turn as a frozen reduction
 	// replays, not a projection from one turn.
 	SavedUSD float64 `json:"saved_usd"`
-	// SavedUSDEstimated is the same figure for rows written BEFORE saved_usd existed, valued
-	// on read from the tokens and tiers those rows do carry (DB.EstimateComponentSavedUSD).
-	// Kept apart from SavedUSD so a stored dollar and an estimated one are never added
-	// silently; the view adds them and says it did. EstimatedRows is how many component rows
-	// are behind it, UnpricedRows how many removed tokens but could not be valued at all
-	// (no rate for the model, or the request's own accounting was incomplete) — counted
-	// rather than valued at zero, because "unknown" and "worthless" are different claims.
+	// SavedUSDEstimated and SavedUSDEstimatedRows are always 0 now: context-guru#1123 removed the
+	// read-time estimate that used to fill them for a row written before the accountant switch
+	// (priced_by ''), with no replacement. The two fields stay for API stability.
+	// UnpricedRows is how many component rows removed tokens but could not be valued at all — a
+	// fallback, a row from before the switch, or one whose model has no rate, or whose request's
+	// accounting was incomplete — counted rather than valued at zero, because "unknown" and
+	// "worthless" are different claims (DB.EstimateComponentSavedUSD).
 	SavedUSDEstimated     float64 `json:"saved_usd_estimated"`
 	SavedUSDEstimatedRows int64   `json:"saved_usd_estimated_rows"`
 	SavedUSDUnpricedRows  int64   `json:"saved_usd_unpriced_rows"`
@@ -884,9 +884,9 @@ type ComponentRow struct {
 	// the view must render instead of a bare cost. Negative is a real outcome and is shown
 	// as one — a component underwater over the window says so here.
 	//
-	// NetUSDWithEstimate is the same verdict once the pre-column history is valued. It equals
-	// NetUSD exactly when nothing needed estimating, and it is the figure the view shows —
-	// judging extract_llm on its full spend against six rows of its saving is not a verdict.
+	// NetUSDWithEstimate equals NetUSD now that the read-time estimate it used to add
+	// (SavedUSDEstimated) is always 0 — context-guru#1123 removed it with no replacement. The
+	// field stays for API stability and because applySummarizeLedgerToRow still moves it.
 	NetUSD             float64 `json:"net_usd"`
 	NetUSDWithEstimate float64 `json:"net_usd_with_estimate"`
 	// The two halves the dollar figure above is made of, valued on read over every priced
@@ -909,11 +909,11 @@ type ComponentRow struct {
 	SavedUSDDecomposed   float64 `json:"saved_usd_decomposed"`
 	NetUSDFirstRemoval   float64 `json:"net_usd_first_removal"`
 	ReplayMultiple       float64 `json:"replay_multiple"`
-	// SavedUSDDecomposedStored is the decomposition restricted to rows that carry a STORED
-	// saved_usd. It is the only part of the figure above that cross-checks against anything:
-	// for a row with saved_usd = 0 the stored side comes from EstimateComponentSavedUSD, which
-	// runs the identical formula, so agreement is arithmetic. The UI prints the covered
-	// fraction rather than presenting the whole comparison as evidence.
+	// SavedUSDDecomposedStored is the decomposition restricted to rows the accountant library
+	// priced. Since context-guru#1123 that is also every row the decomposition values at all — a
+	// row it did not price (a fallback, or one from before the switch) contributes nothing to
+	// SavedUSDDecomposed either — so the two are now always equal. The UI prints the covered
+	// fraction rather than presenting the comparison as evidence of anything more.
 	SavedUSDDecomposedStored float64 `json:"saved_usd_decomposed_stored"`
 	// SavedUSDCosts is the costs the accountant library netted into saved_usd on the rows it
 	// priced: added tokens and the breaks a component caused. Negative. It is the third term of
@@ -1258,12 +1258,14 @@ func (d *DB) components(f Filter) ([]*ComponentRow, map[compGroupKey]*compGroup,
 type compGroupKey struct {
 	comp, model, tier    string
 	usd, gross, complete bool
-	// acc is a group of rows the accountant library priced (priced_by): their dollar split is
-	// stored (firstUSD, replayUSD), and no read-time formula re-prices them.
+	// acc is a group of rows the accountant library priced (priced_by = 'accountant'): their dollar
+	// split is stored (firstUSD, replayUSD).
 	acc bool
-	// fallback is a group of rows of a request the accountant path handled and could not price
-	// (priced_by 'none'). They are also acc: no read-time formula values them. They book no saving, and the
-	// reader must be told that, because a stored 0 here is not a measured 0 (context-guru#768 B8).
+	// fallback is a group of rows the accountant library did not price: priced_by 'none' (a request the
+	// accountant path handled but could not price) or '' (a row written before the accountant switch;
+	// context-guru#1123 — such rows are old enough now that read-time support for them was dropped
+	// rather than replaced). Neither carries a split. They book no saving, and the reader must be told
+	// that, because a stored 0 here is not a measured 0 (context-guru#768 B8).
 	fallback bool
 }
 
@@ -1315,7 +1317,7 @@ func (d *DB) componentGroups(cond string, args []any) (map[compGroupKey]*compGro
 		CASE WHEN r.cache_read > 0 THEN 'read'
 		     WHEN r.cache_write > 0 AND r.cache_write >= r.fresh_input THEN 'write'
 		     ELSE 'fresh' END,
-		c.saved_usd <> 0, c.saved_gross > 0, r.token_accounting = 'complete', c.priced_by <> '', c.priced_by = 'none',
+		c.saved_usd <> 0, c.saved_gross > 0, r.token_accounting = 'complete', c.priced_by = '`+PricedByAccountant+`', c.priced_by <> '`+PricedByAccountant+`',
 		MAX(c.kind), COUNT(*), SUM(c.acted), SUM(c.mutated), SUM(c.reverted), SUM(c.skipped),
 		SUM(c.saved_gross), SUM(c.saved_unique), SUM(c.saved_usd), SUM(c.duration_ms),
 		SUM(CASE WHEN c.err <> '' THEN 1 ELSE 0 END),

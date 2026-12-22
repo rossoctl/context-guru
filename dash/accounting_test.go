@@ -59,17 +59,22 @@ func insertReq(t *testing.T, db *DB, e *Event) int64 {
 // because a re-removal is worth a tenth of a first removal.
 func TestReplayDecompositionIsHandCheckable(t *testing.T) {
 	db := openTestDB(t)
+	p, _ := handPrice.Price(context.Background(), "m1")
 	turns := []struct{ gross, unique int }{{1000, 1000}, {1500, 500}, {1500, 0}}
 	for i, tr := range turns {
+		first, replay := float64(tr.unique)*p.CacheWrite, float64(tr.gross-tr.unique)*p.CacheRead
 		e := &Event{
 			TS: int64(1000 + i), SessionID: "s1", Model: "m1", TenantID: "t1",
 			TokensBefore: 10000, TokensAfter: 10000 - tr.gross,
-			// Warm: a nonzero cache_read is what makes repeatRate the cache-read rate.
+			// Warm: a nonzero cache_read is what makes the replay price at the cache-read rate.
 			FreshInput: 10, CacheRead: 50000, CacheWrite: 0, OutputTokens: 100,
 			TokenAccounting: AccountingComplete,
 			Components: []CompRow{{
 				Component: "extract", Acted: true, Mutated: true,
 				SavedGross: tr.gross, SavedUnique: tr.unique,
+				// Priced as the accountant library would: first removal at the write rate, replay
+				// at the tier this turn actually paid.
+				SavedUSD: first + replay, SavedFirstUSD: first, SavedReplayUSD: replay, PricedBy: PricedByAccountant,
 			}},
 		}
 		insertReq(t, db, e)
@@ -120,21 +125,26 @@ func TestReplayIsPricedAtTheTierTheTurnActuallyPaid(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)
-			// Turn 1 establishes the content as unique; turn 2 is the replay under test.
+			// Turn 1 establishes the content as unique; turn 2 is the replay under test. Priced as
+			// the accountant library would: the first removal at the write rate, the replay at
+			// the tier the turn actually paid.
 			insertReq(t, db, &Event{
 				TS: 1000, SessionID: "s1", Model: "m1", TenantID: "t1",
 				TokensBefore: 10000, TokensAfter: 9000,
 				FreshInput: 10, CacheRead: 50000, TokenAccounting: AccountingComplete,
 				Components: []CompRow{{Component: "extract", Acted: true, Mutated: true,
-					SavedGross: 1000, SavedUnique: 1000}},
+					SavedGross: 1000, SavedUnique: 1000,
+					SavedUSD: 1000 * 1.25e-6, SavedFirstUSD: 1000 * 1.25e-6, PricedBy: PricedByAccountant}},
 			})
+			replay := 1000 * tc.wantReplayRatePerToken
 			insertReq(t, db, &Event{
 				TS: 2000, SessionID: "s1", Model: "m1", TenantID: "t1",
 				TokensBefore: 10000, TokensAfter: 9000,
 				FreshInput: tc.fresh, CacheRead: tc.read, CacheWrite: tc.write,
 				TokenAccounting: AccountingComplete,
 				Components: []CompRow{{Component: "extract", Acted: true, Mutated: true,
-					SavedGross: 1000, SavedUnique: 0}},
+					SavedGross: 1000, SavedUnique: 0,
+					SavedUSD: replay, SavedReplayUSD: replay, PricedBy: PricedByAccountant}},
 			})
 			rows, err := db.Components(Filter{TenantAll: true})
 			if err != nil {
@@ -150,25 +160,26 @@ func TestReplayIsPricedAtTheTierTheTurnActuallyPaid(t *testing.T) {
 	}
 }
 
-// TestDecompositionReconcilesWithTheStoredFigure is the cross-check the UI prints.
-//
-// Event.Price computes baseline_cost_usd and request_components.saved_usd at WRITE time from the
-// live price; DecomposeComponentSavedUSD recomputes the same quantity at READ time from the
-// stored token columns. They are different code over the same rows, so their agreement is
-// evidence that neither is drifting — and the panel says "cross-check FAILED" if they part.
+// TestDecompositionReconcilesWithTheStoredFigure is the cross-check the UI prints, for a row the
+// accountant library priced: it stores the split itself (saved_first_usd, saved_replay_usd), and
+// the decomposition sums exactly that — agreement here is arithmetic, not independent evidence
+// (see TestCrossCheckCoversOnlyStoredRows for the part that is). What it used to also check — a
+// pre-switch (priced_by ”) row's read-time formula reproducing its own write-time figure — is
+// gone with that formula (context-guru#1123): such a row no longer gets a decomposition at all,
+// which TestALegacyRowIsNotDecomposedOrCrossChecked below pins.
 func TestDecompositionReconcilesWithTheStoredFigure(t *testing.T) {
 	db := openTestDB(t)
 	for i, tr := range []struct{ gross, unique int }{{800, 800}, {1200, 400}, {1200, 0}, {1500, 300}} {
+		p, _ := handPrice.Price(context.Background(), "m1")
+		first, replay := float64(tr.unique)*p.CacheWrite, float64(tr.gross-tr.unique)*p.CacheRead
 		e := &Event{
 			TS: int64(1000 + i), SessionID: "s1", Model: "m1", TenantID: "t1",
 			TokensBefore: 20000, TokensAfter: 20000 - tr.gross,
 			FreshInput: 5, CacheRead: 40000, OutputTokens: 50,
 			Components: []CompRow{{Component: "extract", Acted: true, Mutated: true,
-				SavedGross: tr.gross, SavedUnique: tr.unique}},
+				SavedGross: tr.gross, SavedUnique: tr.unique,
+				SavedUSD: first + replay, SavedFirstUSD: first, SavedReplayUSD: replay, PricedBy: PricedByAccountant}},
 		}
-		// Price at write time, as the proxy did before the accountant library (priced_by '').
-		p, _ := handPrice.Price(context.Background(), "m1")
-		legacyPrice(e, p)
 		insertReq(t, db, e)
 	}
 	rows, err := db.Components(Filter{TenantAll: true})
@@ -180,9 +191,41 @@ func TestDecompositionReconcilesWithTheStoredFigure(t *testing.T) {
 	}
 	c := rows[0]
 	if c.SavedUSD == 0 {
-		t.Fatal("stored saved_usd is 0; the fixture did not price at write time")
+		t.Fatal("stored saved_usd is 0; the fixture did not price")
 	}
-	nearEq(t, "read-time decomposition vs write-time stored figure", c.SavedUSDDecomposed, c.SavedUSD)
+	nearEq(t, "read-time decomposition vs the accountant library's own stored figure", c.SavedUSDDecomposed, c.SavedUSD)
+}
+
+// context-guru#1123: a row the accountant library did not price — a fallback ('none'), or one
+// written before the switch (priced_by ”) — contributes nothing to the decomposition any more.
+// It used to be valued by a read-time formula over its own tokens when priced_by was ”; that
+// formula is gone, not replaced, so such a row's split is simply unknown now.
+func TestALegacyRowIsNotDecomposedOrCrossChecked(t *testing.T) {
+	db := openTestDB(t)
+	p, _ := handPrice.Price(context.Background(), "m1")
+	legacy := &Event{
+		TS: 1000, SessionID: "s1", Model: "m1", TenantID: "t1",
+		TokensBefore: 20000, TokensAfter: 19000,
+		FreshInput: 5, CacheRead: 40000, OutputTokens: 50,
+		Components: []CompRow{{Component: "extract", Acted: true, Mutated: true, SavedGross: 1200, SavedUnique: 400}},
+	}
+	legacyPrice(legacy, p) // priced_by stays '': the write-time figure a real pre-switch row carries
+	insertReq(t, db, legacy)
+	rows, err := db.Components(Filter{TenantAll: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DecomposeComponentSavedUSD(Filter{TenantAll: true}, handPrice, rows); err != nil {
+		t.Fatal(err)
+	}
+	c := rows[0]
+	if c.SavedUSD == 0 {
+		t.Fatal("fixture error: the legacy row's stored saved_usd must be nonzero")
+	}
+	if c.SavedUSDFirstRemoval != 0 || c.SavedUSDReplay != 0 || c.SavedUSDDecomposed != 0 || c.SavedUSDDecomposedStored != 0 {
+		t.Errorf("a legacy priced_by='' row was decomposed: first %v replay %v decomposed %v stored-side %v, want all 0",
+			c.SavedUSDFirstRemoval, c.SavedUSDReplay, c.SavedUSDDecomposed, c.SavedUSDDecomposedStored)
+	}
 }
 
 // TestGatewayPriceWinsForTheComponentVerdict pins the fix for the same model calls being
@@ -751,17 +794,26 @@ func TestUnkeyedComponentsAreFlaggedNotRepriced(t *testing.T) {
 	db := openTestDB(t)
 	// Two components on the same warm turns: one Offload (keyed), one Reformat (keyless, so its
 	// unique equals its gross exactly as MarkUnique would leave it).
-	// 25 turns: above the row floor the flag needs before it will judge at all.
+	// 25 turns: above the row floor the flag needs before it will judge at all. Priced as the
+	// accountant library would (PricedByAccountant, split stored): unique at the write rate,
+	// replay at the tier the request actually paid (warm here, so the read rate).
+	p, _ := handPrice.Price(context.Background(), "m1")
 	for i := 0; i < 25; i++ {
+		extractUnique := map[bool]int{true: 1000, false: 0}[i == 0]
+		extractFirst, extractReplay := float64(extractUnique)*p.CacheWrite, float64(1000-extractUnique)*p.CacheRead
+		textcleanFirst := 1000 * p.CacheWrite // keyless: unique == gross on every turn
 		insertReq(t, db, &Event{
 			TS: int64(1000 + i), SessionID: "s1", Model: "m1", TenantID: "t1",
 			TokensBefore: 10000, TokensAfter: 8000,
 			FreshInput: 10, CacheRead: 50000, TokenAccounting: AccountingComplete,
 			Components: []CompRow{
 				{Component: "extract", Kind: "offload", Acted: true, Mutated: true,
-					SavedGross: 1000, SavedUnique: map[bool]int{true: 1000, false: 0}[i == 0]},
+					SavedGross: 1000, SavedUnique: extractUnique,
+					SavedUSD: extractFirst + extractReplay, SavedFirstUSD: extractFirst, SavedReplayUSD: extractReplay,
+					PricedBy: PricedByAccountant},
 				{Component: "textclean", Kind: "reformat", Acted: true, Mutated: true,
-					SavedGross: 1000, SavedUnique: 1000},
+					SavedGross: 1000, SavedUnique: 1000,
+					SavedUSD: textcleanFirst, SavedFirstUSD: textcleanFirst, PricedBy: PricedByAccountant},
 			},
 		})
 	}
@@ -797,33 +849,39 @@ func TestUnkeyedComponentsAreFlaggedNotRepriced(t *testing.T) {
 	nearEq(t, "keyed replay", keyed.SavedUSDReplay, 24*1000*1e-7)
 }
 
-// TestCrossCheckCoversOnlyStoredRows pins the fix for a cross-check that was near-tautological.
+// TestCrossCheckNowCoversEveryDecomposedRow pins context-guru#1123's effect on the cross-check that
+// used to be near-tautological.
 //
-// EstimateComponentSavedUSD and DecomposeComponentSavedUSD run the IDENTICAL formula and their
-// queries differ only by `AND c.saved_usd = 0`. So for a row with no stored figure the two agree
-// by arithmetic, and on production almost every row is in that bucket — which made
-// "their agreement is evidence, not a tautology" false exactly where it mattered.
-// SavedUSDDecomposedStored is the part that is genuinely checked, and the UI prints the fraction.
-func TestCrossCheckCoversOnlyStoredRows(t *testing.T) {
+// Before: EstimateComponentSavedUSD and DecomposeComponentSavedUSD ran the IDENTICAL formula over a
+// legacy (priced_by ”) row with no stored figure, so for that row the two agreed by arithmetic, not
+// by evidence — and on production almost every row was in that bucket. SavedUSDDecomposedStored was
+// the part that was genuinely checked, and the UI printed the fraction.
+//
+// After: a legacy row contributes NOTHING to the decomposition any more (no formula echo, checked
+// or not), so every row that IS decomposed is, by construction, a row the accountant library priced
+// and therefore genuinely stored — the fraction is always 100% of what gets a split at all.
+func TestCrossCheckNowCoversEveryDecomposedRow(t *testing.T) {
 	db := openTestDB(t)
 	p, _ := handPrice.Price(context.Background(), "m1")
-	// One row priced at write time (stored), one left unpriced (estimated on read).
-	stored := &Event{
+	// One row the accountant library priced (gets a real, checked split); one legacy row with no
+	// priced_by (contributes nothing at all now, not an unchecked formula guess).
+	acc := &Event{
 		TS: 1000, SessionID: "s1", Model: "m1", TenantID: "t1",
+		TokensBefore: 10000, TokensAfter: 9000,
+		FreshInput: 10, CacheRead: 50000, OutputTokens: 10, TokenAccounting: AccountingComplete,
+		Components: []CompRow{{Component: "extract", Kind: "offload", Acted: true, Mutated: true,
+			SavedGross: 1000, SavedUnique: 1000, SavedUSD: 0.009, SavedFirstUSD: 0.009, PricedBy: PricedByAccountant}},
+	}
+	insertReq(t, db, acc)
+	legacy := &Event{
+		TS: 2000, SessionID: "s1", Model: "m1", TenantID: "t1",
 		TokensBefore: 10000, TokensAfter: 9000,
 		FreshInput: 10, CacheRead: 50000, OutputTokens: 10,
 		Components: []CompRow{{Component: "extract", Kind: "offload", Acted: true,
 			Mutated: true, SavedGross: 1000, SavedUnique: 1000}},
 	}
-	legacyPrice(stored, p)
-	insertReq(t, db, stored)
-	insertReq(t, db, &Event{
-		TS: 2000, SessionID: "s1", Model: "m1", TenantID: "t1",
-		TokensBefore: 10000, TokensAfter: 9000,
-		FreshInput: 10, CacheRead: 50000, TokenAccounting: AccountingComplete,
-		Components: []CompRow{{Component: "extract", Kind: "offload", Acted: true,
-			Mutated: true, SavedGross: 1000, SavedUnique: 1000}},
-	})
+	legacyPrice(legacy, p) // priced_by stays '': a real pre-switch figure, never decomposed any more
+	insertReq(t, db, legacy)
 	rows, err := db.Components(Filter{TenantAll: true})
 	if err != nil {
 		t.Fatal(err)
@@ -833,15 +891,11 @@ func TestCrossCheckCoversOnlyStoredRows(t *testing.T) {
 	}
 	c := rows[0]
 	if c.SavedUSDDecomposedStored <= 0 {
-		t.Fatal("the stored-row half of the decomposition should be nonzero")
+		t.Fatal("the accountant-priced row's half of the decomposition should be nonzero")
 	}
-	if c.SavedUSDDecomposedStored >= c.SavedUSDDecomposed {
-		t.Errorf("stored-only %.9f must be strictly below the whole decomposition %.9f: half "+
-			"these rows carry no stored figure and are therefore not cross-checked at all",
-			c.SavedUSDDecomposedStored, c.SavedUSDDecomposed)
-	}
-	// And the checked half really does agree with what was stored.
-	nearEq(t, "stored-row cross-check", c.SavedUSDDecomposedStored, c.SavedUSD)
+	// Exactly equal now, not "strictly below": the legacy row adds nothing to either side.
+	nearEq(t, "every decomposed row is a checked one", c.SavedUSDDecomposedStored, c.SavedUSDDecomposed)
+	nearEq(t, "and it agrees with the accountant row's own stored figure", c.SavedUSDDecomposedStored, acc.Components[0].SavedUSD)
 }
 
 // TestEndConversationCannotBeRemoved pins the documented exception: a deny rule cannot drop this
@@ -871,15 +925,19 @@ func TestEndConversationCannotBeRemoved(t *testing.T) {
 // Same component, same kind, rows that dedup: the flag must be off.
 func TestUnkeyedFlagClearsOnceRowsDedup(t *testing.T) {
 	db := openTestDB(t)
+	p, _ := handPrice.Price(context.Background(), "m1")
 	for i := 0; i < 25; i++ {
+		unique := map[bool]int{true: 1000, false: 0}[i == 0]
+		first, replay := float64(unique)*p.CacheWrite, float64(1000-unique)*p.CacheRead
 		insertReq(t, db, &Event{
 			TS: int64(1000 + i), SessionID: "s1", Model: "m1", TenantID: "t1",
 			TokensBefore: 10000, TokensAfter: 9000,
 			FreshInput: 10, CacheRead: 50000, TokenAccounting: AccountingComplete,
 			// Kind is still "reformat" — only the DATA changed, which is exactly the
-			// post-#89 situation.
+			// post-#89 situation. Priced as the accountant library would, split stored.
 			Components: []CompRow{{Component: "textclean", Kind: "reformat", Acted: true,
-				Mutated: true, SavedGross: 1000, SavedUnique: map[bool]int{true: 1000, false: 0}[i == 0]}},
+				Mutated: true, SavedGross: 1000, SavedUnique: unique,
+				SavedUSD: first + replay, SavedFirstUSD: first, SavedReplayUSD: replay, PricedBy: PricedByAccountant}},
 		})
 	}
 	rows, err := db.Components(Filter{TenantAll: true})
@@ -1022,15 +1080,80 @@ func TestDirectoryScopedSkillIsNotAPlugin(t *testing.T) {
 }
 
 // legacyPrice writes a row the way the proxy did before the accountant library priced savings
-// (priced_by ”): the cost, then each component's SavedUSD from the legacy rule, ComponentSavedUSD,
-// and the baseline as their sum. The read-time passes still value such rows, so their tests need one.
+// (priced_by ”): the cost, then each component's SavedUSD from the legacy write-time rule, and the
+// baseline as their sum. context-guru#1123 deleted that rule from production (Event.ComponentSavedUSD
+// and its read-time use); it is reproduced here, test-only, for the handful of tests that still need
+// a deterministic pre-switch fixture — none of them exercise the (now gone) read-time re-pricing of
+// such a row, only the write-time dollar figure it leaves behind.
 func legacyPrice(e *Event, p modelinfo.Price) {
 	e.Price(p, true)
 	for i := range e.Components {
 		c := &e.Components[i]
-		c.SavedUSD = e.ComponentSavedUSD(p, c.Component, c.SavedGross, c.SavedUnique)
+		c.SavedUSD = legacyComponentSavedUSD(e, p, c.Component, c.SavedGross, c.SavedUnique)
 		e.BaselineCostUSD += c.SavedUSD
 	}
+}
+
+// legacyComponentSavedUSD is Event.ComponentSavedUSD, the deleted legacy per-component rule, kept
+// test-only: the first (unique) removal priced by legacyUniqueRate, the re-sent remainder by
+// estimateRepeatRate (still live in estimate.go, for the what-if screens).
+func legacyComponentSavedUSD(e *Event, p modelinfo.Price, component string, gross, unique int) float64 {
+	if gross < 0 {
+		gross = 0
+	}
+	if unique > gross {
+		unique = gross
+	}
+	if unique < 0 {
+		unique = 0
+	}
+	usd := (float64(unique)*legacyUniqueRate(e, p, component) +
+		float64(gross-unique)*estimateRepeatRate(p, e.FreshInput, e.CacheRead, e.CacheWrite)) * e.BilledTokenFactor
+	return usd - legacySweepWarmRewriteUSD(e, p, component)
+}
+
+// legacySweepComponentEvent reads one event count off the sweep's row of this request.
+func legacySweepComponentEvent(e *Event, name string) int {
+	for i := range e.Components {
+		if e.Components[i].Component == SweepComponent {
+			return e.Components[i].Events[name]
+		}
+	}
+	return 0
+}
+
+func legacySweepWarmApplied(e *Event) bool {
+	return legacySweepComponentEvent(e, "sweep_applied_warm") > 0
+}
+
+func legacySweepWarmRewriteUSD(e *Event, p modelinfo.Price, component string) float64 {
+	if component != SweepComponent || !legacySweepWarmApplied(e) {
+		return 0
+	}
+	n := int64(legacySweepComponentEvent(e, "sweep_warm_rewrite_tokens"))
+	if e.CacheWrite > 0 && e.CacheWrite < n {
+		n = e.CacheWrite
+	}
+	if n <= 0 {
+		return 0
+	}
+	usd, _ := accountant.MissCost(accountant.MissInput{Model: e.Model, Prefix: n,
+		PromptTokens: modelinfo.PromptTokens(e.FreshInput, e.CacheRead, e.CacheWrite)}, modelinfo.OnePrice{Model: e.Model, Price: p})
+	return usd
+}
+
+func legacyUniqueRate(e *Event, p modelinfo.Price, component string) float64 {
+	if component == SweepComponent && legacySweepWarmApplied(e) {
+		return p.CacheRead
+	}
+	if IsSummarizer(component) {
+		switch e.CacheMissReason {
+		case CacheTTLExpiry, CacheColdStart:
+		default:
+			return p.CacheRead
+		}
+	}
+	return p.CacheWrite
 }
 
 // A row the accountant library priced carries its split: the decomposition sums it as stored and

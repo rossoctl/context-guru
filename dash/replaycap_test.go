@@ -185,7 +185,7 @@ func TestReplayLedgerThroughSQLMovesTheHeadlineAndTheRow(t *testing.T) {
 		e.CacheMissReason = CacheHit
 		e.TokenAccounting = AccountingComplete
 		e.Components = []CompRow{{Component: "extract_llm", Kind: "offload", Acted: true, Mutated: true,
-			SavedGross: before - after, SavedUnique: 0, SavedUSD: usd}}
+			SavedGross: before - after, SavedUnique: 0, SavedUSD: usd, SavedReplayUSD: usd, PricedBy: PricedByAccountant}}
 		return e
 	}
 	if err := db.insertBatch([]*Event{
@@ -244,8 +244,9 @@ func TestReplayCapReachesEveryReadPath(t *testing.T) {
 		e.TenantID = "t1"
 		e.FreshInput, e.CacheRead, e.CacheWrite = fresh, read, 0
 		e.TokenAccounting = AccountingComplete
+		// SavedUnique 0: every token here is a replay, so the whole stored figure is the replay part.
 		e.Components = []CompRow{{Component: "extract_llm", Kind: "offload", Acted: true, Mutated: true,
-			SavedGross: before - after, SavedUnique: 0, SavedUSD: 1}}
+			SavedGross: before - after, SavedUnique: 0, SavedUSD: 1, SavedReplayUSD: 1, PricedBy: PricedByAccountant}}
 		return e
 	}
 	if err := db.insertBatch([]*Event{
@@ -337,9 +338,9 @@ func TestReplayLedgerKeepsTheLargerOfDuplicateRows(t *testing.T) {
 	e.TenantID = "t1"
 	e.TokenAccounting = AccountingComplete
 	e.Components = []CompRow{
-		{Component: "extract_llm", Acted: true, SavedGross: 100_000, SavedUSD: 0.25},
-		{Component: "extract_llm", Acted: true, SavedGross: 100_000, SavedUSD: 0.75},
-		{Component: "extract_llm", Acted: true, SavedGross: 100_000, SavedUSD: 0.5},
+		{Component: "extract_llm", Acted: true, SavedGross: 100_000, SavedUSD: 0.25, SavedReplayUSD: 0.25, PricedBy: PricedByAccountant},
+		{Component: "extract_llm", Acted: true, SavedGross: 100_000, SavedUSD: 0.75, SavedReplayUSD: 0.75, PricedBy: PricedByAccountant},
+		{Component: "extract_llm", Acted: true, SavedGross: 100_000, SavedUSD: 0.5, SavedReplayUSD: 0.5, PricedBy: PricedByAccountant},
 	}
 	if err := db.insertBatch([]*Event{e}); err != nil {
 		t.Fatal(err)
@@ -394,7 +395,8 @@ func TestReplayLedgerLeavesEverySummarizerToItsOwnLedger(t *testing.T) {
 	e.TokenAccounting = AccountingComplete
 	e.Components = nil
 	for _, name := range append([]string{"extract_llm"}, SummarizerComponents...) {
-		e.Components = append(e.Components, CompRow{Component: name, Acted: true, SavedGross: 100_000, SavedUSD: 1})
+		e.Components = append(e.Components, CompRow{Component: name, Acted: true, SavedGross: 100_000,
+			SavedUSD: 1, SavedReplayUSD: 1, PricedBy: PricedByAccountant})
 	}
 	if err := db.insertBatch([]*Event{e}); err != nil {
 		t.Fatal(err)
@@ -441,28 +443,43 @@ func TestReplayCapNeedsTheCompactionRequestAsEvidence(t *testing.T) {
 	}
 }
 
-// firstShare prices the unique part through Event.ComponentSavedUSD: on a hit turn a first removal is
-// worth the creation rate and the replay the read rate, so its share exceeds its token share.
-func TestFirstShareIsPricedNotCountedInTokens(t *testing.T) {
-	price := handPrice["m1"]
-	ev := &Event{Model: "m1", CacheMissReason: CacheHit, FreshInput: 10, CacheRead: 50_000}
-	ev.BilledTokenFactor = 1
-	got := firstShare(ev, price, true, "extract_llm", 1000, 100)
-	want := 100 * price.CacheWrite / (100*price.CacheWrite + 900*price.CacheRead)
-	nearEq(t, "priced share", got, want)
-	nearEq(t, "token share without a price", firstShare(ev, price, false, "extract_llm", 1000, 100), 0.1)
-	nearEq(t, "no unique part", firstShare(ev, price, true, "extract_llm", 1000, 0), 0)
-	nearEq(t, "unique clamped to gross", firstShare(ev, price, true, "extract_llm", 100, 500), 1)
-}
-
-// ... and the ledger reads the split through it.
-func TestReplayLedgerSplitsFirstRemovalThroughFirstShare(t *testing.T) {
+// The ledger reads the first-removal/replay split from the accountant library's own stored
+// figures (saved_first_usd, saved_replay_usd) on a row it priced — it is never re-split at read
+// time (see TestALegacyRowWithNoPricedByContributesNoReplayCredit for the row it used to, and no
+// longer, values).
+func TestReplayLedgerUsesTheStoredSplitForAnAccountantRow(t *testing.T) {
 	db := openTestDB(t)
 	e := mkEvent(DayMs+1, "s", "m1", 300_000, 299_000)
 	e.TenantID = "t1"
 	e.TokenAccounting = AccountingComplete
 	e.FreshInput, e.CacheRead, e.CacheWrite = 10, 50_000, 0
 	e.CacheMissReason = CacheHit
+	e.Components = []CompRow{{Component: "extract_llm", Acted: true, SavedGross: 1000, SavedUnique: 100,
+		SavedUSD: 2, SavedFirstUSD: 1.2, SavedReplayUSD: 0.8, PricedBy: PricedByAccountant}}
+	if err := db.insertBatch([]*Event{e}); err != nil {
+		t.Fatal(err)
+	}
+	l, err := db.ReplayLedgerFor(Filter{TenantAll: true}, testWindows{}, handPrice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := l.ByComponent["extract_llm"]
+	nearEq(t, "first removal", c.FirstRemovalUSD, 1.2)
+	nearEq(t, "replay", c.ReplayUSD, 0.8)
+}
+
+// context-guru#1123: a row written before the accountant switch (priced_by ”) used to be split by
+// a read-time formula over its own tokens (firstShare/Event.ComponentSavedUSD, since removed). That
+// read-time support is dropped, not replaced: such a row now contributes no credit to the replay
+// ledger at all, whatever its stored saved_usd — capSelect's join requires priced_by = 'accountant'.
+func TestALegacyRowWithNoPricedByContributesNoReplayCredit(t *testing.T) {
+	db := openTestDB(t)
+	e := mkEvent(DayMs+1, "s", "m1", 300_000, 299_000)
+	e.TenantID = "t1"
+	e.TokenAccounting = AccountingComplete
+	e.FreshInput, e.CacheRead, e.CacheWrite = 10, 50_000, 0
+	e.CacheMissReason = CacheHit
+	// No PricedBy set: the zero value, indistinguishable from a genuine pre-switch row.
 	e.Components = []CompRow{{Component: "extract_llm", Acted: true, SavedGross: 1000, SavedUnique: 100, SavedUSD: 2}}
 	if err := db.insertBatch([]*Event{e}); err != nil {
 		t.Fatal(err)
@@ -471,11 +488,9 @@ func TestReplayLedgerSplitsFirstRemovalThroughFirstShare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	price := handPrice["m1"]
-	share := 100 * price.CacheWrite / (100*price.CacheWrite + 900*price.CacheRead)
-	c := l.ByComponent["extract_llm"]
-	nearEq(t, "first removal", c.FirstRemovalUSD, 2*share)
-	nearEq(t, "replay", c.ReplayUSD, 2*(1-share))
+	if c := l.ByComponent["extract_llm"]; c != nil && (c.StoredUSD != 0 || c.CountedUSD != 0) {
+		t.Fatalf("a legacy priced_by='' row contributed credit: %+v, want none", c)
+	}
 }
 
 // The lean and the full read of one window give the same net and total, so the figure on the page
@@ -552,8 +567,9 @@ func replayCapAPI(t *testing.T) (replayCapHarness, int64) {
 		e.TenantID = "t1"
 		e.FreshInput, e.CacheRead, e.CacheWrite = fresh, read, 0
 		e.TokenAccounting = AccountingComplete
+		// SavedUnique 0: every token here is a replay, so the whole stored figure is the replay part.
 		e.Components = []CompRow{{Component: "extract_llm", Kind: "offload", Acted: true, Mutated: true,
-			SavedGross: before - after, SavedUnique: 0, SavedUSD: 1}}
+			SavedGross: before - after, SavedUnique: 0, SavedUSD: 1, SavedReplayUSD: 1, PricedBy: PricedByAccountant}}
 		return e
 	}
 	if err := db.insertBatch([]*Event{
@@ -653,7 +669,7 @@ func TestReplayLedgerThroughSQLReadsAgentCompaction(t *testing.T) {
 		e.AgentCompaction = agent
 		if comp {
 			e.Components = []CompRow{{Component: "searchfold", Kind: "offload", Acted: true, Mutated: true,
-				SavedGross: before - after, SavedUSD: 1}}
+				SavedGross: before - after, SavedUSD: 1, SavedReplayUSD: 1, PricedBy: PricedByAccountant}}
 		}
 		return e
 	}

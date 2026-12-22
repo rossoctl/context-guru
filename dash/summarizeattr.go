@@ -6,7 +6,6 @@ import (
 	"math"
 
 	"github.com/rossoctl/context-guru/internal/modelinfo"
-	"github.com/rossoctl/context-guru/internal/tokens"
 	"github.com/rossoctl/context-guru/kvcache"
 )
 
@@ -35,42 +34,19 @@ func pricerFn(ctx context.Context, p modelinfo.Pricer) rePriceFn {
 	}
 }
 
-// rePriceRow values a stored summarize row from before the accountant library through
-// Event.ComponentSavedUSD, the path the legacy rules stored it with, so a row written before the
-// first-removal rule changed reads like a new one. A row the library priced is not re-priced. Only a row with a unique (first) part changes; a pure replay keeps its stored
-// figure, which keeps the rates it was written with. A row with no stored figure is left at zero:
-// it predates the column, and the estimate path owns it.
+// rePriceRow sets a row's first-removal part from the stored split. A row the accountant library
+// priced carries it (storedFirstUSD); its figure and that part are stored and stand as written.
+//
+// A row the library did not price (priced_by 'none' or ”, context-guru#1123) used to be valued
+// here by a read-time formula over its own tokens (Event.ComponentSavedUSD) when priced_by was ”.
+// That is gone now, not replaced: such a row keeps whatever SavedUSD it already carries (0 for a
+// fallback; its real stored figure for a legacy ” row) but its first-removal part stays 0, so the
+// whole of it falls into the replay bucket, bucketed by cache verdict like any other credit
+// (compactepisode.go's creditTurn/creditOpening) — "the split is unknown", not "the money is gone".
 func rePriceRow(r *compactRow, price rePriceFn) {
 	if r.Accountant {
-		// The library priced it from the thread's history, which the row does not keep: its
-		// figure and its first-removal part are stored and stand as written.
 		r.FirstUSD = r.storedFirstUSD
-		return
 	}
-	if price == nil || r.StoredUSD == 0 || r.SavedUnique <= 0 || r.SavedGross <= 0 {
-		return
-	}
-	p, ok := price(r.Model)
-	if !ok {
-		return
-	}
-	ev := Event{
-		Model: r.Model, CacheMissReason: r.MissReason,
-		FreshInput: r.FreshInput, CacheRead: r.CacheRead, CacheWrite: r.CacheWrite,
-	}
-	ev.BilledTokenFactor, _ = tokens.LegacyFactor(r.Model)
-	r.SavedUSD = ev.ComponentSavedUSD(p, SummarizerComponents[0], int(r.SavedGross), int(r.SavedUnique))
-	r.FirstUSD = ev.ComponentSavedUSD(p, SummarizerComponents[0], int(r.SavedUnique), int(r.SavedUnique))
-}
-
-// apportionFirst gives a row that was not re-priced (no rates available) the unique share of its
-// stored figure as its first removal, so the ledger can still tell a first removal from a replay.
-func apportionFirst(r *compactRow) {
-	if r.Accountant || r.FirstUSD != 0 || r.SavedUnique <= 0 || r.SavedGross <= 0 {
-		return
-	}
-	share := float64(min(int(r.SavedUnique), int(r.SavedGross))) / float64(r.SavedGross)
-	r.FirstUSD = r.SavedUSD * share
 }
 
 // SummarizeLedgerFor runs the walk over the sessions in which summarize ever acted and returns

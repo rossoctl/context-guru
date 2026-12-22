@@ -175,7 +175,7 @@ func TestCapCorrectionKeepsTheLedgerThatRan(t *testing.T) {
 	for i, e := range evs {
 		// Billed 500k plus 500k removed reaches the 1M ceiling of testWindows from the second turn on.
 		e.Components = append(e.Components, CompRow{Component: "extract_llm", Kind: "offload", Acted: true,
-			Mutated: true, SavedGross: 500_000, SavedUnique: 0, SavedUSD: 1})
+			Mutated: true, SavedGross: 500_000, SavedUnique: 0, SavedUSD: 1, SavedReplayUSD: 1, PricedBy: PricedByAccountant})
 		e.TokensBefore, e.TokensAfter = 800_000+i*10_000, 300_000+i*10_000
 		e.FreshInput, e.CacheRead, e.CacheWrite = 10, 500_000, 0
 	}

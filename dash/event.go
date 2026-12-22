@@ -997,8 +997,8 @@ func (e *Event) priceCost(p modelinfo.Price, accountingComplete bool) bool {
 	e.Currency = p.Unit()
 	// The request bills at the rates of ITS prompt size (a long prompt can sit in a dearer tier).
 	p = p.At(modelinfo.PromptTokens(e.FreshInput, e.CacheRead, e.CacheWrite))
-	// Resolve the tokenizer correction ONCE per request. It is kept for the read-time passes that
-	// price a stored row's tokens (ComponentSavedUSD); CostUSD below is untouched by it.
+	// Resolve the tokenizer correction ONCE per request and store it on the row (BilledTokenFactor);
+	// CostUSD below is untouched by it.
 	e.BilledTokenFactor, e.BilledTokenFactorMeasured = tokens.LegacyFactor(e.Model)
 	// The accountant prices the bill (RequestCost): the rates of the prompt size, every write at the 5-minute
 	// rate, and the one-hour part with its premium on top. The proxy's live cost and the keeper's ping cost
@@ -1036,63 +1036,6 @@ func (e *Event) priceCost(p modelinfo.Price, accountingComplete bool) bool {
 	return true
 }
 
-// ComponentSavedUSD is the LEGACY per-component rule: a removal priced from a row's own token
-// counts. Nothing stores it any more; the accountant library prices every new row (PriceMode). It
-// stays for rows written before the switch (priced_by ”), which the read-time passes value with it
-// (readvalue.go, summarizeattr.go, replaycap.go), because a stored row has no thread history for
-// the library to price from. A row the library priced is never re-priced with it.
-//
-// The first (unique) removal is priced by uniqueRate, the re-sent remainder by repeatRate.
-func (e *Event) ComponentSavedUSD(p modelinfo.Price, component string, gross, unique int) float64 {
-	if gross < 0 {
-		gross = 0
-	}
-	if unique > gross {
-		unique = gross // shared content keys can over-attribute
-	}
-	if unique < 0 {
-		unique = 0
-	}
-	usd := (float64(unique)*e.uniqueRate(p, component) + float64(gross-unique)*e.repeatRate(p)) *
-		e.BilledTokenFactor
-	return usd - e.sweepWarmRewriteUSD(p, component)
-}
-
-// sweepComponentEvent reads one event count off the sweep's row of this request.
-func (e *Event) sweepComponentEvent(name string) int {
-	for i := range e.Components {
-		if e.Components[i].Component == SweepComponent {
-			return e.Components[i].Events[name]
-		}
-	}
-	return 0
-}
-
-// sweepWarmApplied is true on a request where the sweep applied a drop on a WARM request (#491).
-func (e *Event) sweepWarmApplied() bool { return e.sweepComponentEvent("sweep_applied_warm") > 0 }
-
-// sweepWarmRewriteUSD is what a warm drop COST on the request that paid it (#491): the cache from the
-// first removed output on is written again at the write rate where it would have been read. The tokens
-// are the provider's own cache-write tokens of this request when it reported a write (it cannot have
-// rewritten more than it wrote), and the apply's billed-scaled estimate (event
-// sweep_warm_rewrite_tokens) when it did not. Zero for every request that is not a warm apply, so the
-// cold pricing is unchanged.
-func (e *Event) sweepWarmRewriteUSD(p modelinfo.Price, component string) float64 {
-	if component != SweepComponent || !e.sweepWarmApplied() {
-		return 0
-	}
-	n := int64(e.sweepComponentEvent("sweep_warm_rewrite_tokens"))
-	if e.CacheWrite > 0 && e.CacheWrite < n {
-		n = e.CacheWrite
-	}
-	if n <= 0 {
-		return 0
-	}
-	// The accountant owns the miss formula: the write rate minus the read rate, never below zero.
-	usd, _ := accountant.MissCost(accountant.MissInput{Model: e.Model, Prefix: n, PromptTokens: modelinfo.PromptTokens(e.FreshInput, e.CacheRead, e.CacheWrite)}, modelinfo.OnePrice{Model: e.Model, Price: p})
-	return usd
-}
-
 // SummarizerComponents is THE list of pipeline components whose removals are EARLIER transcript:
 // a summary replaces turns the provider has already been sent. Every place that treats a
 // component as a summarizer (the first-removal rate, the baseline split, the ledger, the cost
@@ -1109,43 +1052,6 @@ func IsSummarizer(component string) bool {
 		}
 	}
 	return false
-}
-
-// uniqueRate is what the FIRST removal of a component's content would have been billed at.
-//
-// The default is the cache-write rate: content entering a prompt for the first time is billed
-// as a write. That is wrong for a summary. What a summary removes is transcript the previous
-// turn already sent, and when that turn's cache was live the same tokens, left in, would have
-// been READ on this turn. Pricing them as a write over-credited the summary turn by the
-// write:read ratio (10x on Opus 5.5): $2.945 against a real saving of about $0.14 on request
-// 15653.
-//
-// Whether the previous turn's cache was live comes from the verdict. ttl_expiry and cold_start
-// say the entry was gone, so an uncompacted prompt would have re-created it: the write rate
-// stands. Any other verdict (hit, or prefix_change, which on a summary turn is our own rewrite
-// of a live entry) says it was live, so the counterfactual is a read.
-func (e *Event) uniqueRate(p modelinfo.Price, component string) float64 {
-	// A WARM sweep drop (#491) removes tokens the provider would have READ, not written: the cache was
-	// live. Credited at the write rate it would be 12.5x too high. Its rewrite cost is charged in
-	// sweepWarmRewriteUSD.
-	if component == SweepComponent && e.sweepWarmApplied() {
-		return p.CacheRead
-	}
-	if IsSummarizer(component) {
-		switch e.CacheMissReason {
-		case CacheTTLExpiry, CacheColdStart:
-		default:
-			return p.CacheRead
-		}
-	}
-	return p.CacheWrite
-}
-
-// repeatRate is the legacy rule's rate for the re-sent part of a removal. It is estimateRepeatRate on
-// this event's own tokens (estimate.go); it goes with ComponentSavedUSD when the last row written
-// before the accountant switch has aged out.
-func (e *Event) repeatRate(p modelinfo.Price) float64 {
-	return estimateRepeatRate(p, e.FreshInput, e.CacheRead, e.CacheWrite)
 }
 
 // AttributeCache buckets this request's cache behavior. seenSession/seenModel say

@@ -808,47 +808,30 @@ func (d *DB) adaptDataset(ctx context.Context, f Filter, p modelinfo.Pricer, cov
 	}
 	// The product's own per-component booking on these requests. MAX per (request, component):
 	// request_components has no unique key and older rows carry duplicates.
-	// The product's own per-component booking on these requests, in TOKENS, re-priced here at
-	// the same rates the replay uses. Not the stored saved_usd: rows written before the
-	// tokenizer correction carry no BilledDeltaFactor, so that column is on a different ruler
-	// from one deployment to the next. MAX per (request, component): request_components has
-	// no unique key and older rows carry duplicates.
 	//
-	// A row the accountant library priced (priced_by) carries the figure it booked, in dollars, on one
-	// ruler; that figure is the observation, and is not re-priced. A fallback row ('none') booked
-	// nothing. Only a row from before the switch (priced_by '') is re-priced from its tokens.
-	orow, err := d.sql.QueryContext(ctx, `SELECT rc.request_id, rc.component, MAX(rc.saved_gross),
-		MAX(rc.saved_unique), MAX(rc.saved_usd), MAX(rc.priced_by)
+	// A row the accountant library priced (priced_by 'accountant') carries the figure it booked, in
+	// dollars, on one ruler; that figure is the observation, and is not re-priced. A row it did not
+	// price books nothing here: a fallback ('none') never had a figure, and a row written before the
+	// accountant switch (priced_by '', context-guru#1123) used to be re-priced from its own tokens at
+	// the replay's rates — that read-time support is dropped now, not replaced, so such a row
+	// contributes nothing to the observed total either, the same as a fallback.
+	orow, err := d.sql.QueryContext(ctx, `SELECT rc.request_id, rc.component, MAX(rc.saved_usd)
 		FROM request_components rc JOIN requests r ON r.id = rc.request_id
-		WHERE `+cond+` AND (rc.saved_gross > 0 OR rc.priced_by = 'accountant') GROUP BY rc.request_id, rc.component`, args...)
+		WHERE `+cond+` AND rc.priced_by = '`+PricedByAccountant+`' GROUP BY rc.request_id, rc.component`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer orow.Close()
 	for orow.Next() {
-		var id, gross, unique int64
-		var comp, pricedBy string
+		var id int64
+		var comp string
 		var storedUSD float64
-		if err := orow.Scan(&id, &comp, &gross, &unique, &storedUSD, &pricedBy); err != nil {
+		if err := orow.Scan(&id, &comp, &storedUSD); err != nil {
 			return nil, err
 		}
-		if pricedBy == PricedByNone {
-			continue // the library could not price this request: it booked no saving
-		}
-		// observedUSD is what the row booked, in dollars: the stored figure for a row the library
-		// priced, else its tokens re-priced at the replay's rates.
+		// observedUSD is what the row booked, in dollars: the accountant library's own stored figure.
 		observedUSD := func(rq *adaptReq) float64 {
-			if pricedBy == PricedByAccountant {
-				return storedUSD
-			}
-			u := unique
-			if u < 0 {
-				u = 0
-			} else if u > gross {
-				u = gross // shared content keys can over-attribute, as in Event.Price
-			}
-			tail, repeat, _ := adaptRates(rq)
-			return (float64(u)*tail + float64(gross-u)*repeat) * rq.factor
+			return storedUSD
 		}
 		// Savings to date: every priced request in the window, whether or not its content is stored.
 		if ar := all[id]; ar != nil {
