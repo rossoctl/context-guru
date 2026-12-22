@@ -46,9 +46,10 @@ func TestOwnerNamesTheInjectors(t *testing.T) {
 //     declaration or a system block (accwire/envelope.go's `fingerprinted` calls); accountant#230
 //     (context-guru#1599 Part 1) extended host/wire to fingerprint that case too -- see
 //     TestEnvelopeOpsPlainRewriteFingerprintMatchesAccwireWithTheGateOn, now byte-equal. A 1h
-//     RELABEL anchored in tools or system (not a plain rewrite) is a SEPARATE, still-open case:
-//     relabelOp's own section gate is untouched by #230 -- see
-//     TestEnvelopeOpsSystemRelabelStillDiffersFromAccwireWithTheGateOn.
+//     RELABEL anchored in tools or system (not a plain rewrite) was a SEPARATE case; its
+//     fingerprint half closed in turn by accountant#233 (accountant v0.25.0) -- see
+//     TestEnvelopeOpsSystemRelabelFingerprintMatchesAccwireWithTheGateOn. Its ChangeID still
+//     differs, for the same reason as TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire.
 //
 // This table (TestEnvelopeOpsMatchAccwire) runs with the gate at its bare default (off), where this
 // one case would still mismatch on host/wire's fields alone, so it stays out of that table.
@@ -203,16 +204,24 @@ func TestEnvelopeOpsPlainRewriteFingerprintMatchesAccwireWithTheGateOn(t *testin
 	}
 }
 
-// TestEnvelopeOpsSystemRelabelStillDiffersFromAccwireWithTheGateOn documents a SECOND, still-open
-// residual of delta 1 (context-guru#1599 Part 1), found by round-3 review: accountant#230 fixed
-// host/wire's PLAIN-REWRITE fingerprinting (see the test above) but left `relabelOp`'s own
-// `at.Section != accountant.SectionMessages` gate untouched, so a 1h relabel of a TOOLS or SYSTEM
-// mark still gets no `SetsTTL` and no fingerprint from host/wire, unlike accwire (with its gate on,
-// the proxy's production default), which sets both for every relabel regardless of section. This
-// matters in practice: apply/headttl.go's own strategy relabels exactly the tools and system marks
-// (headTTLPaths), so this is the COMMON 1h-relabel shape, not an edge case. Not yet named as a
-// delta or decided; see the PR body.
-func TestEnvelopeOpsSystemRelabelStillDiffersFromAccwireWithTheGateOn(t *testing.T) {
+// TestEnvelopeOpsSystemRelabelFingerprintMatchesAccwireWithTheGateOn used to document a SECOND,
+// still-open residual of delta 1 (context-guru#1599 Part 1), found by round-3 review:
+// accountant#230 fixed host/wire's PLAIN-REWRITE fingerprinting (see the test above) but left
+// `relabelOp`'s own `at.Section != accountant.SectionMessages` gate untouched, so a 1h relabel of
+// a TOOLS or SYSTEM mark got no `SetsTTL` and no fingerprint from host/wire, unlike accwire (with
+// its gate on, the proxy's production default), which set both for every relabel regardless of
+// section. That mattered in practice: apply/headttl.go's own strategy relabels exactly the tools
+// and system marks (headTTLPaths), so it was the COMMON 1h-relabel shape, not an edge case.
+//
+// accountant#233 (accountant v0.25.0) closed the FINGERPRINT half of this: relabelOp now
+// fingerprints every relabel, in every section, the same as accwire with its gate on. The engine's
+// hash-based end rule (markByHash) stays messages-only -- it is built for a splice, which never
+// touches tools or system -- so a tools/system relabel now falls to the position rule instead,
+// which decides it the same way. The ChangeID still differs, for the SAME, already-documented
+// reason as TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire below: accountant#230 keyed
+// every system-block ChangeID by block index, accwire still books the bare hash. This test checks
+// only the fingerprint fields now agree; the ChangeID divergence is that other test's to own.
+func TestEnvelopeOpsSystemRelabelFingerprintMatchesAccwireWithTheGateOn(t *testing.T) {
 	accwire.SetFingerprints(true)
 	defer accwire.SetFingerprints(false)
 	const toolA = `{"name":"a","description":"da","input_schema":{"type":"object"}}`
@@ -228,10 +237,13 @@ func TestEnvelopeOpsSystemRelabelStillDiffersFromAccwireWithTheGateOn(t *testing
 	if want[0].SetsTTL != "1h" || want[0].BeforeHash == 0 {
 		t.Fatalf("accwire (gate on) should set SetsTTL and a real fingerprint for this relabel, got %+v", want[0])
 	}
-	if got[0].SetsTTL != "" || got[0].BeforeHash != 0 || got[0].AfterHash != 0 {
-		t.Errorf("expected the documented residual divergence (host/wire still reports no SetsTTL and no "+
-			"fingerprint for a tools/system relabel), got %+v -- if this now matches, accountant/host/wire's "+
-			"relabelOp section gate has been extended; update this test and the PR body's delta list", got[0])
+	if got[0].BeforeHash != want[0].BeforeHash || got[0].AfterHash != want[0].AfterHash || got[0].SetsTTL != want[0].SetsTTL {
+		t.Errorf("fingerprint mismatch with the fingerprint gate on (accountant#233 should have closed this)\nadapter: %+v\naccwire: %+v", got[0], want[0])
+	}
+	// The ChangeID itself still differs (see TestEnvelopeOpsSystemRewriteChangeIDDiffersFromAccwire):
+	// accwire books the bare hash, host/wire books the index-keyed form.
+	if got[0].ChangeID == want[0].ChangeID {
+		t.Errorf("expected the already-documented ChangeID divergence to persist, got the same ChangeID %q on both sides", got[0].ChangeID)
 	}
 }
 
