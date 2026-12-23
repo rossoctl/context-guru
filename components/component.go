@@ -1274,10 +1274,10 @@ type KeepAliveReport struct {
 	CacheRead, CacheWrite, Output int64
 	CostUSD                       float64
 	// Currency is the price table's own unit (modelinfo.Price.Unit()) that CostUSD is really
-	// priced in, despite its name two lines up: an operator's MODEL_PRICES can name any
-	// currency, and nothing here converts it. "" when CostUSD was never priced (CostUSD is then
-	// 0 too, the same ambiguity CostUSD's own doc below describes). A sink maps this the same
-	// way accrec.BuildCostFacts maps cost.currency: "usd" when strings.EqualFold(Currency,
+	// priced in, despite CostUSD's own name one line up: an operator's MODEL_PRICES can name any
+	// currency, and nothing here converts it. "" when CostUSD was never priced, the same "0 or
+	// unpriced?" ambiguity accrec.PingFields' own comment on CostUSD describes. A sink maps this
+	// the same way accrec.BuildCostFacts maps cost.currency: "usd" when strings.EqualFold(Currency,
 	// modelinfo.USD), else "other" (#1751).
 	Currency   string
 	Status     int
