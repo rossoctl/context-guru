@@ -243,3 +243,74 @@ func TestCGAppliedCorrectedOnAPrepareStagePanic(t *testing.T) {
 		t.Errorf(`cg.fallback_reason = %v (present %v), want "panic"`, v, ok)
 	}
 }
+
+// TestCGExpandWiredThroughARealRequestWithDashboardOff is the regression guard for a gap where
+// expandSinks wired onto cp (the dashboard capture) only, so a dashboard-off deployment (no
+// Options.Dashboard, the lean capture accCapture builds) counted no expand calls at all and
+// cg.expand.* stayed empty end to end in events-clickhouse, even though cg.expand.* was already
+// wired for the dashboard-on path.
+//
+// It drives the repair path (the client answered our own context_guru_expand tool_use with
+// "No such tool available" itself, same body shape as expand_duplication_test.go's duplication
+// tests): proxy.go's RepairExpand hook calls h.repairExpandErrors, which now wires expandSinks
+// onto ac, not cp. With no Options.Dashboard, cp is nil and ac is the lean accCapture capture, so
+// this request takes the dashboard-off path throughout, including finishAccountant's own
+// emitEvent call.
+func TestCGExpandWiredThroughARealRequestWithDashboardOff(t *testing.T) {
+	original := strings.Repeat("the original tool output line that had to come back\n", 200)
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer up.Close()
+
+	em, logger := newTestEmitter(t)
+	cfg, err := config.LoadBytes([]byte("preset: conservative\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agg := metrics.NewAggregator()
+	pipe, err := cfg.Build(agg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(pipe, store.NewMemory(store.Options{}), agg, Options{
+		OpenAIUpstream: up.URL,
+		Events:         em,
+		Prices:         fixedPricer{},
+		// No Dashboard: cp is nil for every request, and ac (accCapture) is the lean capture.
+	})
+	t.Cleanup(h.Close)
+	h.store.Put("HASH", []byte(original))
+
+	srv := httptest.NewServer(h.Mux())
+	defer srv.Close()
+
+	body := `{"model":"gpt-x","messages":[` +
+		`{"role":"user","content":"go"},` +
+		`{"role":"tool","tool_call_id":"call_0","content":` + jsonStr(original) + `},` +
+		`{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{` +
+		`"name":"context_guru_expand","arguments":"{\"id\":\"HASH\"}"}}]},` +
+		`{"role":"tool","tool_call_id":"call_1","content":"Error: No such tool available: context_guru_expand"}]}`
+	resp, err := http.Post(srv.URL+"/openai/v1/chat/completions", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxy returned %d, want 200", resp.StatusCode)
+	}
+
+	testutil.WaitForState(t, "one accountant.request record",
+		func() bool { return len(logger.all()) >= 1 },
+		func() string { return "waiting for finishAccountant's own emitEvent call" })
+	r := logger.all()[0]
+	if v, ok := attr(r, "cg.expand.calls"); !ok || v.AsInt64() != 1 {
+		t.Errorf(`cg.expand.calls = %v (present %v), want 1: the dashboard-off capture's own `+
+			`expandAcc never reached cg.*`, v, ok)
+	}
+	if v, ok := attr(r, "cg.expand.tokens"); !ok || v.AsInt64() <= 0 {
+		t.Errorf(`cg.expand.tokens = %v (present %v), want > 0`, v, ok)
+	}
+}

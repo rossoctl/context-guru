@@ -165,6 +165,10 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	// returns before noteCGEngineFacts), the correct "no engine" answer (a nil *CGEngineFacts
 	// means the whole cg.* group does not apply, events/cgengine.go's own doc comment), not a
 	// zero value standing in for it.
+	// noteCGExpand fills c.cg.Expand from this capture's own expandAcc here, right before host.CG
+	// reads c.cg, so it runs for both capture modes this method itself runs on (dashboard on: the
+	// finish path; dashboard off: finishAccountant's own call here).
+	c.noteCGExpand()
 	host.CG = c.cg
 	// accClientBody/accForwardedBody are the zero value when accEndNow never completed (a drop:
 	// accReq went back to nil via accDrop; this method's own guard above already requires accBegin
