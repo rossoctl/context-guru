@@ -10,6 +10,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/keepalive"
@@ -337,7 +338,7 @@ func TestPlanReplayStaysNearTheFixedKCost(t *testing.T) {
 		e.ThreadID = map[bool]string{true: "a:x", false: ""}[i%3 == 0]
 		e.CacheRead, e.CacheWrite, e.StopReason, e.WaitingFor = 90_000, 100, "tool_use", "own_tool"
 		if i%7 == 0 {
-			e.CacheMissReason, e.CacheRead, e.CacheWrite = CacheTTLExpiry, 0, 90_000
+			e.CacheMissReason, e.CacheRead, e.CacheWrite = cachecause.CacheTTLExpiry, 0, 90_000
 		}
 		batch = append(batch, e)
 		if len(batch) == 1000 {

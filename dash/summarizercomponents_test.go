@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/internal/tokens"
 )
@@ -56,7 +57,7 @@ func TestEveryNamedSummarizerGoesThroughTheLedgerAndCostAttribution(t *testing.T
 			const stored1, storedReplay = 1000 * 1.25e-6, 1000 * 1e-7
 			reused := map[string]int{offload.EventReusedCheckpoint: 1}
 			mk := func(ts int64, before int, fresh int64, gross, unique int, stored float64, ev map[string]int) *Event {
-				return asComponent(summarizeEvent(ts, before, "s", fresh, 50_000, CacheHit, gross, unique, stored, ev), name)
+				return asComponent(summarizeEvent(ts, before, "s", fresh, 50_000, cachecause.CacheHit, gross, unique, stored, ev), name)
 			}
 			a := mk(DayMs+1, 300_000, 1_000, 1000, 1000, stored1, map[string]int{offload.EventFreshSummary: 1})
 			a.CGLLMCostUSD = 0.40

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/tokens"
 )
 
@@ -15,7 +16,7 @@ import (
 func warmDropEvent(removed, rewrite int, written int64) *Event {
 	e := &Event{TS: 5, TenantID: "t", SessionID: "s", Model: "claude-sonnet-5", Status: 200,
 		TokensBefore: 100_000, TokensAfter: 100_000 - removed, SavedUnique: removed,
-		FreshInput: 50, CacheRead: 90_000, CacheWrite: written, OutputTokens: 500, CacheMissReason: CacheHit,
+		FreshInput: 50, CacheRead: 90_000, CacheWrite: written, OutputTokens: 500, CacheMissReason: cachecause.CacheHit,
 		Components: []CompRow{{Component: SweepComponent, Kind: "offload", Acted: true, Mutated: true,
 			SavedGross: removed, SavedUnique: removed,
 			Events: map[string]int{"sweep_applied_warm": 3, "sweep_warm_rewrite_tokens": rewrite}}},

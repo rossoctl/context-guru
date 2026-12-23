@@ -16,6 +16,7 @@ import (
 	"github.com/rossoctl/accountant"
 	acmetrics "github.com/rossoctl/accountant/metrics"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/proxy"
@@ -96,11 +97,11 @@ func push(t *testing.T, collector, token, machine string) {
 	ok := &dash.Event{Model: "claude-sonnet-5-5", Provider: "anthropic", Status: 200, FreshInput: 10, CacheRead: 20,
 		CacheWrite: 30, OutputTokens: 5, CostUSD: 0.01, UpstreamMs: 900, CGLatencyMs: 12, TTFBMs: 300}
 	ok.Stream = true
-	ok.CacheMissReason = dash.CacheTTLExpiry
+	ok.CacheMissReason = cachecause.CacheTTLExpiry
 	ok.Components = []dash.CompRow{{Component: "mask", DurationMs: 3}}
 	inf.Observe(ok, 1200*time.Millisecond)
 	bad := &dash.Event{Model: "claude-sonnet-5-5", Provider: "anthropic", Status: 529, CostUSD: 0.002, PriceEstimated: true,
-		CacheWrite: 100, CacheMissReason: dash.CacheTTLExpiry, UncompressedReason: dash.ReasonReverted}
+		CacheWrite: 100, CacheMissReason: cachecause.CacheTTLExpiry, UncompressedReason: dash.ReasonReverted}
 	bad.Components = []dash.CompRow{{Component: "mask", Err: "panic: x"}}
 	inf.Observe(bad, time.Second)
 	ping := &dash.Event{Model: "claude-sonnet-5-5", Provider: "anthropic", Status: 200, KeepAlive: true, CostUSD: 0.001}

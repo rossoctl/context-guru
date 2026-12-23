@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
 
@@ -487,21 +488,21 @@ func TestPrefixChangeCostIsAnObservationNotADebt(t *testing.T) {
 	}
 	if err := db.insertBatch([]*Event{
 		// The population that counts: we rewrote history, the next turn missed on a changed prefix.
-		mk(1_000, "blamed", true, CacheHit, 0.10),
-		mk(2_000, "blamed", false, CachePrefixChange, 0.50),
+		mk(1_000, "blamed", true, cachecause.CacheHit, 0.10),
+		mk(2_000, "blamed", false, cachecause.CachePrefixChange, 0.50),
 		// Same miss, but nothing had mutated on the previous turn — not ours to look at.
-		mk(1_000, "clean", false, CacheHit, 0.10),
-		mk(2_000, "clean", false, CachePrefixChange, 0.70),
+		mk(1_000, "clean", false, cachecause.CacheHit, 0.10),
+		mk(2_000, "clean", false, cachecause.CachePrefixChange, 0.70),
 		// Mutated, but the miss was the TTL, which wins ties and is not a prefix change.
-		mk(1_000, "expired", true, CacheHit, 0.10),
-		mk(2_000, "expired", false, CacheTTLExpiry, 0.90),
+		mk(1_000, "expired", true, cachecause.CacheHit, 0.10),
+		mk(2_000, "expired", false, cachecause.CacheTTLExpiry, 0.90),
 		// Same as "blamed", with a keep-alive PING between the mutating turn and the miss.
 		// A ping is not a turn: it carries no components, so if it is allowed to be "the
 		// session's previous turn" the EXISTS goes false and this row drops out of the
 		// diagnostic — under-reporting our own harm, which is the flattering direction.
-		mk(1_000, "pinged", true, CacheHit, 0.10),
+		mk(1_000, "pinged", true, cachecause.CacheHit, 0.10),
 		kaPingRow(1_500, "pinged"),
-		mk(2_000, "pinged", false, CachePrefixChange, 0.30),
+		mk(2_000, "pinged", false, cachecause.CachePrefixChange, 0.30),
 	}); err != nil {
 		t.Fatal(err)
 	}

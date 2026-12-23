@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
@@ -16,7 +17,7 @@ func newFactsRecorder() *Recorder {
 
 // causeMiss runs one cache-missing request through the same calls proxy/dashcapture.go makes and
 // returns the event, so the test sees the stored reason AND cause.
-func causeMiss(r *Recorder, session, threadID string, ts int64, f PrefixFacts) *Event {
+func causeMiss(r *Recorder, session, threadID string, ts int64, f cachecause.PrefixFacts) *Event {
 	return causeMissWith(r, session, threadID, ts, f, 0, 200)
 }
 
@@ -24,7 +25,7 @@ func causeMiss(r *Recorder, session, threadID string, ts int64, f PrefixFacts) *
 // in proxy/dashcapture.go: the TTL test uses the gap since the last request on the SAME model.
 // The facts carry no PromptTokens, so the previous prompt reads as unknown: the label behaves
 // as it did before #496. usageTurn below covers the known-previous-prompt shape.
-func causeMissWith(r *Recorder, session, threadID string, ts int64, f PrefixFacts, read int64, status int) *Event {
+func causeMissWith(r *Recorder, session, threadID string, ts int64, f cachecause.PrefixFacts, read int64, status int) *Event {
 	f.TS = ts
 	seenSession, seenModel, since := r.ObserveThread("t1", session, threadID, f.Model, ts)
 	cause, modelGap, known, _, prevPrompt, _ := r.ObservePrefix(session, threadID, "", false, f, status >= 200 && status < 300)
@@ -36,33 +37,33 @@ func causeMissWith(r *Recorder, session, threadID string, ts int64, f PrefixFact
 	return e
 }
 
-func base() PrefixFacts {
-	return PrefixFacts{Model: "m", DeclDigest: "d1", Tools: 20, SystemHash: "s1", SystemBlocks: 3, Effort: "high", Thinking: "adaptive"}
+func base() cachecause.PrefixFacts {
+	return cachecause.PrefixFacts{Model: "m", DeclDigest: "d1", Tools: 20, SystemHash: "s1", SystemBlocks: 3, Effort: "high", Thinking: "adaptive"}
 }
 
 func TestPrefixCauses(t *testing.T) {
 	const t0 = int64(1_700_000_000_000)
 	const gap = 60_000 // inside the TTL, past the concurrent threshold
-	rewrote := func(f PrefixFacts) PrefixFacts { f.Rewrote = true; return f }
-	bypass := func(f PrefixFacts) PrefixFacts { f.Bypassed = true; return f }
+	rewrote := func(f cachecause.PrefixFacts) cachecause.PrefixFacts { f.Rewrote = true; return f }
+	bypass := func(f cachecause.PrefixFacts) cachecause.PrefixFacts { f.Bypassed = true; return f }
 	cases := []struct {
 		name            string
-		first, second   PrefixFacts
+		first, second   cachecause.PrefixFacts
 		gapMs           int64
 		wantReason, why string
 	}{
-		{"tools digest changed", base(), func() PrefixFacts { f := base(); f.DeclDigest = "d2"; return f }(), gap, CachePrefixChange, CauseToolsChanged},
-		{"tool count changed", base(), func() PrefixFacts { f := base(); f.Tools = 21; return f }(), gap, CachePrefixChange, CauseToolsChanged},
-		{"system hash changed", base(), func() PrefixFacts { f := base(); f.SystemHash = "s2"; return f }(), gap, CachePrefixChange, CauseSystemChanged},
-		{"system block count changed", base(), func() PrefixFacts { f := base(); f.SystemBlocks = 4; return f }(), gap, CachePrefixChange, CauseSystemChanged},
-		{"effort changed", base(), func() PrefixFacts { f := base(); f.Effort = "low"; return f }(), gap, CachePrefixChange, CauseEffortChanged},
-		{"thinking mode changed", base(), func() PrefixFacts { f := base(); f.Thinking = "disabled"; return f }(), gap, CachePrefixChange, CauseEffortChanged},
-		{"bypass after a rewritten turn", rewrote(base()), bypass(base()), gap, CachePrefixChange, CauseCompactionAfterRewrite},
-		{"bypass flip with no rewrite", base(), bypass(base()), gap, CachePrefixChange, CauseBypassFlip},
-		{"no change is unknown", base(), base(), gap, CacheUnknown, ""},
-		{"no change, under the concurrent gap", base(), base(), concurrentGapMs - 1, CacheUnknown, CauseConcurrent},
-		{"no change, at the concurrent gap", base(), base(), concurrentGapMs, CacheUnknown, ""},
-		{"an unread digest is no evidence", base(), func() PrefixFacts { f := base(); f.DeclDigest = ""; return f }(), gap, CacheUnknown, ""},
+		{"tools digest changed", base(), func() cachecause.PrefixFacts { f := base(); f.DeclDigest = "d2"; return f }(), gap, cachecause.CachePrefixChange, cachecause.CauseToolsChanged},
+		{"tool count changed", base(), func() cachecause.PrefixFacts { f := base(); f.Tools = 21; return f }(), gap, cachecause.CachePrefixChange, cachecause.CauseToolsChanged},
+		{"system hash changed", base(), func() cachecause.PrefixFacts { f := base(); f.SystemHash = "s2"; return f }(), gap, cachecause.CachePrefixChange, cachecause.CauseSystemChanged},
+		{"system block count changed", base(), func() cachecause.PrefixFacts { f := base(); f.SystemBlocks = 4; return f }(), gap, cachecause.CachePrefixChange, cachecause.CauseSystemChanged},
+		{"effort changed", base(), func() cachecause.PrefixFacts { f := base(); f.Effort = "low"; return f }(), gap, cachecause.CachePrefixChange, cachecause.CauseEffortChanged},
+		{"thinking mode changed", base(), func() cachecause.PrefixFacts { f := base(); f.Thinking = "disabled"; return f }(), gap, cachecause.CachePrefixChange, cachecause.CauseEffortChanged},
+		{"bypass after a rewritten turn", rewrote(base()), bypass(base()), gap, cachecause.CachePrefixChange, cachecause.CauseCompactionAfterRewrite},
+		{"bypass flip with no rewrite", base(), bypass(base()), gap, cachecause.CachePrefixChange, cachecause.CauseBypassFlip},
+		{"no change is unknown", base(), base(), gap, cachecause.CacheUnknown, ""},
+		{"no change, under the concurrent gap", base(), base(), cachecause.ConcurrentGapMs - 1, cachecause.CacheUnknown, cachecause.CauseConcurrent},
+		{"no change, at the concurrent gap", base(), base(), cachecause.ConcurrentGapMs, cachecause.CacheUnknown, ""},
+		{"an unread digest is no evidence", base(), func() cachecause.PrefixFacts { f := base(); f.DeclDigest = ""; return f }(), gap, cachecause.CacheUnknown, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,7 +87,7 @@ func TestAModelSwitchIsNamed(t *testing.T) {
 	b.Messages = 40
 	r.seenModel["t1\x00m2"] = true // m2 ran in another session, so this is not a cold start
 	e := causeMiss(r, "s1", "", t0+60_000, b)
-	if e.CacheMissReason != CachePrefixChange || e.CacheMissCause != CauseModelChanged {
+	if e.CacheMissReason != cachecause.CachePrefixChange || e.CacheMissCause != cachecause.CauseModelChanged {
 		t.Errorf("reason/cause = %q/%q, want prefix_change/model_changed", e.CacheMissReason, e.CacheMissCause)
 	}
 }
@@ -106,14 +107,14 @@ func TestAnEntryBelongsToItsModel(t *testing.T) {
 	}
 	// C is 6 min after A but only 5 min after B. Measured from B (the thread's last request) the
 	// entry looks live. Measured from A, the last request on C's model, it expired.
-	if e := run(6*60_000, 0); e.CacheMissReason != CacheTTLExpiry || e.CacheMissCause != "" {
+	if e := run(6*60_000, 0); e.CacheMissReason != cachecause.CacheTTLExpiry || e.CacheMissCause != "" {
 		t.Errorf("C at 6 min = %q/%q, want ttl_expiry with no cause", e.CacheMissReason, e.CacheMissCause)
 	}
 	// 2 min after A: the entry is live. A read is a hit, and a miss has no model_changed cause.
-	if e := run(2*60_000, 5000); e.CacheMissReason != CacheHit {
+	if e := run(2*60_000, 5000); e.CacheMissReason != cachecause.CacheHit {
 		t.Errorf("C at 2 min with a read = %q, want hit", e.CacheMissReason)
 	}
-	if e := run(2*60_000, 0); e.CacheMissCause == CauseModelChanged || e.CacheMissReason != CacheUnknown {
+	if e := run(2*60_000, 0); e.CacheMissCause == cachecause.CauseModelChanged || e.CacheMissReason != cachecause.CacheUnknown {
 		t.Errorf("C at 2 min, missed = %q/%q, want unknown and never model_changed", e.CacheMissReason, e.CacheMissCause)
 	}
 }
@@ -128,10 +129,10 @@ func TestRewriteEffectEndsAfterABypass(t *testing.T) {
 	by := base()
 	by.Bypassed = true
 	causeMiss(r, "s1", "", t0, rw)
-	if e := causeMiss(r, "s1", "", t0+60_000, by); e.CacheMissCause != CauseCompactionAfterRewrite {
-		t.Fatalf("first bypass cause = %q, want %q", e.CacheMissCause, CauseCompactionAfterRewrite)
+	if e := causeMiss(r, "s1", "", t0+60_000, by); e.CacheMissCause != cachecause.CauseCompactionAfterRewrite {
+		t.Fatalf("first bypass cause = %q, want %q", e.CacheMissCause, cachecause.CauseCompactionAfterRewrite)
 	}
-	if e := causeMiss(r, "s1", "", t0+120_000, by); e.CacheMissReason != CacheUnknown || e.CacheMissCause != "" {
+	if e := causeMiss(r, "s1", "", t0+120_000, by); e.CacheMissReason != cachecause.CacheUnknown || e.CacheMissCause != "" {
 		t.Errorf("second bypass = %q/%q, want unknown with no cause", e.CacheMissReason, e.CacheMissCause)
 	}
 }
@@ -155,12 +156,12 @@ func TestInterleavedThreadsCompareWithTheirOwnPreviousRequest(t *testing.T) {
 	}
 	m, s := run("", "a:S")
 	for name, e := range map[string]*Event{"main": m, "sub": s} {
-		if e.CacheMissReason != CacheUnknown || e.CacheMissCause != "" {
+		if e.CacheMissReason != cachecause.CacheUnknown || e.CacheMissCause != "" {
 			t.Errorf("%s thread with ids: %q/%q, want unknown with no cause", name, e.CacheMissReason, e.CacheMissCause)
 		}
 	}
 	m, _ = run("", "")
-	if m.CacheMissReason != CachePrefixChange || m.CacheMissCause != CauseToolsChanged {
+	if m.CacheMissReason != cachecause.CachePrefixChange || m.CacheMissCause != cachecause.CauseToolsChanged {
 		t.Fatalf("control: both threads on one key gave %q/%q; the fixture no longer interleaves", m.CacheMissReason, m.CacheMissCause)
 	}
 }
@@ -172,8 +173,8 @@ func TestAnInheritingThreadComparesWithItsParent(t *testing.T) {
 	changed.SystemHash = "s2"
 	r := newFactsRecorder()
 	r.ObservePrefix("s1", "", "", false, base(), true)
-	if got, _, _, _, _, _ := r.ObservePrefix("s1", "p:fork", "", true, changed, true); got != CauseSystemChanged {
-		t.Errorf("fork from the primary thread = %q, want %q", got, CauseSystemChanged)
+	if got, _, _, _, _, _ := r.ObservePrefix("s1", "p:fork", "", true, changed, true); got != cachecause.CauseSystemChanged {
+		t.Errorf("fork from the primary thread = %q, want %q", got, cachecause.CauseSystemChanged)
 	}
 	r = newFactsRecorder()
 	r.ObservePrefix("s1", "", "", false, base(), true)
@@ -191,7 +192,7 @@ func TestCacheMissCausePersistsAndMigrates(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := mkEvent(1000, "s1", "m", 100, 90)
-	e.CacheMissReason, e.CacheMissCause = CachePrefixChange, CauseToolsChanged
+	e.CacheMissReason, e.CacheMissCause = cachecause.CachePrefixChange, cachecause.CauseToolsChanged
 	if err := db.insertBatch([]*Event{e}); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestCacheMissCausePersistsAndMigrates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.CacheMissReason != CachePrefixChange || got.CacheMissCause != CauseToolsChanged {
+	if got.CacheMissReason != cachecause.CachePrefixChange || got.CacheMissCause != cachecause.CauseToolsChanged {
 		t.Errorf("round trip = %q/%q", got.CacheMissReason, got.CacheMissCause)
 	}
 	// Drop the column to look like a file from before this change, then reopen.
@@ -216,7 +217,7 @@ func TestCacheMissCausePersistsAndMigrates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if old.CacheMissReason != CachePrefixChange || old.CacheMissCause != "" {
+	if old.CacheMissReason != cachecause.CachePrefixChange || old.CacheMissCause != "" {
 		t.Errorf("old row after migration = %q/%q, want prefix_change with an empty cause", old.CacheMissReason, old.CacheMissCause)
 	}
 }
@@ -233,8 +234,8 @@ func TestAnEarlierRewriteStillExplainsALaterBypass(t *testing.T) {
 	causeMiss(r, "s1", "", t0, rw)
 	causeMiss(r, "s1", "", t0+60_000, base())
 	causeMiss(r, "s1", "", t0+120_000, base())
-	if e := causeMiss(r, "s1", "", t0+180_000, by); e.CacheMissCause != CauseCompactionAfterRewrite {
-		t.Errorf("cause = %q, want %q", e.CacheMissCause, CauseCompactionAfterRewrite)
+	if e := causeMiss(r, "s1", "", t0+180_000, by); e.CacheMissCause != cachecause.CauseCompactionAfterRewrite {
+		t.Errorf("cause = %q, want %q", e.CacheMissCause, cachecause.CauseCompactionAfterRewrite)
 	}
 }
 
@@ -247,7 +248,7 @@ func TestAFailedRequestDoesNotReplaceTheBaseline(t *testing.T) {
 	bad.DeclDigest = "d-bad"
 	causeMissWith(r, "s1", "", t0+60_000, bad, 0, 400)
 	// Same tools as the first request: nothing changed against the last GOOD request.
-	if e := causeMiss(r, "s1", "", t0+120_000, base()); e.CacheMissReason != CacheUnknown || e.CacheMissCause != "" {
+	if e := causeMiss(r, "s1", "", t0+120_000, base()); e.CacheMissReason != cachecause.CacheUnknown || e.CacheMissCause != "" {
 		t.Errorf("after a failed request = %q/%q, want unknown with no cause", e.CacheMissReason, e.CacheMissCause)
 	}
 }
@@ -255,8 +256,8 @@ func TestAFailedRequestDoesNotReplaceTheBaseline(t *testing.T) {
 // A miss that wrote no cache is not a prefix change, even when something differs.
 func TestAMissThatWroteNothingIsNotAPrefixChange(t *testing.T) {
 	e := &Event{CacheWrite: 0}
-	e.AttributeCache(true, true, 60_000, fiveMin, CauseToolsChanged, 0)
-	if e.CacheMissReason != CacheUnknown || e.CacheMissCause != "" {
+	e.AttributeCache(true, true, 60_000, fiveMin, cachecause.CauseToolsChanged, 0)
+	if e.CacheMissReason != cachecause.CacheUnknown || e.CacheMissCause != "" {
 		t.Errorf("= %q/%q, want unknown with no cause", e.CacheMissReason, e.CacheMissCause)
 	}
 }
@@ -272,10 +273,10 @@ func TestOverviewPrefixChangeCostCountsOnlyMeasuredRows(t *testing.T) {
 		return e
 	}
 	if err := db.insertBatch([]*Event{
-		mk(1_000, CacheHit, "", 0.10),
-		mk(2_000, CachePrefixChange, CauseToolsChanged, 0.50),
-		mk(3_000, CacheUnknown, "", 0.70),
-		mk(4_000, CacheUnknown, CauseConcurrent, 0.90),
+		mk(1_000, cachecause.CacheHit, "", 0.10),
+		mk(2_000, cachecause.CachePrefixChange, cachecause.CauseToolsChanged, 0.50),
+		mk(3_000, cachecause.CacheUnknown, "", 0.70),
+		mk(4_000, cachecause.CacheUnknown, cachecause.CauseConcurrent, 0.90),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -296,10 +297,10 @@ func TestAShortFirstRequestOnAModelIsColdStart(t *testing.T) {
 		wantReason string
 		wantCause  string
 	}{
-		{1, CacheColdStart, ""},
-		{2, CacheColdStart, ""},
-		{3, CachePrefixChange, CauseModelChanged},
-		{40, CachePrefixChange, CauseModelChanged},
+		{1, cachecause.CacheColdStart, ""},
+		{2, cachecause.CacheColdStart, ""},
+		{3, cachecause.CachePrefixChange, cachecause.CauseModelChanged},
+		{40, cachecause.CachePrefixChange, cachecause.CauseModelChanged},
 	} {
 		r := newFactsRecorder()
 		r.seenModel["t1\x00m2"] = true // another session ran m2: only the thread rule applies
@@ -324,10 +325,10 @@ func TestAShortRequestOnAKnownModelIsNotColdStart(t *testing.T) {
 	b.Messages = 2
 	b.Tools = 21
 	e := causeMiss(r, "s1", "", t0+60_000, b)
-	if e.CacheMissReason != CachePrefixChange || e.CacheMissCause != CauseToolsChanged {
+	if e.CacheMissReason != cachecause.CachePrefixChange || e.CacheMissCause != cachecause.CauseToolsChanged {
 		t.Errorf("short request on a known model = %q/%q, want prefix_change/tools_changed", e.CacheMissReason, e.CacheMissCause)
 	}
-	if e := causeMissWith(r, "s1", "", t0+120_000, b, 5000, 200); e.CacheMissReason != CacheHit {
+	if e := causeMissWith(r, "s1", "", t0+120_000, b, 5000, 200); e.CacheMissReason != cachecause.CacheHit {
 		t.Errorf("short request with a read = %q, want hit", e.CacheMissReason)
 	}
 }
@@ -346,12 +347,12 @@ func TestTheFirstSuccessAfterAFailureIsColdStart(t *testing.T) {
 		long.Model, long.Messages = "m2", 178
 		causeMissWith(r, "s1", "", t0+60_000, long, 0, status)
 		e := causeMiss(r, "s1", "", t0+120_000, long)
-		if e.CacheMissReason != CacheColdStart || e.CacheMissCause != "" {
+		if e.CacheMissReason != cachecause.CacheColdStart || e.CacheMissCause != "" {
 			t.Errorf("status %d: first success = %q/%q, want cold_start", status, e.CacheMissReason, e.CacheMissCause)
 		}
 		// The success is now seen. A later miss is an ordinary one again.
 		long.Tools = 21
-		if e := causeMiss(r, "s1", "", t0+180_000, long); e.CacheMissReason != CachePrefixChange || e.CacheMissCause != CauseToolsChanged {
+		if e := causeMiss(r, "s1", "", t0+180_000, long); e.CacheMissReason != cachecause.CachePrefixChange || e.CacheMissCause != cachecause.CauseToolsChanged {
 			t.Errorf("status %d: later miss = %q/%q, want prefix_change/tools_changed", status, e.CacheMissReason, e.CacheMissCause)
 		}
 	}
@@ -366,15 +367,15 @@ func TestAFailureAfterASuccessKeepsTheModelSeen(t *testing.T) {
 	causeMiss(r, "s1", "", t0, a)
 	causeMissWith(r, "s1", "", t0+60_000, a, 0, 502)
 	a.Tools = 21
-	if e := causeMiss(r, "s1", "", t0+120_000, a); e.CacheMissReason != CachePrefixChange || e.CacheMissCause != CauseToolsChanged {
+	if e := causeMiss(r, "s1", "", t0+120_000, a); e.CacheMissReason != cachecause.CachePrefixChange || e.CacheMissCause != cachecause.CauseToolsChanged {
 		t.Errorf("after success then failure = %q/%q, want prefix_change/tools_changed", e.CacheMissReason, e.CacheMissCause)
 	}
 }
 
 // usageTurn runs one request through the same calls proxy/dashcapture.go makes, with the
-// request's own usage numbers, so PrefixFacts.PromptTokens (fresh + read + write) is the figure
+// request's own usage numbers, so cachecause.PrefixFacts.PromptTokens (fresh + read + write) is the figure
 // FactsOf records in production. This is the shape issue #496's partial reads have.
-func usageTurn(r *Recorder, session, threadID string, ts int64, f PrefixFacts, fresh, read, write int64) *Event {
+func usageTurn(r *Recorder, session, threadID string, ts int64, f cachecause.PrefixFacts, fresh, read, write int64) *Event {
 	f.TS = ts
 	f.PromptTokens = fresh + read + write
 	seenSession, seenModel, since := r.ObserveThread("t1", session, threadID, f.Model, ts)
@@ -396,7 +397,7 @@ func TestALargePartialReadIsAMiss(t *testing.T) {
 	toolsChanged := base()
 	toolsChanged.DeclDigest = "d2"
 	// The previous request wrote a 400k-token prompt; this one reads 50k of it and writes 350k.
-	run := func(gapMs int64, second PrefixFacts, read, write int64) *Event {
+	run := func(gapMs int64, second cachecause.PrefixFacts, read, write int64) *Event {
 		r := newFactsRecorder()
 		usageTurn(r, "s1", "", t0, base(), 10_000, 0, 390_000)
 		return usageTurn(r, "s1", "", t0+gapMs, second, 0, read, write)
@@ -404,14 +405,14 @@ func TestALargePartialReadIsAMiss(t *testing.T) {
 	cases := []struct {
 		name                  string
 		gapMs                 int64
-		second                PrefixFacts
+		second                cachecause.PrefixFacts
 		read, write           int64
 		wantReason, wantCause string
 	}{
-		{"62 s later, tools changed", 62_000, toolsChanged, 50_000, 350_000, CachePrefixChange, CauseToolsChanged},
-		{"6 min later", 6 * 60_000, toolsChanged, 50_000, 350_000, CacheTTLExpiry, ""},
-		{"no measured change", 62_000, base(), 50_000, 350_000, CacheUnknown, ""},
-		{"a read that covers the prompt", 62_000, base(), 400_000, 1_000, CacheHit, ""},
+		{"62 s later, tools changed", 62_000, toolsChanged, 50_000, 350_000, cachecause.CachePrefixChange, cachecause.CauseToolsChanged},
+		{"6 min later", 6 * 60_000, toolsChanged, 50_000, 350_000, cachecause.CacheTTLExpiry, ""},
+		{"no measured change", 62_000, base(), 50_000, 350_000, cachecause.CacheUnknown, ""},
+		{"a read that covers the prompt", 62_000, base(), 400_000, 1_000, cachecause.CacheHit, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -424,14 +425,14 @@ func TestALargePartialReadIsAMiss(t *testing.T) {
 	// The first request of a thread has no previous prompt, so a partial-read verdict is
 	// impossible: it keeps today's label (a read is a hit).
 	r := newFactsRecorder()
-	if e := usageTurn(r, "s2", "", t0, base(), 0, 50_000, 350_000); e.CacheMissReason != CacheHit {
+	if e := usageTurn(r, "s2", "", t0, base(), 0, 50_000, 350_000); e.CacheMissReason != cachecause.CacheHit {
 		t.Errorf("first request of a thread = %q, want hit (as today)", e.CacheMissReason)
 	}
 }
 
 // ttlTurn mirrors proxy/dashcapture.go: the TTL comes from the billed tier of the thread's
 // previous same-model request, as ObservePrefix returns it.
-func ttlTurn(r *Recorder, ts int64, f PrefixFacts, read, write, write1h int64) *Event {
+func ttlTurn(r *Recorder, ts int64, f cachecause.PrefixFacts, read, write, write1h int64) *Event {
 	ev := &Event{TS: ts, CacheRead: read, CacheWrite: write, CacheWrite1h: write1h}
 	derived := FactsOf(ev)
 	f.TS, f.OneHour, f.NoWrite, f.PromptTokens = ts, derived.OneHour, derived.NoWrite, derived.PromptTokens
@@ -452,20 +453,20 @@ func ttlTurn(r *Recorder, ts int64, f PrefixFacts, read, write, write1h int64) *
 func TestTTLExpiryUsesTheBilledTier(t *testing.T) {
 	const t0 = int64(1_700_000_000_000)
 	const min = int64(60_000)
-	changed := func() PrefixFacts { f := base(); f.SystemHash = "s2"; return f }
+	changed := func() cachecause.PrefixFacts { f := base(); f.SystemHash = "s2"; return f }
 	for _, tc := range []struct {
 		name    string
 		write1h int64
 		gapMin  int64
-		next    PrefixFacts
+		next    cachecause.PrefixFacts
 		want    string
 	}{
-		{"1h thread, miss after 20 min, changed prefix", 400_000, 20, changed(), CachePrefixChange},
-		{"1h thread, miss after 20 min, no change", 400_000, 20, base(), CacheUnknown},
-		{"1h thread, miss after 70 min", 400_000, 70, changed(), CacheTTLExpiry},
-		{"1h asked, billed 5m, miss after 10 min", 0, 10, changed(), CacheTTLExpiry},
-		{"5m thread, miss after 10 min", 0, 10, changed(), CacheTTLExpiry},
-		{"5m thread, miss after 3 min", 0, 3, changed(), CachePrefixChange},
+		{"1h thread, miss after 20 min, changed prefix", 400_000, 20, changed(), cachecause.CachePrefixChange},
+		{"1h thread, miss after 20 min, no change", 400_000, 20, base(), cachecause.CacheUnknown},
+		{"1h thread, miss after 70 min", 400_000, 70, changed(), cachecause.CacheTTLExpiry},
+		{"1h asked, billed 5m, miss after 10 min", 0, 10, changed(), cachecause.CacheTTLExpiry},
+		{"5m thread, miss after 10 min", 0, 10, changed(), cachecause.CacheTTLExpiry},
+		{"5m thread, miss after 3 min", 0, 3, changed(), cachecause.CachePrefixChange},
 	} {
 		r := newFactsRecorder()
 		ttlTurn(r, t0, base(), 0, 400_000, tc.write1h)
@@ -483,8 +484,8 @@ func TestTTLTierSurvivesAReadOnlyTurn(t *testing.T) {
 	ttlTurn(r, t0+2*min, base(), 400_000, 0, 0) // read only: keeps the 1h tier
 	f := base()
 	f.SystemHash = "s2"
-	if got := ttlTurn(r, t0+30*min, f, 0, 400_000, 400_000).CacheMissReason; got != CachePrefixChange {
-		t.Errorf("reason = %q, want %q", got, CachePrefixChange)
+	if got := ttlTurn(r, t0+30*min, f, 0, 400_000, 400_000).CacheMissReason; got != cachecause.CachePrefixChange {
+		t.Errorf("reason = %q, want %q", got, cachecause.CachePrefixChange)
 	}
 }
 
@@ -508,12 +509,12 @@ func TestTTLExpiryOnAMixedWriteUsesTheHeadRule(t *testing.T) {
 	r := newFactsRecorder()
 	ttlTurn(r, t0, base(), 0, 50_000, 10_000) // 1h head (10k) over a 5m tail (40k)
 	// Head still alive, tail re-created, nothing differed.
-	if got := ttlTurn(r, t0+20*60_000, base(), 10_000, 40_000, 0).CacheMissReason; got != CacheUnknown {
-		t.Errorf("reason = %q, want %q", got, CacheUnknown)
+	if got := ttlTurn(r, t0+20*60_000, base(), 10_000, 40_000, 0).CacheMissReason; got != cachecause.CacheUnknown {
+		t.Errorf("reason = %q, want %q", got, cachecause.CacheUnknown)
 	}
 	// Past the hour the head expires too.
-	if got := ttlTurn(r, t0+90*60_000, base(), 0, 50_000, 10_000).CacheMissReason; got != CacheTTLExpiry {
-		t.Errorf("after the head expires: reason = %q, want %q", got, CacheTTLExpiry)
+	if got := ttlTurn(r, t0+90*60_000, base(), 0, 50_000, 10_000).CacheMissReason; got != cachecause.CacheTTLExpiry {
+		t.Errorf("after the head expires: reason = %q, want %q", got, cachecause.CacheTTLExpiry)
 	}
 }
 
@@ -604,7 +605,7 @@ func TestSeededTierAfterARestart(t *testing.T) {
 				last = t0 + 2*60_000
 			}
 			got := ttlTurn(r, last+20*60_000, changed, 0, 50_000, 50_000).CacheMissReason
-			if (got == CacheTTLExpiry) != c.wantExpiry {
+			if (got == cachecause.CacheTTLExpiry) != c.wantExpiry {
 				t.Errorf("reason = %q, want ttl_expiry=%v", got, c.wantExpiry)
 			}
 		})

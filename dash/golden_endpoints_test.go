@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/keepalive"
 )
@@ -85,7 +86,7 @@ func goldenAPIAt(t *testing.T, path string) *API {
 			e.TenantID, e.Tools, e.DeclDigest = tenant, 3+s%4, "d"+fmt.Sprint(s)
 			e.Agent = []string{"claude-code", "bob"}[s%2]
 			e.CacheRead, e.CacheWrite, e.FreshInput = int64(before-600), 600, 40
-			e.CacheMissReason = CacheHit
+			e.CacheMissReason = cachecause.CacheHit
 			e.CostUSD = 0.002 * float64(1+k%4)
 			e.BaselineCostUSD = e.CostUSD + 0.0005*float64(before-after)/1000
 			if gap > 300_000 {

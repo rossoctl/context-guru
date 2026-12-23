@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/kvcache"
 )
 
@@ -222,7 +223,7 @@ func productionShaped() []*Event {
 			if i == 0 {
 				// A conversation's first request creates the entry rather than reading one.
 				e.CacheRead, e.CacheWrite = 0, prefix
-				e.CacheMissReason = CacheColdStart
+				e.CacheMissReason = cachecause.CacheColdStart
 			}
 			// A tenth of the corpus recorded no tier at all, as a pre-column snapshot does, so the
 			// coverage panel and the observed-policy arm have something to report.

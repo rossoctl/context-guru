@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	_ "github.com/rossoctl/context-guru/components/all"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dash"
@@ -252,7 +253,7 @@ func TestDashboardCapturesARealRequestEndToEnd(t *testing.T) {
 	if e.CGLatencyMs <= 0 || e.UpstreamMs <= 0 {
 		t.Errorf("latency not captured: cg=%v upstream=%v", e.CGLatencyMs, e.UpstreamMs)
 	}
-	if e.CacheMissReason != dash.CacheHit {
+	if e.CacheMissReason != cachecause.CacheHit {
 		t.Errorf("cache attribution = %q; a response with cache reads is a hit", e.CacheMissReason)
 	}
 	if e.UncompressedReason != "" {
