@@ -406,7 +406,7 @@ Estimate series per machine. A histogram has 12 buckets, plus a sum and a count:
 | Metric group | Label sets | Series |
 |---|---|---|
 | Savings counters (4) by `kind` x `tier` x `component` | 3 x 4 x 30 = 360 each, worst case. About 1 in 4 is used. | about 360 |
-| Cache effects | 5 x 3 x 2 = 30 | 30 |
+| Cache effects | 6 x 3 x 2 = 36 | 36 |
 | Inference counters (2) by `model` x `provider` x `tier` | about 10 x 1 x 5 = 50 each | about 100 |
 | Request and response bytes | 10 x 2 stages x 2 = 40 | 40 |
 | `duration_seconds` | `model` 10 x `stream` 2 = 20 label sets x 14 | 280 |

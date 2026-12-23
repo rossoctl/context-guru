@@ -100,13 +100,20 @@ func TestSeriesCountStaysInsideTheBudget(t *testing.T) {
 			})
 		}
 	}
-	// And every cache effect, in both directions, with and without a cause. EffectSplit is gone (accountant #145):
-	// the sink books no `split` effect, so the label value has no series any more.
+	// And every cache effect, on its own priced sink: `sink` above has a nil pricer, which prices
+	// every figure at zero, and a zero-USD figure books no series (accountant/metrics bookFigure).
+	// A priced sink here books the `saved` direction with no cause, and the `added` direction both
+	// with no cause and with a model-change cause. EffectSplit is gone (accountant #145): the sink
+	// books no `split` effect, so the label value has no series any more.
+	effectSink, err := NewMetricsSink(p.Meter("t-effects"), fixedPricer{}, comps...)
+	if err != nil {
+		t.Fatal(err)
+	}
 	effects := []accountant.CacheEffectKind{accountant.EffectBreak, accountant.EffectRescue,
 		accountant.EffectTTLPremium, accountant.EffectTTLRescue, accountant.EffectMarkPremium,
 		accountant.EffectMarkPayback}
 	for _, k := range effects {
-		sink.Observe(acmetrics.Observation{
+		effectSink.Observe(acmetrics.Observation{
 			Meta: accountant.RequestMeta{Model: "model-0", Billing: accountant.Billing{Mode: accountant.BillingAPI}},
 			Result: accountant.Result{CacheEffects: []accountant.CacheEffect{
 				{Kind: k, Saved: accountant.TierTokens{CacheRead: 1}, Caused: accountant.TierTokens{CacheWrite5m: 1}},
