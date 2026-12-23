@@ -78,8 +78,8 @@ The table lists every check. `make archcheck-docs` writes it from the check regi
 | `c1` | block | a string that one client sends (a header, tool name, marker or prompt phrase) is outside the agent packages | `internal/archcheck/checks/c1.go` | 12 / 29 | `internal/archcheck/checks/c1_signals.txt` |
 | `c2` | block | library code reads User-Agent or a vendor header; take agent.Client from the host instead | `internal/archcheck/checks/c2.go` | 2 / 2 | none |
 | `c3` | report | a client is chosen by the route path; find it with agent.Identify from headers | `internal/archcheck/checks/c3.go` | 0 / 0 | none |
-| `h1` | block | a constant in a host package copies the value, or the name, of a library constant | `internal/archcheck/checks/h1.go` | 12 / 19 | `internal/archcheck/checks/h1_index.txt` |
-| `h2` | report | a numeric literal in a host package looks like a calibrated threshold, default or bound | `internal/archcheck/checks/h2.go` | 32 / 83 | none |
+| `h1` | block | a constant in a host package copies the value, or the name, of a library constant | `internal/archcheck/checks/h1.go` | 13 / 20 | `internal/archcheck/checks/h1_index.txt` |
+| `h2` | report | a numeric literal in a host package looks like a calibrated threshold, default or bound | `internal/archcheck/checks/h2.go` | 31 / 82 | none |
 | `h3` | report | host code reads a provider wire field (stop_reason, usage, cache_control, tool_use, ...) that a library package already parses | `internal/archcheck/checks/h3.go` | 7 / 18 | `internal/archcheck/checks/h3_fields.txt` |
 | `h4` | report | a host package computes a cost, price, saving or rate; take the figure from the accountant | `internal/archcheck/checks/h4.go` | 12 / 49 | none |
 | `h5` | block | a comment in a host package says the code mirrors, or is kept in sync with, other code | `internal/archcheck/checks/h5.go` | 11 / 12 | none |

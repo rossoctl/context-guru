@@ -9,7 +9,6 @@ dash/compactepisode.go 2
 dash/costlysettings.go 1
 dash/declfacts.go 1
 dash/dedupetext.go 2
-dash/event.go 1
 dash/fivehourfit.go 6
 dash/fivehourweights.go 1
 dash/insightsshape.go 1
