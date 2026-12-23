@@ -37,7 +37,15 @@ type (
 	Price = modelinfo.Price
 	// Pricer answers what a model's tokens cost.
 	Pricer = modelinfo.Pricer
+	// OnePrice prices the one model it holds, as a plain value (no closure), and gives 0 and an
+	// estimate for any other.
+	OnePrice = modelinfo.OnePrice
 )
+
+// PromptTokens is a request's whole prompt: fresh input + cache read + cache write.
+func PromptTokens(fresh, cacheRead, cacheWrite int64) int64 {
+	return modelinfo.PromptTokens(fresh, cacheRead, cacheWrite)
+}
 
 // DefaultStatic is the compiled-in model table.
 func DefaultStatic() Static { return modelinfo.DefaultStatic() }

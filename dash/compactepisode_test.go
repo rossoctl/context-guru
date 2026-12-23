@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/kvcache"
@@ -55,7 +56,7 @@ func row(ts, billed int64, opts ...func(*compactRow)) compactRow {
 		// "billed" in a fixture means "new content" — while the cache-shaped cases that actually
 		// matter (a warm turn's written tail, a cold turn's re-creation) set the split explicitly.
 		// TestAtProductionScaleTheSpanSurvivesMoreThanOneTurn is the one that uses real shapes.
-		Billed: billed, TokensBefore: 100_000 + ts*100, MissReason: CacheHit,
+		Billed: billed, TokensBefore: 100_000 + ts*100, MissReason: cachecause.CacheHit,
 	}
 	for _, o := range opts {
 		o(&r)
@@ -65,7 +66,7 @@ func row(ts, billed int64, opts ...func(*compactRow)) compactRow {
 	// its own; here the walk only needs a credit it can bucket.
 	if r.SavedGross > 0 && r.SavedUSD == 0 {
 		rate := readRate
-		if r.MissReason == CacheTTLExpiry {
+		if r.MissReason == cachecause.CacheTTLExpiry {
 			rate = writeRate
 		}
 		r.SavedUSD = float64(r.SavedGross) * rate
@@ -295,8 +296,8 @@ func TestCreditWithNoSummaryEventAnchorsAtTheFirstTurnWeCanSee(t *testing.T) {
 func TestAPrefixChangeReplayInsideTheSpanIsLeftOutOfTheLedger(t *testing.T) {
 	out := walk([]compactRow{
 		row(1, 1_000, fresh),
-		row(2, 10_000, saved(100_000), miss(CachePrefixChange)),
-		row(3, testSpan, saved(100_000), miss(CacheHit)),
+		row(2, 10_000, saved(100_000), miss(cachecause.CachePrefixChange)),
+		row(3, testSpan, saved(100_000), miss(cachecause.CacheHit)),
 	}, exactWindow, testPrice)
 	if want := 100_000 * readRate; offUSD(out.Ledger.PrefixChangeUSD, want) {
 		t.Errorf("prefix-change = %v, want %v", out.Ledger.PrefixChangeUSD, want)
@@ -311,7 +312,7 @@ func TestAPrefixChangeReplayInsideTheSpanIsLeftOutOfTheLedger(t *testing.T) {
 func TestAnOpenEpisodeIsReportedButNotTotalled(t *testing.T) {
 	out := walk([]compactRow{
 		row(1, 1_000, fresh),
-		row(2, 10_000, saved(100_000), miss(CacheTTLExpiry)),
+		row(2, 10_000, saved(100_000), miss(cachecause.CacheTTLExpiry)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -340,11 +341,11 @@ func TestCreditIsSplitByTheCacheVerdictOfTheTurnThatEarnedIt(t *testing.T) {
 		row(1, 1_000, fresh),
 		// Equal, small turns: the span must close on the LAST turn so every verdict above is
 		// inside it. Uneven sizes closed it at turn 5 and silently dropped turn 6's credit.
-		row(2, 10_000, saved(400_000), miss(CacheTTLExpiry)),
-		row(3, 10_000, saved(100_000), miss(CacheHit)),
-		row(4, 10_000, saved(200_000), miss(CacheColdStart)),
-		row(5, 10_000, saved(800_000), miss(CachePrefixChange)),
-		row(6, testSpan, saved(300_000), miss(CacheHit)),
+		row(2, 10_000, saved(400_000), miss(cachecause.CacheTTLExpiry)),
+		row(3, 10_000, saved(100_000), miss(cachecause.CacheHit)),
+		row(4, 10_000, saved(200_000), miss(cachecause.CacheColdStart)),
+		row(5, 10_000, saved(800_000), miss(cachecause.CachePrefixChange)),
+		row(6, testSpan, saved(300_000), miss(cachecause.CacheHit)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -390,8 +391,8 @@ func TestCreditIsSplitByTheCacheVerdictOfTheTurnThatEarnedIt(t *testing.T) {
 func TestTheInvalidationDebitComesFromTheWriteNotTheLabel(t *testing.T) {
 	out := walk([]compactRow{
 		// A partial hit: labelled hit, and 40k tokens of cache creation all the same.
-		row(1, 1_000, fresh, miss(CacheHit), wrote(40_000), cgCost(0.05)),
-		row(2, testSpan, saved(600_000), miss(CacheHit)),
+		row(1, 1_000, fresh, miss(cachecause.CacheHit), wrote(40_000), cgCost(0.05)),
+		row(2, testSpan, saved(600_000), miss(cachecause.CacheHit)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -416,7 +417,7 @@ func TestAnUnpricedModelLeavesTheMoneyAbsentRatherThanZero(t *testing.T) {
 		// dollar field that does not depend on the model's rates, so without a cg cost here the
 		// "no dollars published" assertion below passes vacuously.
 		row(1, 1_000, fresh, wrote(40_000), cgCost(0.05)),
-		row(2, testSpan, saved(600_000), miss(CacheTTLExpiry)),
+		row(2, testSpan, saved(600_000), miss(cachecause.CacheTTLExpiry)),
 	}, exactWindow, unpricedModel)
 
 	e := only(t, out)
@@ -471,8 +472,8 @@ func TestTwoModelsInOneSessionAreTwoConversations(t *testing.T) {
 // which is the only way to see anything at all from before the event existed — and therefore the
 // only available comparison against the old size-only trigger.
 func TestRecordedAndInferredEpisodesAreReportedApart(t *testing.T) {
-	rec := []compactRow{row(1, 1_000, fresh), row(2, testSpan, saved(400_000), miss(CacheTTLExpiry))}
-	inf := []compactRow{row(3, 1_000, actedWithNoEvents), row(4, testSpan, saved(600_000), miss(CacheTTLExpiry))}
+	rec := []compactRow{row(1, 1_000, fresh), row(2, testSpan, saved(400_000), miss(cachecause.CacheTTLExpiry))}
+	inf := []compactRow{row(3, 1_000, actedWithNoEvents), row(4, testSpan, saved(600_000), miss(cachecause.CacheTTLExpiry))}
 	inf[0].Session, inf[1].Session = "s2", "s2"
 
 	out := walk(append(rec, inf...), exactWindow, testPrice)
@@ -516,8 +517,8 @@ func TestAQualifyingConversationWithNoSummaryLandsInCoverageNotInEpisodes(t *tes
 		row(1, 500_000),
 		// Coverage asks whether the conversation ever GOT big, so these carry real sizes: it is a
 		// question about reaching the fill threshold, not about cumulative spend.
-		row(2, 910_000, miss(CacheTTLExpiry), wrote(200_000)),
-		row(3, 950_000, miss(CacheTTLExpiry), wrote(300_000)),
+		row(2, 910_000, miss(cachecause.CacheTTLExpiry), wrote(200_000)),
+		row(3, 950_000, miss(cachecause.CacheTTLExpiry), wrote(300_000)),
 	}, exactWindow, testPrice)
 
 	if len(out.Episodes) != 0 {
@@ -543,8 +544,8 @@ func TestAQualifyingConversationWithNoSummaryLandsInCoverageNotInEpisodes(t *tes
 // the number stops meaning anything.
 func TestAConversationBelowTheFillThresholdIsNotCounted(t *testing.T) {
 	out := walk([]compactRow{
-		row(1, 100_000, miss(CacheTTLExpiry), wrote(50_000)),
-		row(2, 200_000, miss(CacheTTLExpiry), wrote(50_000)),
+		row(1, 100_000, miss(cachecause.CacheTTLExpiry), wrote(50_000)),
+		row(2, 200_000, miss(cachecause.CacheTTLExpiry), wrote(50_000)),
 	}, exactWindow, testPrice)
 	if out.Coverage.Conversations != 0 {
 		t.Errorf("coverage counted %d conversations; one that never reached 0.9 of the window "+
@@ -560,9 +561,9 @@ func TestAConversationBelowTheFillThresholdIsNotCounted(t *testing.T) {
 // a second episode whose credit would double-count the first one's turns.
 func TestARollForwardInsideTheSpanChargesTheSameEpisode(t *testing.T) {
 	out := walk([]compactRow{
-		row(1, 1_000, fresh, miss(CacheHit), cgCost(0.05), wrote(10_000)),
-		row(2, 50_000, fresh, miss(CacheHit), cgCost(0.07), wrote(20_000), saved(200_000)),
-		row(3, testSpan, saved(400_000), miss(CacheTTLExpiry)),
+		row(1, 1_000, fresh, miss(cachecause.CacheHit), cgCost(0.05), wrote(10_000)),
+		row(2, 50_000, fresh, miss(cachecause.CacheHit), cgCost(0.07), wrote(20_000), saved(200_000)),
+		row(3, testSpan, saved(400_000), miss(cachecause.CacheTTLExpiry)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -584,10 +585,10 @@ func TestTheTurnThatClosesOneSpanAndOpensAnotherIsCreditedOnce(t *testing.T) {
 		row(1, 1_000, fresh),
 		// billed = span + the write, because on a MISS the written tokens are re-creation rather
 		// than new content, so only the fresh remainder counts toward the span.
-		// A HIT, deliberately: with miss(CacheTTLExpiry) causedWriteUSD returns 0, so the
+		// A HIT, deliberately: with miss(cachecause.CacheTTLExpiry) causedWriteUSD returns 0, so the
 		// double-charge this test exists to catch was invisible — the review that found the bug
 		// found this fixture hiding it. A hit makes the write OURS and the debit non-zero.
-		row(2, testSpan+8_000, fresh, saved(500_000), miss(CacheHit), wrote(8_000), cgCost(0.03)),
+		row(2, testSpan+8_000, fresh, saved(500_000), miss(cachecause.CacheHit), wrote(8_000), cgCost(0.03)),
 	}, exactWindow, testPrice, 0.10, 0.90, defaultCeilingForTest)
 
 	if len(out.Episodes) != 2 {
@@ -706,7 +707,7 @@ func TestTheQueryFeedsTheWalkAClosedEpisode(t *testing.T) {
 	base := 900_000
 	t0 := mkEvent(DayMs+1, "sess", "m", 300_000, 100_000)
 	t0.FreshInput, t0.CacheRead, t0.CacheWrite = int64(base), 0, 0
-	t0.CacheMissReason = CacheTTLExpiry
+	t0.CacheMissReason = cachecause.CacheTTLExpiry
 	t0.CGLLMCostUSD = 0.05
 	t0.Components = []CompRow{{
 		Component: "summarize", Kind: "offload", Acted: true, Mutated: true,
@@ -716,7 +717,7 @@ func TestTheQueryFeedsTheWalkAClosedEpisode(t *testing.T) {
 
 	t1 := mkEvent(DayMs+2, "sess", "m", 310_000, 110_000)
 	t1.FreshInput, t1.CacheRead, t1.CacheWrite = int64(base+testSpan), 0, 0
-	t1.CacheMissReason = CacheTTLExpiry
+	t1.CacheMissReason = cachecause.CacheTTLExpiry
 	t1.Components = []CompRow{{
 		Component: "summarize", Kind: "offload", Acted: true, Mutated: true,
 		SavedGross: 200_000, SavedUnique: 0, SavedUSD: 1.5,
@@ -781,8 +782,8 @@ func TestTheQueryFeedsTheWalkAClosedEpisode(t *testing.T) {
 // at the corrected rate.
 func TestTheCompactionTurnIsCreditedForItsRemovalAndChargedForItsWrite(t *testing.T) {
 	out := walk([]compactRow{
-		row(1, 1_000, fresh, firstRemoval(900_000), miss(CacheHit), wrote(40_000), cgCost(0.05)),
-		row(2, testSpan, saved(200_000), miss(CacheHit)),
+		row(1, 1_000, fresh, firstRemoval(900_000), miss(cachecause.CacheHit), wrote(40_000), cgCost(0.05)),
+		row(2, testSpan, saved(200_000), miss(cachecause.CacheHit)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -821,9 +822,9 @@ func TestTheCompactionTurnIsCreditedForItsRemovalAndChargedForItsWrite(t *testin
 // the expiry happened inside the pipeline.
 func TestASelfCausedPrefixChangeWriteInsideTheSpanIsCharged(t *testing.T) {
 	out := walk([]compactRow{
-		row(1, 1_000, fresh, miss(CacheHit), wrote(5_000)),
-		row(2, 50_000, saved(300_000), miss(CachePrefixChange), wrote(197_000)),
-		row(3, testSpan, saved(100_000), miss(CacheHit)),
+		row(1, 1_000, fresh, miss(cachecause.CacheHit), wrote(5_000)),
+		row(2, 50_000, saved(300_000), miss(cachecause.CachePrefixChange), wrote(197_000)),
+		row(3, testSpan, saved(100_000), miss(cachecause.CacheHit)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -848,8 +849,8 @@ func TestASelfCausedPrefixChangeWriteInsideTheSpanIsCharged(t *testing.T) {
 func TestAnUnfinishedSpanReportsItsNetApartFromTheSettledTotal(t *testing.T) {
 	out := walk([]compactRow{
 		// Paid for a summary and a write; only one small read back so far.
-		row(1, 1_000, fresh, miss(CacheHit), wrote(40_000), cgCost(0.05)),
-		row(2, 10_000, saved(100_000), miss(CacheHit)),
+		row(1, 1_000, fresh, miss(cachecause.CacheHit), wrote(40_000), cgCost(0.05)),
+		row(2, 10_000, saved(100_000), miss(cachecause.CacheHit)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -880,9 +881,9 @@ func TestAnUnfinishedSpanReportsItsNetApartFromTheSettledTotal(t *testing.T) {
 // A span the client compacted reports what it spent AND what it earned up to that turn.
 func TestAClientCompactedSpanReportsWhatItSpentAndEarned(t *testing.T) {
 	out := walk([]compactRow{
-		row(1, 1_000, fresh, miss(CacheHit), wrote(40_000), cgCost(0.05), tokensBefore(300_000)),
-		row(2, 10_000, saved(200_000), miss(CacheHit), tokensBefore(310_000)),
-		row(3, 20_000, saved(200_000), miss(CacheHit), tokensBefore(40_000)),
+		row(1, 1_000, fresh, miss(cachecause.CacheHit), wrote(40_000), cgCost(0.05), tokensBefore(300_000)),
+		row(2, 10_000, saved(200_000), miss(cachecause.CacheHit), tokensBefore(310_000)),
+		row(3, 20_000, saved(200_000), miss(cachecause.CacheHit), tokensBefore(40_000)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -918,9 +919,9 @@ func TestACommissionedSummaryOpensAnEpisode(t *testing.T) {
 	}
 
 	out := walk([]compactRow{
-		row(1, 1_000, commissioned, wrote(40_000), cgCost(0.05), miss(CacheHit)),
-		row(2, 50_000, awaited, saved(300_000), miss(CacheHit)),
-		row(3, testSpan, saved(200_000), miss(CacheTTLExpiry)),
+		row(1, 1_000, commissioned, wrote(40_000), cgCost(0.05), miss(cachecause.CacheHit)),
+		row(2, 50_000, awaited, saved(300_000), miss(cachecause.CacheHit)),
+		row(3, testSpan, saved(200_000), miss(cachecause.CacheTTLExpiry)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -967,13 +968,13 @@ func TestACommissionedSummaryOpensAnEpisode(t *testing.T) {
 // spent" means.
 func TestTheSpanClosesOnCumulativeSpendEvenWhenEachTurnGetsSmaller(t *testing.T) {
 	out := walk([]compactRow{
-		row(1, 1_000, fresh, miss(CacheTTLExpiry), tokensBefore(122_043)),
+		row(1, 1_000, fresh, miss(cachecause.CacheTTLExpiry), tokensBefore(122_043)),
 		// Every later turn SENDS far less than t0 — exactly as it does once a summary lands — while
 		// the client's own transcript keeps GROWING. Both halves are from the live run.
-		row(2, 31_682, saved(105_250), miss(CacheHit), tokensBefore(122_190)),
-		row(3, 31_700, saved(105_367), miss(CacheHit), tokensBefore(122_324)),
-		row(4, 31_700, saved(105_469), miss(CacheHit), tokensBefore(122_562)),
-		row(5, 31_700, saved(105_536), miss(CacheHit), tokensBefore(122_800)),
+		row(2, 31_682, saved(105_250), miss(cachecause.CacheHit), tokensBefore(122_190)),
+		row(3, 31_700, saved(105_367), miss(cachecause.CacheHit), tokensBefore(122_324)),
+		row(4, 31_700, saved(105_469), miss(cachecause.CacheHit), tokensBefore(122_562)),
+		row(5, 31_700, saved(105_536), miss(cachecause.CacheHit), tokensBefore(122_800)),
 	}, exactWindow, testPrice)
 
 	e := only(t, out)
@@ -996,11 +997,11 @@ func TestTheSpanClosesOnCumulativeSpendEvenWhenEachTurnGetsSmaller(t *testing.T)
 // compact, and the exact moment the trigger's default was widened to catch.
 func TestAColdT0IsNotChargedForAWriteThatWasDueAnyway(t *testing.T) {
 	cold := walk([]compactRow{
-		row(1, 1_000, fresh, miss(CacheTTLExpiry), wrote(154_581), tokensBefore(122_043)),
-		row(2, 31_682, saved(105_250), miss(CacheHit), tokensBefore(122_190)),
-		row(3, 31_700, saved(105_367), miss(CacheHit), tokensBefore(122_324)),
-		row(4, 31_700, saved(105_469), miss(CacheHit), tokensBefore(122_562)),
-		row(5, 31_700, saved(105_536), miss(CacheHit), tokensBefore(122_800)),
+		row(1, 1_000, fresh, miss(cachecause.CacheTTLExpiry), wrote(154_581), tokensBefore(122_043)),
+		row(2, 31_682, saved(105_250), miss(cachecause.CacheHit), tokensBefore(122_190)),
+		row(3, 31_700, saved(105_367), miss(cachecause.CacheHit), tokensBefore(122_324)),
+		row(4, 31_700, saved(105_469), miss(cachecause.CacheHit), tokensBefore(122_562)),
+		row(5, 31_700, saved(105_536), miss(cachecause.CacheHit), tokensBefore(122_800)),
 	}, exactWindow, testPrice)
 	e := only(t, cold)
 	if offUSD(e.InvalidationDebitUSD, 0) {
@@ -1014,11 +1015,11 @@ func TestAColdT0IsNotChargedForAWriteThatWasDueAnyway(t *testing.T) {
 
 	// The mirror: a t0 whose cache was LIVE did cause its write, and is charged.
 	warm := walk([]compactRow{
-		row(1, 1_000, fresh, miss(CacheHit), wrote(100_000), tokensBefore(122_043)),
-		row(2, 31_682, saved(105_250), miss(CacheHit), tokensBefore(122_190)),
-		row(3, 31_700, saved(105_367), miss(CacheHit), tokensBefore(122_324)),
-		row(4, 31_700, saved(105_469), miss(CacheHit), tokensBefore(122_562)),
-		row(5, 31_700, saved(105_536), miss(CacheHit), tokensBefore(122_800)),
+		row(1, 1_000, fresh, miss(cachecause.CacheHit), wrote(100_000), tokensBefore(122_043)),
+		row(2, 31_682, saved(105_250), miss(cachecause.CacheHit), tokensBefore(122_190)),
+		row(3, 31_700, saved(105_367), miss(cachecause.CacheHit), tokensBefore(122_324)),
+		row(4, 31_700, saved(105_469), miss(cachecause.CacheHit), tokensBefore(122_562)),
+		row(5, 31_700, saved(105_536), miss(cachecause.CacheHit), tokensBefore(122_800)),
 	}, exactWindow, testPrice)
 	e2 := only(t, warm)
 	if offUSD(e2.InvalidationDebitUSD, 100_000*1.25e-6) {
@@ -1044,7 +1045,7 @@ func TestAtProductionScaleTheSpanSurvivesMoreThanOneTurn(t *testing.T) {
 	// after it are compacted and warm. read/write are what the provider reported.
 	rows := []compactRow{
 		{Tenant: "t", Session: "s", Model: "m", TS: 1, Billed: 167_266, CacheRead: 0,
-			CacheWrite: 167_263, MissReason: CacheTTLExpiry, TokensBefore: 122_043,
+			CacheWrite: 167_263, MissReason: cachecause.CacheTTLExpiry, TokensBefore: 122_043,
 			Events: `{"` + offload.EventSummaryStarted + `":1}`},
 		// saved_gross is the removed span on each replay turn — roughly the whole compacted-away
 		// prefix, re-removed every turn, which is what makes the credit an amortization rather
@@ -1052,13 +1053,13 @@ func TestAtProductionScaleTheSpanSurvivesMoreThanOneTurn(t *testing.T) {
 		// the removal at the cache-read rate. (The live row carried 0.14 on the first replay turn,
 		// the write-rate mispricing of a first removal that was already cached.)
 		{Tenant: "t", Session: "s", Model: "m", TS: 2, Billed: 32_056, CacheRead: 28_730,
-			CacheWrite: 3_323, MissReason: CacheHit, TokensBefore: 122_190,
+			CacheWrite: 3_323, MissReason: cachecause.CacheHit, TokensBefore: 122_190,
 			SavedGross: 105_250, SavedUSD: 105_250 * readRate},
 		{Tenant: "t", Session: "s", Model: "m", TS: 3, Billed: 32_214, CacheRead: 32_053,
-			CacheWrite: 158, MissReason: CacheHit, TokensBefore: 122_324,
+			CacheWrite: 158, MissReason: cachecause.CacheHit, TokensBefore: 122_324,
 			SavedGross: 105_367, SavedUSD: 105_367 * readRate},
 		{Tenant: "t", Session: "s", Model: "m", TS: 4, Billed: 32_489, CacheRead: 32_211,
-			CacheWrite: 275, MissReason: CacheHit, TokensBefore: 122_562,
+			CacheWrite: 275, MissReason: cachecause.CacheHit, TokensBefore: 122_562,
 			SavedGross: 105_469, SavedUSD: 105_469 * readRate},
 	}
 	out := walkCompactEpisodes(rows, window, testPrice, 0.10, 0.50, defaultCeilingForTest)
@@ -1155,7 +1156,7 @@ func TestTheSpanRunsFromOurTriggerToTheClientsCeiling(t *testing.T) {
 func TestATriggerAboveTheClientCeilingIsReportedNotSilentlyRescaled(t *testing.T) {
 	rows := []compactRow{
 		row(1, 1_000, fresh),
-		row(2, testSpan, saved(400_000), miss(CacheTTLExpiry)),
+		row(2, testSpan, saved(400_000), miss(cachecause.CacheTTLExpiry)),
 	}
 	// Precondition: these rows DO produce an episode when a span exists, so a zero below is about the
 	// ceiling and not about the fixture.
@@ -1323,7 +1324,7 @@ func TestAFirstRemovalWithNoEventOpensAnInferredEpisode(t *testing.T) {
 // row as a first removal repeated the write-rate error of problem 1 once per summary.
 func TestAReplayOnTheCommissioningTurnIsNotAFirstRemoval(t *testing.T) {
 	started := func(r *compactRow) { r.Events = `{"` + offload.EventSummaryStarted + `":1}` }
-	for _, reason := range []string{CacheTTLExpiry, CachePrefixChange, CacheHit} {
+	for _, reason := range []string{cachecause.CacheTTLExpiry, cachecause.CachePrefixChange, cachecause.CacheHit} {
 		t.Run(reason, func(t *testing.T) {
 			out := walk([]compactRow{
 				row(1, 1_000, started),
@@ -1337,7 +1338,7 @@ func TestAReplayOnTheCommissioningTurnIsNotAFirstRemoval(t *testing.T) {
 					out.Ledger.FirstRemovalUSD, want)
 			}
 			rate := readRate
-			if reason == CacheTTLExpiry {
+			if reason == cachecause.CacheTTLExpiry {
 				rate = writeRate
 			}
 			if want := 500_000 * rate; offUSD(out.Ledger.PastSpanUSD, want) {
@@ -1352,9 +1353,9 @@ func TestAReplayOnTheCommissioningTurnIsNotAFirstRemoval(t *testing.T) {
 // bucket as prefix_change (issue #600). It also stays a debit, like prefix_change.
 func TestAnUnexplainedMissIsNotSummarizeCredit(t *testing.T) {
 	out := walk([]compactRow{
-		row(1, 1_000, fresh, miss(CacheHit), wrote(5_000)),
-		row(2, 10_000, saved(100_000), miss(CacheUnknown), wrote(50_000)),
-		row(3, testSpan, saved(100_000), miss(CacheHit)),
+		row(1, 1_000, fresh, miss(cachecause.CacheHit), wrote(5_000)),
+		row(2, 10_000, saved(100_000), miss(cachecause.CacheUnknown), wrote(50_000)),
+		row(3, testSpan, saved(100_000), miss(cachecause.CacheHit)),
 	}, exactWindow, testPrice)
 	e := only(t, out)
 	if offUSD(e.OtherCreditUSD, 0) || offUSD(e.ColdCreditUSD, 0) {
@@ -1376,8 +1377,8 @@ func TestAnUnexplainedMissIsNotSummarizeCredit(t *testing.T) {
 func TestAColdStartReplayInsideTheSpanIsNeverCredit(t *testing.T) {
 	out := walk([]compactRow{
 		row(1, 1_000, fresh),
-		row(2, 10_000, saved(100_000), miss(CacheColdStart)),
-		row(3, testSpan, saved(100_000), miss(CacheHit)),
+		row(2, 10_000, saved(100_000), miss(cachecause.CacheColdStart)),
+		row(3, testSpan, saved(100_000), miss(cachecause.CacheHit)),
 	}, exactWindow, testPrice)
 	e := only(t, out)
 	if offUSD(e.OtherCreditUSD, 0) || offUSD(e.ColdCreditUSD, 0) {

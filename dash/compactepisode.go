@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
@@ -831,7 +832,7 @@ func chargeRowCosts(e *CompactionEpisode, r compactRow, p kvcache.Pricing, opens
 	switch {
 	case opensNew:
 		e.InvalidationDebitUSD += causedWriteUSD(r, p)
-	case r.MissReason == CachePrefixChange || r.MissReason == CacheUnknown:
+	case r.MissReason == cachecause.CachePrefixChange || r.MissReason == cachecause.CacheUnknown:
 		// A prefix_change turn (or an unexplained, unknown one) inside a span we opened is a cache
 		// write charged because the prompt
 		// no longer matched what was cached — and inside a summarized span the thing that changes
@@ -887,13 +888,13 @@ func creditTurn(e *CompactionEpisode, led *SummarizeLedger, r compactRow) bool {
 	led.FirstRemovalUSD += first
 	switch {
 	case rest == 0:
-	case r.MissReason == CacheTTLExpiry:
+	case r.MissReason == cachecause.CacheTTLExpiry:
 		e.ColdCreditUSD += rest
 		led.ReplayUSD += rest
-	case r.MissReason == CacheHit:
+	case r.MissReason == cachecause.CacheHit:
 		e.ReadCreditUSD += rest
 		led.ReplayUSD += rest
-	case r.MissReason == CachePrefixChange || r.MissReason == CacheUnknown || r.MissReason == CacheColdStart:
+	case r.MissReason == cachecause.CachePrefixChange || r.MissReason == cachecause.CacheUnknown || r.MissReason == cachecause.CacheColdStart:
 		// An unexplained miss is not credit either (issue #600). Nor is a cold start (issue
 		// #611): a short first request on a model, or the first success after a failure, had
 		// no entry to preserve, and a label that is now also given to such rows must not pay.
@@ -1048,7 +1049,7 @@ func newContentBilled(r compactRow) int64 {
 //     usually us, so it is charged. Conservative for a savings figure.
 func causedWriteUSD(r compactRow, p kvcache.Pricing) float64 {
 	switch r.MissReason {
-	case CacheTTLExpiry, CacheColdStart:
+	case cachecause.CacheTTLExpiry, cachecause.CacheColdStart:
 		return 0
 	default:
 		return writeUSD(r.CacheWrite, r.CacheWrite1h, p)
@@ -1073,7 +1074,7 @@ func writeUSD(write, write1h int64, p kvcache.Pricing) float64 {
 func coldCreationUSD(conv []compactRow, p kvcache.Pricing) float64 {
 	total := 0.0
 	for _, r := range conv {
-		if r.MissReason == CacheTTLExpiry {
+		if r.MissReason == cachecause.CacheTTLExpiry {
 			total += writeUSD(r.CacheWrite, r.CacheWrite1h, p)
 		}
 	}

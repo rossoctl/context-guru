@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 )
 
@@ -23,10 +24,10 @@ func TestAPingThatRefreshedTheEntryShortensItsAge(t *testing.T) {
 		wantAge     int64
 		wantReason  string
 	}{
-		{"no ping: the gap stands and the entry lapsed", 327_000, time.Time{}, 327_000, dash.CacheTTLExpiry},
-		{"a ping 31 s before the turn: not an expiry", 327_000, base.Add(296 * time.Second), 31_000, dash.CachePrefixChange},
-		{"a ping from before the last real request changes nothing", 327_000, base.Add(-5 * time.Second), 327_000, dash.CacheTTLExpiry},
-		{"the last ping itself lapsed", 700_000, base.Add(100 * time.Second), 600_000, dash.CacheTTLExpiry},
+		{"no ping: the gap stands and the entry lapsed", 327_000, time.Time{}, 327_000, cachecause.CacheTTLExpiry},
+		{"a ping 31 s before the turn: not an expiry", 327_000, base.Add(296 * time.Second), 31_000, cachecause.CachePrefixChange},
+		{"a ping from before the last real request changes nothing", 327_000, base.Add(-5 * time.Second), 327_000, cachecause.CacheTTLExpiry},
+		{"the last ping itself lapsed", 700_000, base.Add(100 * time.Second), 600_000, cachecause.CacheTTLExpiry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ts := base.UnixMilli() + tc.sinceMs
@@ -87,8 +88,8 @@ func TestFinishUsesThePingRefreshTimeForTheStoredVerdict(t *testing.T) {
 	}{
 		// Not ttl_expiry: the entry was 31 s old. Nothing else differs between the two requests, so
 		// the verdict is unknown (issue #600), no longer prefix_change.
-		{"a ping refreshed the entry 31 s before the turn", func(f time.Time) time.Time { return f.Add(296 * time.Second) }, dash.CacheUnknown},
-		{"no ping: the entry lapsed", func(time.Time) time.Time { return time.Time{} }, dash.CacheTTLExpiry},
+		{"a ping refreshed the entry 31 s before the turn", func(f time.Time) time.Time { return f.Add(296 * time.Second) }, cachecause.CacheUnknown},
+		{"no ping: the entry lapsed", func(time.Time) time.Time { return time.Time{} }, cachecause.CacheTTLExpiry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec, err := dash.NewRecorder(dash.Options{
@@ -161,15 +162,15 @@ func TestAPingRefreshStillCutsTheAgeAfterAFailedRequest(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if got != dash.CacheUnknown {
-		t.Errorf("stored verdict = %q, want %q (a refreshed entry is not an expiry)", got, dash.CacheUnknown)
+	if got != cachecause.CacheUnknown {
+		t.Errorf("stored verdict = %q, want %q (a refreshed entry is not an expiry)", got, cachecause.CacheUnknown)
 	}
 }
 
 // causeIf stands in for a measured change: these tests are about the entry's age, not the cause.
 func causeIf(changed bool) string {
 	if changed {
-		return dash.CauseToolsChanged
+		return cachecause.CauseToolsChanged
 	}
 	return ""
 }

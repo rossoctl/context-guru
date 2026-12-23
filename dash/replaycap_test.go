@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
@@ -182,7 +183,7 @@ func TestReplayLedgerThroughSQLMovesTheHeadlineAndTheRow(t *testing.T) {
 		e := mkEvent(ts, "s", "m1", before, after)
 		e.TenantID = "t1"
 		e.FreshInput, e.CacheRead = fresh, read
-		e.CacheMissReason = CacheHit
+		e.CacheMissReason = cachecause.CacheHit
 		e.TokenAccounting = AccountingComplete
 		e.Components = []CompRow{{Component: "extract_llm", Kind: "offload", Acted: true, Mutated: true,
 			SavedGross: before - after, SavedUnique: 0, SavedUSD: usd}}
@@ -445,7 +446,7 @@ func TestReplayCapNeedsTheCompactionRequestAsEvidence(t *testing.T) {
 // worth the creation rate and the replay the read rate, so its share exceeds its token share.
 func TestFirstShareIsPricedNotCountedInTokens(t *testing.T) {
 	price := handPrice["m1"]
-	ev := &Event{Model: "m1", CacheMissReason: CacheHit, FreshInput: 10, CacheRead: 50_000}
+	ev := &Event{Model: "m1", CacheMissReason: cachecause.CacheHit, FreshInput: 10, CacheRead: 50_000}
 	ev.BilledTokenFactor = 1
 	got := firstShare(ev, price, true, "extract_llm", 1000, 100)
 	want := 100 * price.CacheWrite / (100*price.CacheWrite + 900*price.CacheRead)
@@ -462,7 +463,7 @@ func TestReplayLedgerSplitsFirstRemovalThroughFirstShare(t *testing.T) {
 	e.TenantID = "t1"
 	e.TokenAccounting = AccountingComplete
 	e.FreshInput, e.CacheRead, e.CacheWrite = 10, 50_000, 0
-	e.CacheMissReason = CacheHit
+	e.CacheMissReason = cachecause.CacheHit
 	e.Components = []CompRow{{Component: "extract_llm", Acted: true, SavedGross: 1000, SavedUnique: 100, SavedUSD: 2}}
 	if err := db.insertBatch([]*Event{e}); err != nil {
 		t.Fatal(err)
@@ -648,7 +649,7 @@ func TestReplayLedgerThroughSQLReadsAgentCompaction(t *testing.T) {
 		e := mkEvent(ts, "s", "m1", before, after)
 		e.TenantID = "t1"
 		e.FreshInput, e.CacheRead = 1_000, int64(before)
-		e.CacheMissReason = CacheHit
+		e.CacheMissReason = cachecause.CacheHit
 		e.TokenAccounting = AccountingComplete
 		e.AgentCompaction = agent
 		if comp {
@@ -1101,7 +1102,7 @@ func TestReplayLedgerThroughSQLReadsTheVerdict(t *testing.T) {
 		e := mkEvent(ts, "s", "m1", before, after)
 		e.TenantID = "t1"
 		e.FreshInput, e.CacheRead = 1_000, int64(before)
-		e.CacheMissReason = CacheHit
+		e.CacheMissReason = cachecause.CacheHit
 		e.TokenAccounting = AccountingComplete
 		e.ClientCompaction, e.ClientCompactionKnown = verdict, known
 		e.Components = []CompRow{{Component: "searchfold", Kind: "offload", Acted: true, Mutated: true,

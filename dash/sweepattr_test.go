@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/modelinfo/modelinfotest"
 	"github.com/rossoctl/context-guru/internal/tokens"
@@ -43,7 +44,7 @@ func TestM1TheCreditIsTheWriteRateOnTheColdRequestAndTheRequestsRateAfter(t *tes
 	factor, _ := tokens.BilledDeltaFactor("claude-sonnet-5")
 
 	// The cold request: the cache expired, so the whole prompt was written.
-	cold := sweepEvent(1, "s", CacheTTLExpiry, 0, 90_000, 50, removed, removed)
+	cold := sweepEvent(1, "s", cachecause.CacheTTLExpiry, 0, 90_000, 50, removed, removed)
 	wantCold := float64(removed) * sweepPrice.CacheWrite * factor
 	if got := cold.Components[0].SavedUSD; !approx(got, wantCold) {
 		t.Errorf("cold-request credit = %v, want removed x write rate x factor = %v", got, wantCold)
@@ -53,14 +54,14 @@ func TestM1TheCreditIsTheWriteRateOnTheColdRequestAndTheRequestsRateAfter(t *tes
 	}
 
 	// A later WARM request: the same drops replay (gross removed, unique 0), at the read rate.
-	warm := sweepEvent(2, "s", CacheHit, 90_000, 200, 50, removed, 0)
+	warm := sweepEvent(2, "s", cachecause.CacheHit, 90_000, 200, 50, removed, 0)
 	wantWarm := float64(removed) * sweepPrice.CacheRead * factor
 	if got := warm.Components[0].SavedUSD; !approx(got, wantWarm) {
 		t.Errorf("warm-request credit = %v, want removed x read rate x factor = %v", got, wantWarm)
 	}
 
 	// A later COLD request (the cache expired again): the replayed drops are written at 1.25x.
-	cold2 := sweepEvent(3, "s", CacheTTLExpiry, 0, 90_000, 50, removed, 0)
+	cold2 := sweepEvent(3, "s", cachecause.CacheTTLExpiry, 0, 90_000, 50, removed, 0)
 	wantCold2 := float64(removed) * sweepPrice.CacheWrite * factor
 	if got := cold2.Components[0].SavedUSD; !approx(got, wantCold2) {
 		t.Errorf("a later cold request's credit = %v, want %v (written, so the write rate)", got, wantCold2)
@@ -116,8 +117,8 @@ func TestM1TheAnswerCostIsBookedOnceOnThePingRowAndInItsOwnColumn(t *testing.T) 
 // anything else does not.
 func TestTheSweepsExpandsComeOffItsCreditAndOnlyTheSweeps(t *testing.T) {
 	db := openTestDB(t)
-	cold := sweepEvent(1, "s", CacheTTLExpiry, 0, 90_000, 50, 10_000, 10_000)
-	back := sweepEvent(2, "s", CacheHit, 80_000, 12_000, 50, 10_000, 0)
+	cold := sweepEvent(1, "s", cachecause.CacheTTLExpiry, 0, 90_000, 50, 10_000, 10_000)
+	back := sweepEvent(2, "s", cachecause.CacheHit, 80_000, 12_000, 50, 10_000, 0)
 	back.Expands, back.ExpandTokens = 3, 4_000           // three expands in all
 	back.SweepExpands, back.SweepExpandTokens = 1, 3_000 // one of them a sweep marker
 	back.SweepFalseExpands = 1
@@ -201,7 +202,7 @@ func TestM2ReplayOfTheTwoLosingSweepsShowsNoLossAndNoFalseCredit(t *testing.T) {
 			old := &Event{TS: 1, TenantID: "t", SessionID: s.name, Model: "claude-sonnet-5", Status: 200,
 				TokensBefore: 100_000, TokensAfter: 100_000 - s.removedLocal, SavedUnique: s.removedLocal,
 				FreshInput: 50, CacheRead: s.turnRead, CacheWrite: s.turnWrite, OutputTokens: 400,
-				CacheMissReason: CachePrefixChange,
+				CacheMissReason: cachecause.CachePrefixChange,
 				Components: []CompRow{{Component: SweepComponent, Kind: "offload", Acted: true, Mutated: true,
 					SavedGross: s.removedLocal, SavedUnique: s.removedLocal}}}
 			legacyPrice(old, p)
@@ -220,12 +221,12 @@ func TestM2ReplayOfTheTwoLosingSweepsShowsNoLossAndNoFalseCredit(t *testing.T) {
 			// --- 3. The new design on the COLD request that applies the drops.
 			coldWith := &Event{TS: 2, TenantID: "t", SessionID: s.name, Model: "claude-sonnet-5", Status: 200,
 				TokensBefore: int(s.before), TokensAfter: int(s.after), SavedUnique: s.removedLocal,
-				FreshInput: 50, CacheWrite: s.after, OutputTokens: 400, CacheMissReason: CacheTTLExpiry,
+				FreshInput: 50, CacheWrite: s.after, OutputTokens: 400, CacheMissReason: cachecause.CacheTTLExpiry,
 				Components: []CompRow{{Component: SweepComponent, Kind: "offload", Acted: true, Mutated: true,
 					SavedGross: s.removedLocal, SavedUnique: s.removedLocal}}}
 			legacyPrice(coldWith, p)
 			coldWithout := &Event{TS: 2, TenantID: "t", SessionID: s.name, Model: "claude-sonnet-5", Status: 200,
-				FreshInput: 50, CacheWrite: s.before, OutputTokens: 400, CacheMissReason: CacheTTLExpiry}
+				FreshInput: 50, CacheWrite: s.before, OutputTokens: 400, CacheMissReason: cachecause.CacheTTLExpiry}
 			coldWithout.Price(p, true)
 
 			// NO LOSS ON THE REQUEST: the cold request with the drops costs less than without them, by
@@ -277,13 +278,13 @@ func TestM2ReplayOfTheTwoLosingSweepsShowsNoLossAndNoFalseCredit(t *testing.T) {
 // make Expands 2 and FalseExpands 1, and the rate counts the 1.
 func TestTheFalseDropRateCountsDropsNotExpandCalls(t *testing.T) {
 	db := openTestDB(t)
-	cold := sweepEvent(1, "s", CacheTTLExpiry, 0, 90_000, 50, 10_000, 10_000)
+	cold := sweepEvent(1, "s", cachecause.CacheTTLExpiry, 0, 90_000, 50, 10_000, 10_000)
 	cold.Components[0].Events = map[string]int{"sweep_applied_cold": 4}
-	first := sweepEvent(2, "s", CacheHit, 80_000, 12_000, 50, 10_000, 0)
+	first := sweepEvent(2, "s", cachecause.CacheHit, 80_000, 12_000, 50, 10_000, 0)
 	first.SweepExpands, first.SweepExpandTokens, first.SweepFalseExpands = 1, 1_000, 1
-	again := sweepEvent(3, "s", CacheHit, 80_000, 200, 50, 10_000, 0)
+	again := sweepEvent(3, "s", cachecause.CacheHit, 80_000, 200, 50, 10_000, 0)
 	again.SweepExpands, again.SweepExpandTokens, again.SweepFalseExpands = 1, 1_000, 0 // the same drop again
-	ref := sweepEvent(4, "s", CacheHit, 80_000, 200, 50, 10_000, 0)
+	ref := sweepEvent(4, "s", cachecause.CacheHit, 80_000, 200, 50, 10_000, 0)
 	ref.Components[0].Events = map[string]int{"sweep_false_ref": 1}
 	if err := db.insertBatch([]*Event{cold, first, again, ref}); err != nil {
 		t.Fatal(err)
@@ -326,10 +327,10 @@ func TestTheAnswerCostIsNotSubtractedFromTheCreditAgain(t *testing.T) {
 // apply request and of the next warm request of the same thread.
 func TestTheLedgerCarriesTheNetSavingAndTheColdApplyCacheNumbers(t *testing.T) {
 	db := openTestDB(t)
-	cold := sweepEvent(1, "s", CacheTTLExpiry, 62_965, 300_000, 50, 10_000, 10_000)
+	cold := sweepEvent(1, "s", cachecause.CacheTTLExpiry, 62_965, 300_000, 50, 10_000, 10_000)
 	cold.Components[0].Events = map[string]int{"sweep_applied_cold": 4}
-	warm := sweepEvent(2, "s", CacheHit, 360_000, 200, 50, 10_000, 0)
-	other := sweepEvent(3, "other", CacheHit, 1, 1, 1, 0, 0)
+	warm := sweepEvent(2, "s", cachecause.CacheHit, 360_000, 200, 50, 10_000, 0)
+	other := sweepEvent(3, "other", cachecause.CacheHit, 1, 1, 1, 0, 0)
 	other.Components = nil
 	ping := &Event{TS: 0, TenantID: "t", SessionID: "s", Model: "claude-sonnet-5", KeepAlive: true, Status: 200,
 		FreshInput: 600, CacheRead: 80_000, OutputTokens: 7_000}

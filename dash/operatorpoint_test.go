@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
@@ -102,7 +103,7 @@ func TestReplayLedgerThroughSQLUsesTheOperatorPoint(t *testing.T) {
 		e := mkEvent(ts, "s", "m1", before, after)
 		e.TenantID = "t1"
 		e.FreshInput, e.CacheRead = fresh, read
-		e.CacheMissReason = CacheHit
+		e.CacheMissReason = cachecause.CacheHit
 		e.TokenAccounting = AccountingComplete
 		e.Components = []CompRow{{Component: "extract_llm", Kind: "offload", Acted: true, Mutated: true,
 			SavedGross: before - after, SavedUnique: 0, SavedUSD: 0.5}}

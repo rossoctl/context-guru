@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/thread"
@@ -220,9 +221,9 @@ type Recorder struct {
 	// Cache-attribution state: the last time we saw each session and whether we
 	// have seen each model, so a cold start is never reported as a bust.
 	mu        sync.Mutex
-	life      *lifecycle             // nil unless Options.LifecycleSignals
-	lastSeen  map[string]int64       // thread.Key(session, thread) -> epoch ms of previous request
-	lastFacts map[string]PrefixFacts // thread.Key(session, thread), and that + "\x00" + model -> latest prefix facts
+	life      *lifecycle                        // nil unless Options.LifecycleSignals
+	lastSeen  map[string]int64                  // thread.Key(session, thread) -> epoch ms of previous request
+	lastFacts map[string]cachecause.PrefixFacts // thread.Key(session, thread), and that + "\x00" + model -> latest prefix facts
 	// seedTier holds, per thread.Key(session, thread) + "\x00" + model, when that thread last
 	// wrote a cache entry at the billed one-hour tier on that model, before a restart
 	// (SeedSessions). The value is the write's epoch ms, so the age prune can drop it. ObservePrefix
@@ -288,7 +289,7 @@ func NewRecorder(opts Options) (*Recorder, error) {
 		sm:        newStrategyMeta(),
 		done:      make(chan struct{}),
 		lastSeen:  map[string]int64{},
-		lastFacts: map[string]PrefixFacts{},
+		lastFacts: map[string]cachecause.PrefixFacts{},
 		seedTier:  map[string]int64{},
 		seenModel: map[string]bool{},
 		graceSeen: map[string]int64{},
@@ -781,7 +782,7 @@ func (r *Recorder) pruneSessionsLocked(now int64) {
 	}
 	if len(r.lastSeen) > 20000 || len(r.graceSeen) > 20000 {
 		r.lastSeen = map[string]int64{}
-		r.lastFacts = map[string]PrefixFacts{}
+		r.lastFacts = map[string]cachecause.PrefixFacts{}
 		r.seedTier = map[string]int64{}
 		r.graceSeen = map[string]int64{}
 	}

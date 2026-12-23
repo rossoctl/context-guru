@@ -9,9 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/kvcache"
-	"golang.org/x/sync/errgroup"
 )
 
 // The KV-cache tab's read side: turn stored request rows into the analysis dataset package
@@ -398,7 +400,7 @@ func scanKVCacheRequest(rows interface{ Scan(...any) error }) (*kvcache.Request,
 	r.KeepAlive = keepAlive != 0
 	r.Rejected = status < 200 || status >= 300
 	r.MissReason = missReason
-	r.Hit = missReason == CacheHit
+	r.Hit = missReason == cachecause.CacheHit
 	r.CachedContext = r.CacheRead + r.CacheWrite
 	r.HourUTC = time.UnixMilli(r.TS).UTC().Hour()
 	r.Bucket = kvcache.BucketOf(r.HourUTC)

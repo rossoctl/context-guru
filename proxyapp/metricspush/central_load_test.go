@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/proxy"
 	"github.com/rossoctl/context-guru/proxyapp/metricspush"
@@ -62,7 +63,7 @@ func TestCentralLoad(t *testing.T) {
 			e.Status = 529
 		}
 		if i%3 == 0 {
-			e.CacheMissReason, e.CacheMissCause = dash.CacheUnknown, dash.CauseToolsChanged
+			e.CacheMissReason, e.CacheMissCause = cachecause.CacheUnknown, cachecause.CauseToolsChanged
 		}
 		e.Components = []dash.CompRow{{Component: "mask", DurationMs: 3}, {Component: "dedup", DurationMs: 1}}
 		inf.Observe(e, 1200*time.Millisecond)

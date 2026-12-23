@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dash"
@@ -33,7 +34,7 @@ func cappedSession(session string, n int) []*dash.Event {
 			TS: int64(86_400_000 + i + 1), SessionID: session, Model: "aws/claude-sonnet-5", Provider: "anthropic",
 			Status: 200, TokensBefore: 800_000 + i*10_000, TokensAfter: 300_000 + i*10_000,
 			FreshInput: 10, CacheRead: 500_000, CostUSD: 1, BaselineCostUSD: 2,
-			TokenAccounting: dash.AccountingComplete, CacheMissReason: dash.CacheHit,
+			TokenAccounting: dash.AccountingComplete, CacheMissReason: cachecause.CacheHit,
 			Components: []dash.CompRow{{Component: "extract_llm", Kind: "offload", Acted: true, Mutated: true,
 				SavedGross: 500_000, SavedUSD: 1, Events: map[string]int{offload.EventFreshSummary: 0}}},
 		})

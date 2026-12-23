@@ -11,6 +11,7 @@ import (
 	sdk "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 )
 
@@ -60,9 +61,9 @@ func TestSeriesCountStaysInsideTheBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	causes := []struct{ reason, cause string }{
-		{dash.CacheColdStart, ""}, {dash.CacheTTLExpiry, ""}, {dash.CacheUnknown, dash.CauseModelChanged},
-		{dash.CacheUnknown, dash.CauseToolsChanged}, {dash.CacheUnknown, dash.CauseBypassFlip},
-		{dash.CacheUnknown, dash.CauseCompactionAfterRewrite}, {dash.CacheUnknown, ""},
+		{cachecause.CacheColdStart, ""}, {cachecause.CacheTTLExpiry, ""}, {cachecause.CacheUnknown, cachecause.CauseModelChanged},
+		{cachecause.CacheUnknown, cachecause.CauseToolsChanged}, {cachecause.CacheUnknown, cachecause.CauseBypassFlip},
+		{cachecause.CacheUnknown, cachecause.CauseCompactionAfterRewrite}, {cachecause.CacheUnknown, ""},
 	}
 	provs := []string{"anthropic", "openai", "bedrock"}
 	for m := 0; m < 10; m++ {
