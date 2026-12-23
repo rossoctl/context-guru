@@ -1,11 +1,13 @@
 package accrec
 
 import (
+	"strings"
 	"time"
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
 
 // PingFields builds the events.PingHostFields of a keeper report: the ping kind, outcome, index,
@@ -49,13 +51,21 @@ func PingFields(r components.KeepAliveReport) events.PingHostFields {
 		latency := int(r.DurationMs)
 		fields.LatencyMs = &latency
 	}
-	// CostUSD (components.KeepAliveReport's own doc) is always US dollars, but 0 is ambiguous
-	// between "priced at zero" and "not priced" (KeepAliveReport carries no priced flag) — E4
-	// treats that as unknown, so leave Cost/Currency absent rather than claim "free".
+	// CostUSD (components.KeepAliveReport's own doc) is not always US dollars, and 0 is
+	// ambiguous between "priced at zero" and "not priced" (KeepAliveReport carries no priced
+	// flag) — E4 treats that as unknown, so leave Cost/Currency absent rather than claim "free".
+	//
+	// currency follows r.Currency, the answering Price's own unit, the same rule
+	// BuildCostFacts uses for cost.currency (#1751): "usd" only when it is actually USD, any
+	// other named unit maps to "other" (events.md §6.7's own enum), never mislabeled "usd".
 	if r.CostUSD != 0 {
 		cost := r.CostUSD
 		fields.Cost = &cost
-		fields.Currency = "usd"
+		currency := "other"
+		if strings.EqualFold(r.Currency, modelinfo.USD) {
+			currency = "usd"
+		}
+		fields.Currency = currency
 	}
 	return fields
 }

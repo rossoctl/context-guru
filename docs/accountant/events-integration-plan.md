@@ -254,6 +254,15 @@ below but not started):
       different question from whether this absolute request cost is trustworthy, and nothing else
       in context-guru refuses a cost figure the way that field's enum describes — an unpriced
       model already leaves every field here absent, which is the honest "unknown", not "refused".
+- [x] **C11 — `accountant.ping`'s `cost.currency` follows the price table's own unit**
+      (rossoctl/context-guru#1751, stacked on C10). C3 shipped `accountant.ping`'s cost/currency
+      hardcoded to `"usd"`, the same false-label bug C10 fixed for `accountant.request`. Fixed the
+      same way: `components.KeepAliveReport` gained a `Currency` field (the price table's own
+      unit, `modelinfo.Price.Unit()`), set at every `CostUSD`-setting call site in `keepalive/`
+      (`keeper.go`'s `record1`/`recordTimedOut`, `manual.go`, `substitute.go`) from the same
+      `Price` each site already prices from. `accrec.PingFields` maps it exactly as
+      `BuildCostFacts` maps `cost.currency`: `"usd"` only when `strings.EqualFold(Currency,
+      modelinfo.USD)`, else `"other"`.
 
 ## Sub-plan C, remaining — a closer look at what is left
 

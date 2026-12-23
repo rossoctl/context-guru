@@ -60,11 +60,11 @@ func TestPerPingGuardRefusesAboveTheLine(t *testing.T) {
 func TestPingCostUsesBilledPromptSize(t *testing.T) {
 	k, fd, _ := testKeeper(t)
 	fd.setPrices(proxyPricer{fixedPrice{tieredGPT56()}})
-	cost, ok := k.pingCost("", "gpt-5.6", 100_000, Usage{CacheRead: 300_000, Output: 1})
+	cost, ok, _ := k.pingCost("", "gpt-5.6", 100_000, Usage{CacheRead: 300_000, Output: 1})
 	if want := 300_000*1e-6 + 45e-6; !ok || !near(cost, want) {
 		t.Fatalf("above the line: %v want %v", cost, want)
 	}
-	cost, _ = k.pingCost("", "gpt-5.6", 300_000, Usage{CacheRead: 100_000, Output: 1})
+	cost, _, _ = k.pingCost("", "gpt-5.6", 300_000, Usage{CacheRead: 100_000, Output: 1})
 	if want := 100_000*0.5e-6 + 30e-6; !near(cost, want) {
 		t.Fatalf("below the line (usage wins over the planned prefix): %v want %v", cost, want)
 	}

@@ -285,10 +285,14 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 		j.touch(provider, startedAt.UnixMilli(), j.sentOneHour || apply.AllBreakpointsAskExtendedTTL(j.raw))
 	}
 	var cost float64
-	if priced && !price.Zero() && (u.CacheRead > 0 || u.CacheWrite > 0 || u.Output > 0) {
-		// u.CacheWrite1h, not 0: see pingCost's own call to billedUSD for why the
-		// 1h-tier subset has to be passed through rather than folded into the 5-minute rate.
-		cost = billedUSD(price, model, billedPrompt(u, prefix), u)
+	var currency string
+	if priced && !price.Zero() {
+		currency = price.Unit()
+		if u.CacheRead > 0 || u.CacheWrite > 0 || u.Output > 0 {
+			// u.CacheWrite1h, not 0: see pingCost's own call to billedUSD for why the
+			// 1h-tier subset has to be passed through rather than folded into the 5-minute rate.
+			cost = billedUSD(price, model, billedPrompt(u, prefix), u)
+		}
 	}
 	var w touchWrite
 	k.mu.Lock()
@@ -313,7 +317,7 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 		ka.KeepAlivePing(components.KeepAliveReport{
 			Tenant: j.tenant, Session: j.session, Thread: j.thread, Model: model, Provider: string(provider),
 			Route: route, Pings: j.ping, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite,
-			Output: u.Output, CostUSD: cost, Status: 200, DurationMs: ms,
+			Output: u.Output, CostUSD: cost, Currency: currency, Status: 200, DurationMs: ms,
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset,
 			Strategy:          appliedStrategy,
 			FreshInput:        u.FreshInput,

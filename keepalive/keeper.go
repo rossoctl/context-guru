@@ -169,6 +169,10 @@ type kaEntry struct {
 	// pingUSD is the projected cost of one ping on that prefix, from the model's own read
 	// rate. Checked by Policy.PingVerdict (value rule, then any operator cap) before anything is sent.
 	pingUSD float64
+	// pingCurrency is the price table's own unit (modelinfo.Price.Unit()) that pingUSD is really
+	// priced in, from the same lookup — pingUSD is not always US dollars despite its name. ""
+	// when the model has no rate, the same case that leaves pingUSD at 0.
+	pingCurrency string
 	// missUSD is the extra cost of a cache miss on this prefix (MissUSD), priced at the same tier. The
 	// value rule weighs the planned ping chain against it (Policy.PingVerdict). Zero when unpriced.
 	missUSD float64
@@ -1101,7 +1105,7 @@ func (k *Keeper) Record(r Record) {
 	if emitter == nil {
 		emitter = components.NopEmitter{}
 	}
-	pingUSD, missUSD := k.projectedPingAndMissUSD(model, prefix, route, r.Endpoint, ttl1h || missAtOneHour(pol, IsSubagentThread(threadID)), headOf(pol, ttl1h, head))
+	pingUSD, missUSD, pingCurrency := k.projectedPingAndMissUSD(model, prefix, route, r.Endpoint, ttl1h || missAtOneHour(pol, IsSubagentThread(threadID)), headOf(pol, ttl1h, head))
 	e := &kaEntry{
 		key: r.Key, tenant: r.Key.Tenant, session: session, client: r.Client, thread: threadID, startedAt: startedAt, gapStart: startedAt,
 		cred: r.Cred, touchAlias: r.TouchAlias,
@@ -1113,9 +1117,10 @@ func (k *Keeper) Record(r Record) {
 		wait:         wait,
 		recordedReal: time.Now(),
 		toolUseNames: r.ToolUseNames, usageOK: usageOK, terminal: terminalFor(k.o.TerminalTools, r.ToolUseIncomplete), endsAtText: provider != bschemas.OpenAI && endsAtTextTurn(body),
-		pingUSD: pingUSD,
-		missUSD: missUSD,
-		hdr:     hdr, tag: r.Tag,
+		pingUSD:      pingUSD,
+		missUSD:      missUSD,
+		pingCurrency: pingCurrency,
+		hdr:          hdr, tag: r.Tag,
 	}
 	e.refreshedAt = startedAt // the real request refreshed the provider's entry
 	k.mu.Lock()
@@ -1272,19 +1277,23 @@ func (k *Keeper) projectedPingUSD(model string, prefix int64, route, endpoint st
 // needs both for each response, so the price is read and boxed once.
 //
 // head above 0 is the 1-hour head of a mixed entry that lives: the miss is then the tail rewrite (MissUSDHead).
-func (k *Keeper) projectedPingAndMissUSD(model string, prefix int64, route, endpoint string, oneHour bool, head int64) (ping, miss float64) {
+//
+// currency is the price table's own unit (modelinfo.Price.Unit()) that ping is really priced in,
+// despite its name (components.KeepAliveReport's own doc on CostUSD) — "" when the model has no
+// rate, the same case that leaves ping and miss at 0.
+func (k *Keeper) projectedPingAndMissUSD(model string, prefix int64, route, endpoint string, oneHour bool, head int64) (ping, miss float64, currency string) {
 	if model == "" || prefix <= 0 {
-		return 0, 0
+		return 0, 0, ""
 	}
 	price, ok := k.price(endpoint, model, pingPrompt(prefix))
 	if !ok {
-		return 0, 0
+		return 0, 0, ""
 	}
 	var rates accountant.SizedPricer = modelinfo.OnePrice{Model: model, Price: price} // boxed once
 	if !price.Zero() {
 		ping = pingUSDWith(rates, model, prefix, int64(pingOutputBudget(route)))
 	}
-	return ping, missUSDWith(rates, model, prefix, oneHour, head)
+	return ping, missUSDWith(rates, model, prefix, oneHour, head), price.Unit()
 }
 
 // projectedMissUSD is what one cache miss costs over a hit on this prefix, at the tier of the
@@ -2033,7 +2042,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 	if status >= 200 && status < 300 && (u.CacheRead > 0 || u.CacheWrite > 0) {
 		j.touch(provider, startedAt.UnixMilli(), j.sentOneHour)
 	}
-	cost, _ := k.pingCost(endpoint, model, prefix, u)
+	cost, _, currency := k.pingCost(endpoint, model, prefix, u)
 	k.mu.Lock()
 	e.spent += cost
 	e.refreshed = u.CacheRead
@@ -2046,7 +2055,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 		ka.KeepAlivePing(components.KeepAliveReport{
 			Tenant: j.tenant, Session: j.session, Thread: j.thread, Model: model, Provider: string(provider),
 			Route: route, Pings: j.ping, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite,
-			Output: u.Output, CostUSD: cost, Status: status, DurationMs: ms,
+			Output: u.Output, CostUSD: cost, Currency: currency, Status: status, DurationMs: ms,
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset, StopReason: u.StopReason,
 			// Which manager-controlled strategy resolved this PING's policy, "" when none did
 			// — tagged on the ping's own row, never on the real request it later rescues, since
@@ -2075,7 +2084,7 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 	e := j.e
 	k.mu.Lock()
 	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agentLabel()
-	appliedStrategy, cost := e.tag, e.pingUSD
+	appliedStrategy, cost, currency := e.tag, e.pingUSD, e.pingCurrency
 	e.spent += cost
 	k.mu.Unlock()
 	k.addSpent(cost)
@@ -2085,7 +2094,7 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 	if ka, ok := j.emitter.(components.KeepAliveEmitter); ok {
 		ka.KeepAlivePing(components.KeepAliveReport{
 			Tenant: j.tenant, Session: j.session, Thread: j.thread, Model: model, Provider: string(provider),
-			Route: route, Pings: j.ping, CostUSD: cost, DurationMs: ms,
+			Route: route, Pings: j.ping, CostUSD: cost, Currency: currency, DurationMs: ms,
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset, Strategy: appliedStrategy,
 			MaxTokens: pingOutputBudget(route) + j.vary%pingVary,
 			Window:    j.gapStart,
@@ -2125,20 +2134,24 @@ func billedUSD(price Price, model string, prompt int64, u Usage) float64 {
 // pingCost prices one ping's usage. The same gate dash.Event.Price used to apply before pricing
 // anything: no cost without a usable rate, and no cost claimed for a ping whose usage reported
 // nothing at all. priced is false when the model has no rate.
-func (k *Keeper) pingCost(endpoint, model string, prefix int64, u Usage) (cost float64, priced bool) {
+//
+// currency is the price table's own unit (modelinfo.Price.Unit()) that cost is really priced in,
+// despite the field's name everywhere it lands (components.KeepAliveReport.CostUSD's own doc) —
+// "" when !priced.
+func (k *Keeper) pingCost(endpoint, model string, prefix int64, u Usage) (cost float64, priced bool, currency string) {
 	if model == "" {
-		return 0, false
+		return 0, false, ""
 	}
 	price, ok := k.price(endpoint, model, billedPrompt(u, prefix))
 	if !ok || price.Zero() {
-		return 0, false
+		return 0, false, ""
 	}
 	if u.CacheRead > 0 || u.CacheWrite > 0 || u.Output > 0 {
 		// The accountant prices the bill, with the one-hour write premium folded in — the same function
 		// dash.Event.Price uses, so the two cannot drift apart again.
 		cost = billedUSD(price, model, billedPrompt(u, prefix), u)
 	}
-	return cost, true
+	return cost, true, price.Unit()
 }
 
 // addSpent adds one ping's cost to the process-wide counter.
