@@ -6,8 +6,9 @@ dash/api.go 2
 dash/archive.go 1
 dash/capture.go 1
 dash/compactepisode.go 2
-dash/event.go 4
+dash/event.go 3
 dash/insightsshape.go 1
+dash/spendexplain.go 2
 dash/strategymeta.go 2
 dash/toolinventory.go 2
 proxy/predictive.go 1

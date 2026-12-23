@@ -470,9 +470,10 @@ func (c *capture) noteCGDeferResponse(r tooldefer.Request) {
 }
 
 // noteCGExpand adds cg.expand.* (package cgevents, expandAcc.Facts) from this capture's own
-// expandAcc, once it is final for the request. Call it from finish, at the same point the dash
-// event's own e.Expands/e.ExpandTokens are set from the identical accumulator, strictly before
-// emitEvent reads c.cg (eventsemit.go's host.CG = c.cg). Nil-safe, and a no-op when
+// expandAcc, once it is final for the request. emitEvent (eventsemit.go) calls it right before it
+// reads c.cg (host.CG = c.cg), so it runs on both capture modes: cp (dashboard on, the finish
+// path) and the lean accountant-only capture of accCapture (dashboard off, finishAccountant's own
+// emitEvent call) -- the dashboard-off gap this closes. Nil-safe, and a no-op when
 // noteCGEngineFacts never ran (c.cg nil).
 func (c *capture) noteCGExpand() {
 	defer c.timed("noteCGExpand")()
@@ -854,7 +855,6 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	e.SweepExpands, e.SweepExpandTokens, e.SweepFalseExpands = c.expandAcc.SweepCalls(), c.expandAcc.SweepTokens(), c.expandAcc.SweepFalseExpands()
 	e.SweepExpandBytes = c.sweepExpandBytes
 	failOpenAccountant("sweep expand events", func() { addSweepExpandEvents(e, c.sweepExpandRules) })
-	c.noteCGExpand()
 	if d := c.deferFacts; d != nil {
 		e.DeferTokens, e.DeferListTokens, e.DeferSearches = d.tokens, d.list, d.searches
 		e.DeferDroppedSearches = d.dropped

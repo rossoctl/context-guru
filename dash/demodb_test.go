@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rossoctl/context-guru/cachecause"
 )
 
 // TestWriteDemoDB writes the golden fixture to $CG_DEMO_DB so a dashboard can be started on
@@ -135,25 +137,25 @@ func TestWriteRichDemoDB(t *testing.T) {
 			switch {
 			case cold:
 				e.CacheRead, e.CacheWrite = 0, int64(after)
-				e.CacheMissReason = CacheTTLExpiry
+				e.CacheMissReason = cachecause.CacheTTLExpiry
 				if k == 0 {
-					e.CacheMissReason = CacheColdStart
+					e.CacheMissReason = cachecause.CacheColdStart
 				}
 			default:
 				e.CacheRead = int64(prevCtx)
 				e.CacheWrite = int64(after) - e.CacheRead
 				if e.CacheWrite < 0 { // a trim rewrote the prefix
 					e.CacheRead, e.CacheWrite = 0, int64(after)
-					e.CacheMissReason = CachePrefixChange
+					e.CacheMissReason = cachecause.CachePrefixChange
 				} else {
-					e.CacheMissReason = CacheHit
+					e.CacheMissReason = cachecause.CacheHit
 				}
 			}
 			if ttl == "ephemeral_1h" {
 				e.CacheWrite1h = e.CacheWrite
 			}
-			if e.CacheRead == 0 && e.CacheMissReason == CacheHit {
-				e.CacheMissReason = CacheUnknown
+			if e.CacheRead == 0 && e.CacheMissReason == cachecause.CacheHit {
+				e.CacheMissReason = cachecause.CacheUnknown
 			}
 			wp := wr
 			if ttl == "ephemeral_1h" {

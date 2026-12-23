@@ -4,9 +4,11 @@ import (
 	"context"
 
 	"github.com/rossoctl/accountant"
+
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/tokens"
 	"github.com/rossoctl/context-guru/reqfacts"
@@ -23,50 +25,9 @@ const (
 	AccountingMissing  = "missing"
 )
 
-// Cache-miss attribution buckets. cold_start is NOT a failure: the first request
-// of a session, or the first for a given model, has nothing to hit. TTL wins ties
-// against prefix_change — a prefix that changed after the cache had already
-// expired was not the cause.
-const (
-	CacheHit          = "hit"
-	CacheColdStart    = "cold_start"
-	CacheTTLExpiry    = "ttl_expiry"
-	CachePrefixChange = "prefix_change"
-	CacheUnknown      = "unknown"
-)
-
-// Cache-miss causes (requests.cache_miss_cause). cache_miss_reason keeps its five values for
-// old readers. The cause says WHAT changed, and it comes from a comparison with the previous
-// request of the same thread (see PrefixFacts), never from a guess. Only the first cause that
-// applies is stored, in this order.
-const (
-	// CauseModelChanged: the thread switched model. Each model has its own cache.
-	CauseModelChanged = "model_changed"
-	// CauseCompactionAfterRewrite: the agent sent an unmodified request (bypass) after
-	// context-guru had rewritten earlier turns of the thread. The cache holds the rewritten
-	// history. The bypass forwards the original, so the prefix differs.
-	CauseCompactionAfterRewrite = "compaction_after_rewrite"
-	// CauseBypassFlip: bypass turned on or off with no earlier rewrite to explain it.
-	CauseBypassFlip = "bypass_flip"
-	// CauseToolsChanged: the tool declarations differ (digest, or count when no digest).
-	CauseToolsChanged = "tools_changed"
-	// CauseSystemChanged: the system prompt differs (hash, or block count when no hash).
-	CauseSystemChanged = "system_changed"
-	// CauseEffortChanged: reasoning effort, thinking mode or thinking budget differs.
-	CauseEffortChanged = "effort_changed"
-	// CauseConcurrent: nothing measured changed and the previous request began less than
-	// concurrentGapMs ago. A cache entry is readable only after the first response starts,
-	// so parallel sub-agent requests miss. The reason is "unknown", not "prefix_change".
-	CauseConcurrent = "concurrent"
-	// CauseFirstOnModel: no successful earlier request of the thread ran this model, and the
-	// request is short or an earlier one failed. It is not stored as a cause: the reason is
-	// cold_start. ObservePrefix returns it so AttributeCache agrees with the thread facts.
-	CauseFirstOnModel = "first_on_model"
-)
-
-// concurrentGapMs is the gap below which an unexplained miss reads as concurrent. Time to
-// first byte on these models is a few seconds, and the cache entry exists only after it.
-const concurrentGapMs = 5000
+// Cache-miss attribution buckets and causes now live in cachecause (issue #1398): this host
+// package stores their values (requests.cache_miss_reason, requests.cache_miss_cause) but no
+// longer decides them. Use cachecause.CacheHit, cachecause.CauseModelChanged, etc.
 
 // "Why didn't you compact this?" — a first-class reason bucket, not an absence of
 // data. An empty string means we DID compact.
@@ -1133,7 +1094,7 @@ func (e *Event) uniqueRate(p modelinfo.Price, component string) float64 {
 	}
 	if IsSummarizer(component) {
 		switch e.CacheMissReason {
-		case CacheTTLExpiry, CacheColdStart:
+		case cachecause.CacheTTLExpiry, cachecause.CacheColdStart:
 		default:
 			return p.CacheRead
 		}
@@ -1163,31 +1124,14 @@ func (e *Event) repeatRate(p modelinfo.Price) float64 {
 // the prompt still reads 35k-51k tokens. A PARTIAL read — under half the previous prompt, with
 // more written than read — re-wrote most of the prompt, so it is a miss and takes the chain
 // below like any other. Old rows are not migrated; they keep the label they got.
+//
+// The verdict itself is cachecause.Attribute (issue #1398); this method only stores it.
 func (e *Event) AttributeCache(seenSession, seenModel bool, sinceLastMs int64, ttlMs int64, cause string, prevPromptTokens int64) {
-	partialRead := prevPromptTokens > 0 && e.CacheRead*2 < prevPromptTokens && e.CacheWrite > e.CacheRead
-	switch {
-	case e.CacheRead > 0 && !partialRead:
-		e.CacheMissReason = CacheHit
-	case !seenSession || !seenModel || cause == CauseFirstOnModel:
-		e.CacheMissReason = CacheColdStart
-	case ttlMs > 0 && sinceLastMs > ttlMs:
-		e.CacheMissReason = CacheTTLExpiry
-	case cause == "":
-		e.CacheMissReason = CacheUnknown
-	case cause == CauseConcurrent:
-		e.CacheMissReason, e.CacheMissCause = CacheUnknown, cause
-	case e.CacheWrite <= 0:
-		// Nothing was written, so no prefix was re-created: a changed prefix would have
-		// written it. A failed request or one with no usage lands here.
-		e.CacheMissReason = CacheUnknown
-	default:
-		e.CachePrefixChangeReason()
-		e.CacheMissCause = cause
-	}
+	e.CacheMissReason, e.CacheMissCause = cachecause.Attribute(seenSession, seenModel, sinceLastMs, ttlMs, cause, e.CacheRead, e.CacheWrite, prevPromptTokens)
 }
 
 // CachePrefixChangeReason marks the miss as caused by a changed prefix.
-func (e *Event) CachePrefixChangeReason() { e.CacheMissReason = CachePrefixChange }
+func (e *Event) CachePrefixChangeReason() { e.CacheMissReason = cachecause.CachePrefixChange }
 
 // removedBytesByOperator is the bytes each operator removed on this request: the sum of its operations' before size minus
 // after size, never below 0 for one operation. Trace.Ops holds only the changes that were applied and kept on the wire

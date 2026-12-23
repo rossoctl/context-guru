@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/rossoctl/accountant"
+
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/tokens"
 )
@@ -63,10 +65,10 @@ func TestSetAccountantKeepsTheRequestRatio(t *testing.T) {
 // The sweep's expand charge is the restored BYTES through the request's own ratio when the row has one, and the
 // host's count through the legacy table when it has not (#1533).
 func TestTheExpandChargeUsesTheRowsOwnRatio(t *testing.T) {
-	cold := sweepEvent(1, "s", CacheTTLExpiry, 0, 90_000, 50, 10_000, 10_000)
-	live := sweepEvent(2, "s", CacheHit, 80_000, 12_000, 50, 10_000, 0)
+	cold := sweepEvent(1, "s", cachecause.CacheTTLExpiry, 0, 90_000, 50, 10_000, 10_000)
+	live := sweepEvent(2, "s", cachecause.CacheHit, 80_000, 12_000, 50, 10_000, 0)
 	live.SweepExpands, live.SweepExpandTokens, live.SweepExpandBytes, live.Ratio = 1, 3_000, 2_000, ratioCounts // 2000 bytes: 1000 tokens
-	old := sweepEvent(3, "s", CacheHit, 80_000, 12_000, 50, 10_000, 0)
+	old := sweepEvent(3, "s", cachecause.CacheHit, 80_000, 12_000, 50, 10_000, 0)
 	old.SweepExpands, old.SweepExpandTokens = 1, 3_000 // a row from before the ratio: no bytes, no ratio
 	db := openTestDB(t)
 	if err := db.insertBatch([]*Event{cold, live, old}); err != nil {

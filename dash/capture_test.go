@@ -10,6 +10,7 @@ import (
 
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/testutil/testdb"
@@ -167,13 +168,13 @@ func TestAttributeCacheBuckets(t *testing.T) {
 		prefixChanged          bool
 		want                   string
 	}{
-		{"a cache read is a hit", 5000, true, true, 1000, false, CacheHit},
-		{"first request of a session is a cold start", 0, false, true, 0, true, CacheColdStart},
-		{"first request for a model is a cold start", 0, true, false, 0, true, CacheColdStart},
-		{"a gap past the TTL is expiry", 0, true, true, ttl + 1, false, CacheTTLExpiry},
-		{"TTL wins the tie against a changed prefix", 0, true, true, ttl + 1, true, CacheTTLExpiry},
-		{"a changed prefix inside the TTL is a bust", 0, true, true, 1000, true, CachePrefixChange},
-		{"otherwise unknown", 0, true, true, 1000, false, CacheUnknown},
+		{"a cache read is a hit", 5000, true, true, 1000, false, cachecause.CacheHit},
+		{"first request of a session is a cold start", 0, false, true, 0, true, cachecause.CacheColdStart},
+		{"first request for a model is a cold start", 0, true, false, 0, true, cachecause.CacheColdStart},
+		{"a gap past the TTL is expiry", 0, true, true, ttl + 1, false, cachecause.CacheTTLExpiry},
+		{"TTL wins the tie against a changed prefix", 0, true, true, ttl + 1, true, cachecause.CacheTTLExpiry},
+		{"a changed prefix inside the TTL is a bust", 0, true, true, 1000, true, cachecause.CachePrefixChange},
+		{"otherwise unknown", 0, true, true, 1000, false, cachecause.CacheUnknown},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

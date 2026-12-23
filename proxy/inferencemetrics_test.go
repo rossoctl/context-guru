@@ -8,6 +8,7 @@ import (
 	sdk "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
@@ -216,20 +217,20 @@ func TestMissCauseMapsIntoTheSpecSet(t *testing.T) {
 		reason, cause, want string
 		miss                bool
 	}{
-		{dash.CacheHit, "", "", false},
+		{cachecause.CacheHit, "", "", false},
 		{"", "", "", false},
-		{dash.CacheColdStart, "", "cold_start", true},
-		{dash.CacheTTLExpiry, "", "ttl_expiry", true},
-		{dash.CacheUnknown, dash.CauseModelChanged, "model_changed", true},
-		{dash.CacheUnknown, dash.CauseCompactionAfterRewrite, "compaction_after_rewrite", true},
-		{dash.CacheUnknown, dash.CauseBypassFlip, "bypass_flip", true},
-		{dash.CacheUnknown, dash.CauseToolsChanged, "prefix_change", true},
-		{dash.CacheUnknown, dash.CauseSystemChanged, "prefix_change", true},
-		{dash.CacheUnknown, dash.CauseEffortChanged, "prefix_change", true},
-		{dash.CacheUnknown, dash.CauseConcurrent, "concurrent", true},
-		{dash.CacheUnknown, "", "unexplained", true},
-		{dash.CacheUnknown, "some_new_cause", "other", true},
-		{dash.CachePrefixChange, "some_new_cause", "other", true},
+		{cachecause.CacheColdStart, "", "cold_start", true},
+		{cachecause.CacheTTLExpiry, "", "ttl_expiry", true},
+		{cachecause.CacheUnknown, cachecause.CauseModelChanged, "model_changed", true},
+		{cachecause.CacheUnknown, cachecause.CauseCompactionAfterRewrite, "compaction_after_rewrite", true},
+		{cachecause.CacheUnknown, cachecause.CauseBypassFlip, "bypass_flip", true},
+		{cachecause.CacheUnknown, cachecause.CauseToolsChanged, "prefix_change", true},
+		{cachecause.CacheUnknown, cachecause.CauseSystemChanged, "prefix_change", true},
+		{cachecause.CacheUnknown, cachecause.CauseEffortChanged, "prefix_change", true},
+		{cachecause.CacheUnknown, cachecause.CauseConcurrent, "concurrent", true},
+		{cachecause.CacheUnknown, "", "unexplained", true},
+		{cachecause.CacheUnknown, "some_new_cause", "other", true},
+		{cachecause.CachePrefixChange, "some_new_cause", "other", true},
 	} {
 		got, miss := missCause(missEvent(tc.reason, tc.cause))
 		if got != tc.want || miss != tc.miss {
@@ -241,12 +242,12 @@ func TestMissCauseMapsIntoTheSpecSet(t *testing.T) {
 // A miss with no measured difference that wrote nothing re-created no prefix: it is other, not
 // unexplained, and a concurrent miss stays concurrent with or without a write.
 func TestMissCauseNoWriteIsOther(t *testing.T) {
-	e := missEvent(dash.CacheUnknown, "")
+	e := missEvent(cachecause.CacheUnknown, "")
 	e.CacheWrite = 0
 	if got, miss := missCause(e); got != "other" || !miss {
 		t.Errorf("unknown, no write = (%q,%v), want (other,true)", got, miss)
 	}
-	e.CacheMissCause = dash.CauseConcurrent
+	e.CacheMissCause = cachecause.CauseConcurrent
 	if got, _ := missCause(e); got != "concurrent" {
 		t.Errorf("concurrent, no write = %q, want concurrent", got)
 	}
@@ -255,7 +256,7 @@ func TestMissCauseNoWriteIsOther(t *testing.T) {
 // A miss with nothing to compare with (the first of a live thread after a restart) is other, not
 // unexplained, even when it wrote cache tokens: no comparison ran, so the proxy does not guess.
 func TestMissCauseWithNoBaselineIsOther(t *testing.T) {
-	e := missEvent(dash.CacheUnknown, "")
+	e := missEvent(cachecause.CacheUnknown, "")
 	e.PrefixCompared = false
 	if got, miss := missCause(e); got != "other" || !miss {
 		t.Errorf("unknown, no baseline = (%q,%v), want (other,true)", got, miss)
@@ -265,7 +266,7 @@ func TestMissCauseWithNoBaselineIsOther(t *testing.T) {
 // The miss cost is the write premium on the written prefix, with the model's own rates.
 func TestMissCostIsTheWritePremium(t *testing.T) {
 	im, r := newInferenceWith(t, ratePricer{"claude-sonnet-5-5": {CacheWrite: 3.75e-6, CacheRead: 0.3e-6}})
-	im.Observe(missEvent(dash.CacheTTLExpiry, ""), time.Second)
+	im.Observe(missEvent(cachecause.CacheTTLExpiry, ""), time.Second)
 	all := collectAll(t, r)
 	if got := intByLabel(all["llm.cache.misses"], "cause"); got["ttl_expiry"] != 1 {
 		t.Errorf("misses = %v, want one ttl_expiry", got)
@@ -282,7 +283,7 @@ func TestMissCostIsTheWritePremium(t *testing.T) {
 func TestMissCostPricesTheOneHourTierAtItsOwnRate(t *testing.T) {
 	p := modelinfo.Price{Input: 3e-6, CacheWrite: 3.75e-6, CacheRead: 0.3e-6}
 	im, r := newInferenceWith(t, ratePricer{"claude-sonnet-5-5": p})
-	e := missEvent(dash.CacheTTLExpiry, "")
+	e := missEvent(cachecause.CacheTTLExpiry, "")
 	e.CacheWrite1h = 400 // 400 of the 1000 written tokens were billed at the 1-hour tier
 	im.Observe(e, time.Second)
 	want := 600*(3.75e-6-0.3e-6) + 400*(6e-6-0.3e-6) // 0.00435
@@ -296,7 +297,7 @@ func TestMissCostPricesTheOneHourTierAtItsOwnRate(t *testing.T) {
 func TestMissCostClampsTheOneHourPartToTheWrite(t *testing.T) {
 	p := modelinfo.Price{Input: 3e-6, CacheWrite: 3.75e-6, CacheRead: 0.3e-6}
 	im, r := newInferenceWith(t, ratePricer{"claude-sonnet-5-5": p})
-	e := missEvent(dash.CacheTTLExpiry, "")
+	e := missEvent(cachecause.CacheTTLExpiry, "")
 	e.CacheWrite1h = 5000 // more than the 1000 written
 	im.Observe(e, time.Second)
 	want := 1000 * (6e-6 - 0.3e-6) // all 1000 at the 1-hour premium, none twice
@@ -308,7 +309,7 @@ func TestMissCostClampsTheOneHourPartToTheWrite(t *testing.T) {
 // A model with no rate counts the miss and books no money. It never falls back to another rate.
 func TestUnpricedMissBooksNoMoney(t *testing.T) {
 	im, r := newInferenceWith(t, ratePricer{})
-	im.Observe(missEvent(dash.CacheTTLExpiry, ""), time.Second)
+	im.Observe(missEvent(cachecause.CacheTTLExpiry, ""), time.Second)
 	all := collectAll(t, r)
 	if intByLabel(all["llm.cache.misses"], "cause")["ttl_expiry"] != 1 {
 		t.Error("the miss was not counted")
@@ -321,7 +322,7 @@ func TestUnpricedMissBooksNoMoney(t *testing.T) {
 func TestHitIsNotAMiss(t *testing.T) {
 	im, r := newInferenceWith(t, ratePricer{})
 	e := goodEvent()
-	e.CacheMissReason = dash.CacheHit
+	e.CacheMissReason = cachecause.CacheHit
 	im.Observe(e, time.Second)
 	if _, has := collectAll(t, r)["llm.cache.misses"]; has {
 		t.Fatal("a hit was counted as a miss")

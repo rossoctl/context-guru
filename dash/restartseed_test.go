@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
@@ -80,15 +81,15 @@ const rsMin = int64(60_000)
 func TestRestartSeedsTheSeenModel(t *testing.T) {
 	r := restartWithRows(t, rsT0+2*rsMin, rsRow{ts: rsT0, thread: "th", model: "A", write: 50_000})
 	// A hit on a model seen before the restart is a hit.
-	if got := turnOn(r, "th", "", false, "A", rsT0+2*rsMin, 50_000, 0, 0).CacheMissReason; got != CacheHit {
-		t.Errorf("hit on a known model read %q, want %q", got, CacheHit)
+	if got := turnOn(r, "th", "", false, "A", rsT0+2*rsMin, 50_000, 0, 0).CacheMissReason; got != cachecause.CacheHit {
+		t.Errorf("hit on a known model read %q, want %q", got, cachecause.CacheHit)
 	}
 	// A miss on it is not a cold start either (a hit alone cannot tell: it wins first).
-	if got := turnOn(r, "th", "", false, "A", rsT0+3*rsMin, 0, 50_000, 0).CacheMissReason; got == CacheColdStart {
+	if got := turnOn(r, "th", "", false, "A", rsT0+3*rsMin, 0, 50_000, 0).CacheMissReason; got == cachecause.CacheColdStart {
 		t.Errorf("miss on a known model read %q", got)
 	}
-	if e := turnOn(r, "th2", "", false, "B", rsT0+3*rsMin, 0, 50_000, 0); e.CacheMissReason != CacheColdStart {
-		t.Errorf("model never seen: reason = %q, want %q", e.CacheMissReason, CacheColdStart)
+	if e := turnOn(r, "th2", "", false, "B", rsT0+3*rsMin, 0, 50_000, 0); e.CacheMissReason != cachecause.CacheColdStart {
+		t.Errorf("model never seen: reason = %q, want %q", e.CacheMissReason, cachecause.CacheColdStart)
 	}
 }
 
@@ -99,8 +100,8 @@ func TestRestartSeedTierIsPerModel(t *testing.T) {
 	// B's own tier is 5m. A's later 1h write must not leak to B.
 	turnOn(r, "th", "", false, "B", rsT0+3*rsMin, 50_000, 0, 0)
 	e := turnOn(r, "th", "", false, "B", rsT0+3*rsMin+20*rsMin, 0, 50_000, 0)
-	if e.CacheMissReason != CacheTTLExpiry {
-		t.Errorf("B miss after 20 min: reason = %q, want %q", e.CacheMissReason, CacheTTLExpiry)
+	if e.CacheMissReason != cachecause.CacheTTLExpiry {
+		t.Errorf("B miss after 20 min: reason = %q, want %q", e.CacheMissReason, cachecause.CacheTTLExpiry)
 	}
 }
 
@@ -109,7 +110,7 @@ func TestRestartSeedTierGoesToAFork(t *testing.T) {
 	// The fork's first request is a read-only turn: it keeps the parent's 1h tier.
 	turnOn(r, "p:fork", "th", true, "A", rsT0+2*rsMin, 50_000, 0, 0)
 	e := turnOn(r, "p:fork", "th", true, "A", rsT0+22*rsMin, 0, 50_000, 50_000)
-	if e.CacheMissReason == CacheTTLExpiry {
+	if e.CacheMissReason == cachecause.CacheTTLExpiry {
 		t.Errorf("fork at 20 min read %q; the parent's 1h tier was lost", e.CacheMissReason)
 	}
 }
@@ -120,8 +121,8 @@ func TestRestartSeedRecencyIgnoresAFailedRequest(t *testing.T) {
 		rsRow{ts: rsT0 + 5*rsMin, thread: "th", model: "A", status: 500})
 	// The entry is 6 min old on a 5m tier. The failed request at 5 min must not make it younger.
 	e := turnOn(r, "th", "", false, "A", rsT0+6*rsMin, 0, 50_000, 0)
-	if e.CacheMissReason != CacheTTLExpiry {
-		t.Errorf("reason = %q, want %q", e.CacheMissReason, CacheTTLExpiry)
+	if e.CacheMissReason != cachecause.CacheTTLExpiry {
+		t.Errorf("reason = %q, want %q", e.CacheMissReason, cachecause.CacheTTLExpiry)
 	}
 }
 
@@ -129,8 +130,8 @@ func TestRestartSeedsNoModelFromFailedRows(t *testing.T) {
 	r := restartWithRows(t, rsT0+2*rsMin,
 		rsRow{ts: rsT0, thread: "th", model: "B", write: 50_000},
 		rsRow{ts: rsT0 + rsMin, thread: "th", model: "A", status: 500})
-	if got := turnOn(r, "th", "", false, "A", rsT0+2*rsMin, 0, 50_000, 0).CacheMissReason; got != CacheColdStart {
-		t.Errorf("model with only failed rows: reason = %q, want %q", got, CacheColdStart)
+	if got := turnOn(r, "th", "", false, "A", rsT0+2*rsMin, 0, 50_000, 0).CacheMissReason; got != cachecause.CacheColdStart {
+		t.Errorf("model with only failed rows: reason = %q, want %q", got, cachecause.CacheColdStart)
 	}
 }
 
@@ -138,8 +139,8 @@ func TestRestartSeedsNoModelFromAPing(t *testing.T) {
 	r := restartWithRows(t, rsT0+2*rsMin,
 		rsRow{ts: rsT0, thread: "th", model: "B", write: 50_000},
 		rsRow{ts: rsT0 + rsMin, thread: "th", model: "A", read: 50_000, keepalive: true})
-	if got := turnOn(r, "th", "", false, "A", rsT0+2*rsMin, 0, 50_000, 0).CacheMissReason; got != CacheColdStart {
-		t.Errorf("model with only a ping row: reason = %q, want %q", got, CacheColdStart)
+	if got := turnOn(r, "th", "", false, "A", rsT0+2*rsMin, 0, 50_000, 0).CacheMissReason; got != cachecause.CacheColdStart {
+		t.Errorf("model with only a ping row: reason = %q, want %q", got, cachecause.CacheColdStart)
 	}
 }
 
@@ -148,7 +149,7 @@ func TestRestartFailedOneHourWriteSeedsNoTier(t *testing.T) {
 		rsRow{ts: rsT0, thread: "th", model: "A", write: 50_000},
 		rsRow{ts: rsT0 + rsMin, thread: "th", model: "A", write: 50_000, write1h: 50_000, status: 500})
 	turnOn(r, "th", "", false, "A", rsT0+2*rsMin, 50_000, 0, 0)
-	if got := turnOn(r, "th", "", false, "A", rsT0+22*rsMin, 0, 50_000, 0).CacheMissReason; got != CacheTTLExpiry {
-		t.Errorf("reason = %q, want %q (a failed 1h write must not seed 1h)", got, CacheTTLExpiry)
+	if got := turnOn(r, "th", "", false, "A", rsT0+22*rsMin, 0, 50_000, 0).CacheMissReason; got != cachecause.CacheTTLExpiry {
+		t.Errorf("reason = %q, want %q (a failed 1h write must not seed 1h)", got, cachecause.CacheTTLExpiry)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/tokens"
@@ -15,12 +16,12 @@ func TestRePriceRowMatchesWhatPriceWouldHaveStored(t *testing.T) {
 	price := handPrice["m1"]
 	e := &Event{
 		Model: "m1", FreshInput: 10, CacheRead: 49_000, CacheWrite: 7_400,
-		CacheMissReason: CacheHit, TokenAccounting: AccountingComplete,
+		CacheMissReason: cachecause.CacheHit, TokenAccounting: AccountingComplete,
 		Components: []CompRow{{Component: SummarizerComponents[0], SavedGross: 589_000, SavedUnique: 589_000}},
 	}
 	legacyPrice(e, price)
 	r := compactRow{
-		Model: "m1", MissReason: CacheHit, FreshInput: 10, CacheRead: 49_000, CacheWrite: 7_400,
+		Model: "m1", MissReason: cachecause.CacheHit, FreshInput: 10, CacheRead: 49_000, CacheWrite: 7_400,
 		SavedGross: 589_000, SavedUnique: 589_000,
 		// What the old rule stored: the whole removal at the write rate.
 		SavedUSD: 589_000 * price.CacheWrite, StoredUSD: 589_000 * price.CacheWrite,
@@ -32,14 +33,14 @@ func TestRePriceRowMatchesWhatPriceWouldHaveStored(t *testing.T) {
 	}
 
 	// A pure replay (no unique part) keeps its stored figure, and so its historical rates.
-	replay := compactRow{Model: "m1", MissReason: CacheHit, SavedGross: 1000, SavedUSD: 0.5, StoredUSD: 0.5}
+	replay := compactRow{Model: "m1", MissReason: cachecause.CacheHit, SavedGross: 1000, SavedUSD: 0.5, StoredUSD: 0.5}
 	rePriceRow(&replay, func(string) (modelinfo.Price, bool) { return price, true })
 	if replay.SavedUSD != 0.5 {
 		t.Errorf("a replay row was re-priced: %v", replay.SavedUSD)
 	}
 
 	// A row the accountant library priced keeps its figure and its stored first-removal part.
-	acc := compactRow{Model: "m1", MissReason: CacheHit, SavedGross: 1000, SavedUnique: 1000, SavedUSD: 0.5,
+	acc := compactRow{Model: "m1", MissReason: cachecause.CacheHit, SavedGross: 1000, SavedUnique: 1000, SavedUSD: 0.5,
 		StoredUSD: 0.5, Accountant: true, storedFirstUSD: 0.2}
 	rePriceRow(&acc, func(string) (modelinfo.Price, bool) { return price, true })
 	if acc.SavedUSD != 0.5 || acc.FirstUSD != 0.2 {
@@ -75,17 +76,17 @@ func TestSummarizeLedgerCapsCreditAtTheSpanAndRePricesTheFirstRemoval(t *testing
 	const stored1, storedReplay = 1000 * 1.25e-6, 1000 * 1e-7
 	err := db.insertBatch([]*Event{
 		// t0: a summary. The old rule stored the whole removal at the write rate.
-		summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, CacheHit, 1000, 1000, stored1,
+		summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, cachecause.CacheHit, 1000, 1000, stored1,
 			map[string]int{offload.EventFreshSummary: 1}),
-		summarizeEvent(DayMs+2, 310_000, "s", 10_000, 50_000, CacheHit, 1000, 0, storedReplay,
+		summarizeEvent(DayMs+2, 310_000, "s", 10_000, 50_000, cachecause.CacheHit, 1000, 0, storedReplay,
 			map[string]int{offload.EventReusedCheckpoint: 1}),
 		// 100k of new content: the span (ceiling 1.00 - fill 0.90 of a 1M window) closes here.
-		summarizeEvent(DayMs+3, 320_000, "s", 100_000, 50_000, CacheHit, 1000, 0, storedReplay,
+		summarizeEvent(DayMs+3, 320_000, "s", 100_000, 50_000, cachecause.CacheHit, 1000, 0, storedReplay,
 			map[string]int{offload.EventReusedCheckpoint: 1}),
 		// After the span: not ours.
-		summarizeEvent(DayMs+4, 330_000, "s", 10, 50_000, CacheHit, 1000, 0, storedReplay,
+		summarizeEvent(DayMs+4, 330_000, "s", 10, 50_000, cachecause.CacheHit, 1000, 0, storedReplay,
 			map[string]int{offload.EventReusedCheckpoint: 1}),
-		summarizeEvent(DayMs+5, 340_000, "s", 10, 50_000, CacheHit, 1000, 0, storedReplay,
+		summarizeEvent(DayMs+5, 340_000, "s", 10, 50_000, cachecause.CacheHit, 1000, 0, storedReplay,
 			map[string]int{offload.EventReusedCheckpoint: 1}),
 	})
 	if err != nil {
@@ -125,7 +126,7 @@ func TestSummarizeLedgerCapsCreditAtTheSpanAndRePricesTheFirstRemoval(t *testing
 func TestSummarizeLedgerLeavesAGuessedWindowAsStored(t *testing.T) {
 	db := openTestDB(t)
 	if err := db.insertBatch([]*Event{
-		summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, CacheHit, 1000, 1000, 0.00125,
+		summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, cachecause.CacheHit, 1000, 1000, 0.00125,
 			map[string]int{offload.EventFreshSummary: 1}),
 	}); err != nil {
 		t.Fatal(err)
@@ -147,13 +148,13 @@ func (guessedWindows) Window(context.Context, string) (int, bool) { return 200_0
 // requests.cg_llm_cost_usd with no owner and the Components tab showed 0 calls and $0.
 func TestSummarizerOwnCostIsAttributedToSummarize(t *testing.T) {
 	db := openTestDB(t)
-	a := summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, CacheHit, 1000, 1000, 0.001,
+	a := summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, cachecause.CacheHit, 1000, 1000, 0.001,
 		map[string]int{offload.EventFreshSummary: 1})
 	a.CGLLMCostUSD = 0.40
-	b := summarizeEvent(DayMs+2, 310_000, "s", 1_000, 50_000, CacheHit, 1000, 0, 0.0001, nil)
+	b := summarizeEvent(DayMs+2, 310_000, "s", 1_000, 50_000, cachecause.CacheHit, 1000, 0, 0.0001, nil)
 	b.CGLLMCostUSD = 0.05
 	// A request whose model spend an extraction call owns is left to that component.
-	c := summarizeEvent(DayMs+3, 320_000, "s", 1_000, 50_000, CacheHit, 1000, 0, 0.0001, nil)
+	c := summarizeEvent(DayMs+3, 320_000, "s", 1_000, 50_000, cachecause.CacheHit, 1000, 0, 0.0001, nil)
 	c.CGLLMCostUSD = 0.30
 	c.Extractions = []ExtractionRow{{Component: "extract_llm", CostUSD: 0.30}}
 	if err := db.insertBatch([]*Event{a, b, c}); err != nil {

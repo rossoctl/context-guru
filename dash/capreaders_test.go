@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"testing"
+
+	"github.com/rossoctl/context-guru/cachecause"
 )
 
 // The readers that sum stored rows must land on the headline's figure once the cap's correction is
@@ -115,11 +117,11 @@ func TestSavingsTotalsCappedCountsTheSummarizeLedger(t *testing.T) {
 	db := openTestDB(t)
 	const stored1, storedReplay = 1000 * 1.25e-6, 1000 * 1e-7
 	err := db.insertBatch([]*Event{
-		summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, CacheHit, 1000, 1000, stored1, nil),
-		summarizeEvent(DayMs+2, 310_000, "s", 10_000, 50_000, CacheHit, 1000, 0, storedReplay, nil),
-		summarizeEvent(DayMs+3, 320_000, "s", 100_000, 50_000, CacheHit, 1000, 0, storedReplay, nil),
-		summarizeEvent(DayMs+4, 330_000, "s", 10, 50_000, CacheHit, 1000, 0, storedReplay, nil),
-		summarizeEvent(DayMs+5, 340_000, "s", 10, 50_000, CacheHit, 1000, 0, storedReplay, nil),
+		summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, cachecause.CacheHit, 1000, 1000, stored1, nil),
+		summarizeEvent(DayMs+2, 310_000, "s", 10_000, 50_000, cachecause.CacheHit, 1000, 0, storedReplay, nil),
+		summarizeEvent(DayMs+3, 320_000, "s", 100_000, 50_000, cachecause.CacheHit, 1000, 0, storedReplay, nil),
+		summarizeEvent(DayMs+4, 330_000, "s", 10, 50_000, cachecause.CacheHit, 1000, 0, storedReplay, nil),
+		summarizeEvent(DayMs+5, 340_000, "s", 10, 50_000, cachecause.CacheHit, 1000, 0, storedReplay, nil),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -165,11 +167,11 @@ func TestCapCorrectionKeepsTheLedgerThatRan(t *testing.T) {
 	db := openTestDB(t)
 	const stored1, storedReplay = 1000 * 1.25e-6, 1000 * 1e-7
 	evs := []*Event{
-		summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, CacheHit, 1000, 1000, stored1, nil),
-		summarizeEvent(DayMs+2, 310_000, "s", 10_000, 50_000, CacheHit, 1000, 0, storedReplay, nil),
-		summarizeEvent(DayMs+3, 320_000, "s", 100_000, 50_000, CacheHit, 1000, 0, storedReplay, nil),
-		summarizeEvent(DayMs+4, 330_000, "s", 10, 50_000, CacheHit, 1000, 0, storedReplay, nil),
-		summarizeEvent(DayMs+5, 340_000, "s", 10, 50_000, CacheHit, 1000, 0, storedReplay, nil),
+		summarizeEvent(DayMs+1, 300_000, "s", 1_000, 50_000, cachecause.CacheHit, 1000, 1000, stored1, nil),
+		summarizeEvent(DayMs+2, 310_000, "s", 10_000, 50_000, cachecause.CacheHit, 1000, 0, storedReplay, nil),
+		summarizeEvent(DayMs+3, 320_000, "s", 100_000, 50_000, cachecause.CacheHit, 1000, 0, storedReplay, nil),
+		summarizeEvent(DayMs+4, 330_000, "s", 10, 50_000, cachecause.CacheHit, 1000, 0, storedReplay, nil),
+		summarizeEvent(DayMs+5, 340_000, "s", 10, 50_000, cachecause.CacheHit, 1000, 0, storedReplay, nil),
 	}
 	// An offloader on the same session, credited every turn, so the replay ledger has a correction.
 	for i, e := range evs {

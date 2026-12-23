@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
@@ -33,13 +34,13 @@ func TestInterleavedThreadsAttributeTheMainThreadsExpiry(t *testing.T) {
 		return observe(r, "", t0+8*60_000+30_000)
 	}
 	perThread := func(r *Recorder, thread string, ts int64) string { return attribute(r, "s1", thread, ts) }
-	if got := run("a:S", perThread); got != CacheTTLExpiry {
-		t.Errorf("main thread miss after 8.5 idle minutes = %q, want %q", got, CacheTTLExpiry)
+	if got := run("a:S", perThread); got != cachecause.CacheTTLExpiry {
+		t.Errorf("main thread miss after 8.5 idle minutes = %q, want %q", got, cachecause.CacheTTLExpiry)
 	}
 	// Control: the same traffic keyed on the session alone reproduces the defect. Without this,
 	// the assertion above could pass because the fixture never reached the subagent branch.
 	perSession := func(r *Recorder, _ string, ts int64) string { return attribute(r, "s1", "", ts) }
-	if got := run("a:S", perSession); got != CachePrefixChange {
+	if got := run("a:S", perSession); got != cachecause.CachePrefixChange {
 		t.Fatalf("control: session-keyed attribution = %q; the fixture no longer reproduces #423", got)
 	}
 }
@@ -49,10 +50,10 @@ func TestASubagentsFirstRequestIsAColdStart(t *testing.T) {
 	r := &Recorder{lastSeen: map[string]int64{}, seenModel: map[string]bool{}}
 	const t0 = int64(1_700_000_000_000)
 	attribute(r, "s1", "", t0)
-	if got := attribute(r, "s1", "a:S", t0+1000); got != CacheColdStart {
-		t.Errorf("subagent's first request = %q, want %q", got, CacheColdStart)
+	if got := attribute(r, "s1", "a:S", t0+1000); got != cachecause.CacheColdStart {
+		t.Errorf("subagent's first request = %q, want %q", got, cachecause.CacheColdStart)
 	}
-	if got := attribute(r, "s1", "a:S", t0+2000); got != CachePrefixChange {
+	if got := attribute(r, "s1", "a:S", t0+2000); got != cachecause.CachePrefixChange {
 		t.Errorf("subagent's second request = %q; a re-write inside one thread is still a prefix change", got)
 	}
 }
@@ -128,24 +129,24 @@ func TestAnInheritingThreadIsNotAColdStart(t *testing.T) {
 			seen, seenModel, since = r.ObserveThread("t1", "s1", "p:rewind", "m", t0+gap)
 		}
 		e := &Event{CacheWrite: 400_000}
-		e.AttributeCache(seen, seenModel, since, fiveMin, CauseToolsChanged, 0)
+		e.AttributeCache(seen, seenModel, since, fiveMin, cachecause.CauseToolsChanged, 0)
 		return e.CacheMissReason
 	}
-	if got := label(30_000, true); got != CachePrefixChange {
-		t.Errorf("inherited, 30 s later: %q, want %q", got, CachePrefixChange)
+	if got := label(30_000, true); got != cachecause.CachePrefixChange {
+		t.Errorf("inherited, 30 s later: %q, want %q", got, cachecause.CachePrefixChange)
 	}
-	if got := label(8*60_000, true); got != CacheTTLExpiry {
-		t.Errorf("inherited, 8 min later: %q, want %q", got, CacheTTLExpiry)
+	if got := label(8*60_000, true); got != cachecause.CacheTTLExpiry {
+		t.Errorf("inherited, 8 min later: %q, want %q", got, cachecause.CacheTTLExpiry)
 	}
-	if got := label(30_000, false); got != CacheColdStart {
-		t.Fatalf("control: not inherited: %q, want %q", got, CacheColdStart)
+	if got := label(30_000, false); got != cachecause.CacheColdStart {
+		t.Fatalf("control: not inherited: %q, want %q", got, cachecause.CacheColdStart)
 	}
 }
 
 // causeIf stands in for a measured change: these tests are about recency and keying.
 func causeIf(changed bool) string {
 	if changed {
-		return CauseToolsChanged
+		return cachecause.CauseToolsChanged
 	}
 	return ""
 }

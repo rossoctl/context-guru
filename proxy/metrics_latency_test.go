@@ -9,6 +9,7 @@ import (
 	acmetrics "github.com/rossoctl/accountant/metrics"
 	sdk "go.opentelemetry.io/otel/sdk/metric"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/internal/testutil"
@@ -36,7 +37,7 @@ func typicalObservation() acmetrics.Observation {
 
 func typicalEvent() *dash.Event {
 	e := goodEvent()
-	e.CacheMissReason, e.CacheMissCause = dash.CacheUnknown, dash.CauseToolsChanged
+	e.CacheMissReason, e.CacheMissCause = cachecause.CacheUnknown, cachecause.CauseToolsChanged
 	for _, c := range []string{"mask", "dedup", "toon", "cachesplit", "tool-prune", "summarize"} {
 		e.Components = append(e.Components, dash.CompRow{Component: c, DurationMs: 3})
 	}

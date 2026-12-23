@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rossoctl/context-guru/cachecause"
 )
 
 // mkEvent builds a plausible captured request for the query tests.
@@ -17,7 +19,7 @@ func mkEvent(ts int64, session, model string, before, after int) *Event {
 		SavedUnique: before - after, FreshInput: 10, CacheRead: 1000, CacheWrite: 100,
 		OutputTokens: 50, CostUSD: 0.01, BaselineCostUSD: 0.02,
 		CGLatencyMs: 5, UpstreamMs: 500, TokenAccounting: AccountingComplete,
-		CacheMissReason: CacheHit,
+		CacheMissReason: cachecause.CacheHit,
 		Components: []CompRow{
 			{Component: "extract", Kind: "offload", Acted: before > after, Mutated: before > after,
 				SavedGross: before - after, SavedUnique: before - after, DurationMs: 1.5},

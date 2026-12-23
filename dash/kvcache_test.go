@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/kvcache"
 )
 
@@ -28,7 +29,7 @@ func kvEvent(tenant, session, model string, ts int64, read, write int64) *Event 
 		Provider: "anthropic", Agent: "claude-code", Mode: ModeActive,
 		TokensBefore: 1000, TokensAfter: 1000, FreshInput: 100, OutputTokens: 50,
 		CacheRead: read, CacheWrite: write, CostUSD: 0.5, UpstreamMs: 1000,
-		TokenAccounting: AccountingComplete, CacheMissReason: CacheHit,
+		TokenAccounting: AccountingComplete, CacheMissReason: cachecause.CacheHit,
 		CacheTTL: "ephemeral_5m"}
 }
 
