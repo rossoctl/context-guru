@@ -111,3 +111,16 @@ non-USD table, `"usd"` only when the table really is USD, mirroring the fix Sub-
 shipped for `accountant.request`'s `cost.currency` (#1747). No new field leaves the machine, and no
 pricing, caching or dispatch decision changes; only which already-documented enum value an existing
 field carries for this one case. Decided by: David Boaz, rossoctl/context-guru#1813 (2026-12-23).
+
+The attribute count limit fix (rossoctl/context-guru#1816, 2026-12-23): a behavior change in what
+leaves the machine. The OTel logs SDK kept at most 128 attributes per record by default and dropped
+the rest with no error. An `accountant.request` record carries more, so every field encoded after
+the 128th never left the machine: most of `cg.ka.*` (only `wait_cause`, `open_background` and
+`open_teammate` arrived) and all of `cg.expand.*`. The events `LoggerProvider` now sets no
+attribute count limit, so the whole record leaves (141-150 attributes in a live sample). No new
+field is added: every field that now arrives is already described above and was already approved
+(Sub-plan C12, #1784). The collector's allowlist still bounds what is stored. Side effect: the
+`OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT` environment variable no longer lowers the limit, because
+the option wins over it. No attribute value-length limit is set, and the SDK default is no limit, so no value is truncated.
+To turn it off, turn off the events stream (`events.enabled: false`). Decided by: David Boaz,
+rossoctl/context-guru#1816 (2026-12-23).

@@ -117,11 +117,7 @@ func Start(ctx context.Context, cfg Config) (*events.Emitter, Shutdown, error) {
 	// otlpjsonlog.go). This mirrors how the metrics push sends OTLP as JSON.
 	exp := newJSONLogExporter(strings.TrimRight(endpoint, "/"), cfg.Token, exportTimeout)
 
-	res := resource.NewSchemaless(events.ResourceAttributes(producer)...)
-	provider := sdklog.NewLoggerProvider(
-		sdklog.WithResource(res),
-		sdklog.WithProcessor(sdklog.NewBatchProcessor(exp)),
-	)
+	provider := newLoggerProvider(resource.NewSchemaless(events.ResourceAttributes(producer)...), sdklog.NewBatchProcessor(exp))
 	logger := provider.Logger(loggerScope)
 
 	// names is cgevents.Names() (the engine's own component/preset/operator registries and its
@@ -153,4 +149,15 @@ func redactURL(raw string) string {
 		return u.Scheme + "://" + u.Host
 	}
 	return ""
+}
+
+// newLoggerProvider has no attribute count limit. The SDK default of 128 silently dropped every
+// attribute after the 128th, so cg.ka.* and cg.expand.* never reached the collector (#1783,
+// #1784). The collector's allowlist bounds what is stored.
+func newLoggerProvider(res *resource.Resource, proc sdklog.Processor) *sdklog.LoggerProvider {
+	return sdklog.NewLoggerProvider(
+		sdklog.WithResource(res),
+		sdklog.WithProcessor(proc),
+		sdklog.WithAttributeCountLimit(-1),
+	)
 }
