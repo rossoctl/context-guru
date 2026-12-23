@@ -9,6 +9,7 @@ import (
 
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/internal/testutil"
 	"github.com/rossoctl/context-guru/metrics"
@@ -21,7 +22,17 @@ import (
 // group this proxy's own emitEvent sends, so cg_expand_calls/cg_expand_tokens/cg_expand_by_origin
 // stayed empty end to end in events-clickhouse).
 func TestNoteCGExpandFillsExpandFromCapturesOwnCounters(t *testing.T) {
-	c := &capture{cg: &events.CGEngineFacts{}, expands: 4, expandTok: 400, sweepExpands: 2, sweepExpandTok: 200, sweepFalseExp: 1}
+	c := &capture{cg: &events.CGEngineFacts{}}
+	// A sweep-origin expand calls both noteExpand and noteSweepExpand together for the same
+	// marker (inband/loop.go's own noteExpand/noteSweep pairing); a non-sweep one calls only
+	// noteExpand. Two sweep calls (one a first expand, one not) plus two non-sweep calls: 4
+	// calls/400 tokens total, 2 calls/200 tokens sweep-specific, 1 sweep false-drop.
+	c.noteExpand(100)
+	c.noteSweepExpand(100, offload.SweepExpandNote{Sweep: true, First: true})
+	c.noteExpand(100)
+	c.noteSweepExpand(100, offload.SweepExpandNote{Sweep: true, First: false})
+	c.noteExpand(100)
+	c.noteExpand(100)
 	c.noteCGExpand()
 	if c.cg.Expand == nil {
 		t.Fatal("c.cg.Expand is nil, want a real ExpandFacts built from the capture's own counters")
@@ -42,7 +53,8 @@ func TestNoteCGExpandNilSafe(t *testing.T) {
 	var nilC *capture
 	nilC.noteCGExpand() // must not panic
 
-	c := &capture{expands: 1, expandTok: 10}
+	c := &capture{}
+	c.noteExpand(10)
 	c.noteCGExpand()
 	if c.cg != nil {
 		t.Errorf("c.cg = %+v, want nil: noteCGEngineFacts never ran, so there is no engine group to add Expand to", c.cg)

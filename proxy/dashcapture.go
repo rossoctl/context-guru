@@ -69,26 +69,27 @@ func (c *capture) timed(call string) func() {
 
 // capture is the per-request scratchpad the chat handler fills as it goes.
 type capture struct {
-	rec       *dash.Recorder
-	pricer    modelinfo.Pricer
-	preset    string
-	route     string
-	provider  string
-	model     string
-	agent     agent.Client
-	project   string
-	start     time.Time
-	cgMs      float64
-	upstream  float64
-	status    int
-	expands   int
-	expandTok int
-	// The expands that restored a sweep marker, and what they returned. A subset of the two above.
-	sweepExpands     int
-	sweepExpandTok   int
+	rec      *dash.Recorder
+	pricer   modelinfo.Pricer
+	preset   string
+	route    string
+	provider string
+	model    string
+	agent    agent.Client
+	project  string
+	start    time.Time
+	cgMs     float64
+	upstream float64
+	status   int
+	// expandAcc accumulates the request's own expand calls/tokens, and the part of each that
+	// restored a sweep marker specifically, for both this capture's own dash.Event fields
+	// (finish) and cg.expand.* (noteCGExpand) -- one source of truth for both, package cgevents'
+	// own shared bookkeeping (accountant#1784 found the two used to drift, and a second host,
+	// Cortex, needs the same bookkeeping without a second hand-rolled copy of it). A zero value
+	// (not a pointer) so it is always valid without a lazy-init check, the same way the rest of
+	// this capture's own scalar fields are.
+	expandAcc        cgevents.ExpandAccumulator
 	sweepExpandBytes int // the bytes of the restored text: the accountant's request ratio converts them (#1533)
-	// sweepFalseExp counts first expands of a sweep drop that no earlier signal had already counted.
-	sweepFalseExp int
 	// sweepExpandRules counts first expands of a sweep v3 drop by what chose it: a rule name, or "judge"
 	// (#1191). finish adds them to the sweep's component row as sweep_v3_expanded_<rule> events.
 	sweepExpandRules map[string]int
@@ -99,7 +100,9 @@ type capture struct {
 	// It joins the accountant job, so it runs off the handler path: finishAccountant runs it after the join (no
 	// dashboard), finish runs it once the result is in (dashboard). Nil when deferral did not change the request.
 	deferBook func()
-	// sweepFalseExpWarm is the part of sweepFalseExp whose drop was applied on a warm request.
+	// sweepFalseExpWarm is the part of expandAcc.SweepFalseExpands() whose drop was applied on a
+	// warm request (#491) -- out of scope for cgevents.ExpandAccumulator (cg.expand.* has no warm
+	// breakdown), so this stays its own field, filled by noteSweepExpand off the same note.
 	sweepFalseExpWarm int
 	// The response-side streaming facts, set by observeSSE from proxy.go's terminal defer.
 	sseTTFBMs   float64
@@ -466,18 +469,17 @@ func (c *capture) noteCGDeferResponse(r tooldefer.Request) {
 	cgevents.AddResponseFacts(c.cg.Defer, r)
 }
 
-// noteCGExpand adds cg.expand.* (package cgevents, ExpandFactsFor) from this capture's own
-// expand counters, once they are final for the request. Call it from finish, at the same point
-// the dash event's own e.Expands/e.ExpandTokens are set from the identical fields (c.expands,
-// c.expandTok, c.sweepExpands, c.sweepExpandTok, c.sweepFalseExp), strictly before emitEvent
-// reads c.cg (eventsemit.go's host.CG = c.cg). Nil-safe, and a no-op when noteCGEngineFacts never
-// ran (c.cg nil).
+// noteCGExpand adds cg.expand.* (package cgevents, expandAcc.Facts) from this capture's own
+// expandAcc, once it is final for the request. Call it from finish, at the same point the dash
+// event's own e.Expands/e.ExpandTokens are set from the identical accumulator, strictly before
+// emitEvent reads c.cg (eventsemit.go's host.CG = c.cg). Nil-safe, and a no-op when
+// noteCGEngineFacts never ran (c.cg nil).
 func (c *capture) noteCGExpand() {
 	defer c.timed("noteCGExpand")()
 	if c == nil || c.cg == nil {
 		return
 	}
-	c.cg.Expand = cgevents.ExpandFactsFor(c.expands, c.expandTok, c.sweepExpands, c.sweepExpandTok, c.sweepFalseExp > 0)
+	c.cg.Expand = c.expandAcc.Facts()
 }
 
 // noteAgentCompaction records that this request is the agent's own compaction request.
@@ -611,8 +613,7 @@ func (c *capture) noteModel(model string) {
 func (c *capture) noteExpand(tokens int) {
 	defer c.timed("noteExpand")()
 	if c != nil {
-		c.expands++
-		c.expandTok += tokens
+		c.expandAcc.NoteExpand(tokens)
 	}
 }
 
@@ -620,19 +621,20 @@ func (c *capture) noteExpand(tokens int) {
 // it to the sweep (#404 point 7). It is in addition to noteExpand, which still counts the expand in
 // the totals. note.First is true only for the first expand of a drop, so a stale tool error repaired
 // on every later turn is one false drop and not many.
+//
+// The calls/tokens/false-drop-count part of this (cg.expand.* needs no more) is expandAcc's own
+// job (cgevents.ExpandAccumulator.NoteSweepExpand); this method still keeps the rest by hand --
+// sweepExpandBytes (#1533's ratio conversion), sweepFalseExpWarm (the warm subset) and
+// sweepExpandRules (#1191's per-rule dashboard events) -- none of which cg.expand.* carries.
 func (c *capture) noteSweepExpand(tokens int, note offload.SweepExpandNote) {
 	defer c.timed("noteSweepExpand")()
 	if c == nil || !note.Sweep {
 		return
 	}
-	c.sweepExpands++
-	c.sweepExpandTok += tokens
+	c.expandAcc.NoteSweepExpand(tokens, note)
 	c.sweepExpandBytes += note.Bytes
-	if note.First && !note.Overlap {
-		c.sweepFalseExp++
-		if note.Warm {
-			c.sweepFalseExpWarm++
-		}
+	if note.First && !note.Overlap && note.Warm {
+		c.sweepFalseExpWarm++
 	}
 	for rule, n := range note.Rules {
 		if c.sweepExpandRules == nil {
@@ -848,8 +850,8 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 	}
 	e.CGLatencyMs, e.UpstreamMs = c.cgMs, c.upstream
 	e.TTFBMs, e.SSEBuffered = c.sseTTFBMs, c.sseBuffered
-	e.Expands, e.ExpandTokens = c.expands, c.expandTok
-	e.SweepExpands, e.SweepExpandTokens, e.SweepFalseExpands = c.sweepExpands, c.sweepExpandTok, c.sweepFalseExp
+	e.Expands, e.ExpandTokens = c.expandAcc.Calls(), c.expandAcc.Tokens()
+	e.SweepExpands, e.SweepExpandTokens, e.SweepFalseExpands = c.expandAcc.SweepCalls(), c.expandAcc.SweepTokens(), c.expandAcc.SweepFalseExpands()
 	e.SweepExpandBytes = c.sweepExpandBytes
 	failOpenAccountant("sweep expand events", func() { addSweepExpandEvents(e, c.sweepExpandRules) })
 	c.noteCGExpand()

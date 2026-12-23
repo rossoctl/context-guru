@@ -8,6 +8,7 @@ import (
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/tooldefer"
 )
@@ -169,6 +170,61 @@ func TestExpandFactsForNoByOriginWhenNoSweepExpand(t *testing.T) {
 	}
 	if len(x.ByOrigin) != 0 {
 		t.Errorf("ByOrigin = %+v, want empty: every expand this request restored a non-sweep marker", x.ByOrigin)
+	}
+}
+
+func TestExpandAccumulatorNilSafe(t *testing.T) {
+	var a *cgevents.ExpandAccumulator
+	a.NoteExpand(10)                                            // must not panic
+	a.NoteSweepExpand(10, offload.SweepExpandNote{Sweep: true}) // must not panic
+	if a.Calls() != 0 || a.Tokens() != 0 || a.SweepCalls() != 0 || a.SweepTokens() != 0 || a.SweepFalseExpands() != 0 {
+		t.Errorf("a nil *ExpandAccumulator's accessors must all read 0")
+	}
+	if f := a.Facts(); f != nil {
+		t.Errorf("Facts() = %+v, want nil on a nil *ExpandAccumulator", f)
+	}
+}
+
+func TestExpandAccumulatorAccumulatesAndBuildsFacts(t *testing.T) {
+	a := &cgevents.ExpandAccumulator{}
+	// A sweep-origin expand calls both NoteExpand and NoteSweepExpand together for the same
+	// marker (inband/loop.go's own pairing); a non-sweep expand calls only NoteExpand. A
+	// non-sweep NoteSweepExpand call (Sweep: false) must not count toward the sweep totals.
+	a.NoteExpand(100)
+	a.NoteSweepExpand(100, offload.SweepExpandNote{Sweep: true, First: true})
+	a.NoteExpand(100)
+	a.NoteSweepExpand(100, offload.SweepExpandNote{Sweep: true, First: false})
+	a.NoteExpand(50)
+	a.NoteSweepExpand(50, offload.SweepExpandNote{Sweep: false})
+
+	if a.Calls() != 3 || a.Tokens() != 250 {
+		t.Errorf("Calls/Tokens = %d/%d, want 3/250", a.Calls(), a.Tokens())
+	}
+	if a.SweepCalls() != 2 || a.SweepTokens() != 200 {
+		t.Errorf("SweepCalls/SweepTokens = %d/%d, want 2/200", a.SweepCalls(), a.SweepTokens())
+	}
+	if a.SweepFalseExpands() != 1 {
+		t.Errorf("SweepFalseExpands = %d, want 1 (one of the two sweep calls was a first expand)", a.SweepFalseExpands())
+	}
+
+	x := a.Facts()
+	if x == nil {
+		t.Fatal("Facts() returned nil, want a real ExpandFacts")
+	}
+	if x.Calls != 3 || x.Tokens != 250 {
+		t.Errorf("Facts().Calls/Tokens = %d/%d, want 3/250", x.Calls, x.Tokens)
+	}
+	wantOrigin := accwire.Operator(sweepComponentNameForTest)
+	if len(x.ByOrigin) != 1 || x.ByOrigin[0].Origin != wantOrigin || x.ByOrigin[0].Calls != 2 ||
+		x.ByOrigin[0].Tokens != 200 || !x.ByOrigin[0].First {
+		t.Errorf("ByOrigin = %+v, want one entry {%s 2 200 true}", x.ByOrigin, wantOrigin)
+	}
+}
+
+func TestExpandAccumulatorFactsNilWhenNoCalls(t *testing.T) {
+	a := &cgevents.ExpandAccumulator{}
+	if f := a.Facts(); f != nil {
+		t.Errorf("Facts() = %+v, want nil: no expand call was ever noted", f)
 	}
 }
 
