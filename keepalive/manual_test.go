@@ -90,6 +90,33 @@ func TestPingNowSendsOneOrdinaryPingAndReportsItAsManual(t *testing.T) {
 	}
 }
 
+// A ping priced from a EUR table (an operator's own MODEL_PRICES naming "currency: EUR") must
+// report its currency as EUR, not a hardcoded "usd" (#1751): the manual path (ManualResult.Currency)
+// and the report both carry the table's own unit through from the same Price they price CostUSD from.
+func TestPingNowReportsTheTablesOwnCurrency(t *testing.T) {
+	k, fd, clock := testKeeper(t)
+	fd.setPrices(proxyPricer{fixedPrice{modelinfo.Price{
+		Input: 3e-6, Output: 15e-6, CacheRead: 3e-7, CacheWrite: 3.75e-6, Currency: "EUR",
+	}}})
+	sink := &reportSink{}
+	recordWithSink(k, sink, sess1, clock.now())
+
+	res, err := k.PingNow(ManualRequest{Key: sess1, MinGap: 30 * time.Second})
+	if err != nil {
+		t.Fatalf("PingNow: %v", err)
+	}
+	if res.Currency != "EUR" {
+		t.Errorf("ManualResult.Currency = %q, want EUR", res.Currency)
+	}
+	reps := sink.all()
+	if len(reps) != 1 {
+		t.Fatalf("reports = %d, want 1", len(reps))
+	}
+	if reps[0].Currency != "EUR" {
+		t.Errorf("KeepAliveReport.Currency = %q, want EUR", reps[0].Currency)
+	}
+}
+
 // A manual ping is not one of the K automatic pings: it must neither spend them nor leave the
 // entry due sooner. It DOES refresh the provider's entry, so the automatic clock restarts at it.
 func TestPingNowDoesNotSpendAutomaticPingsAndRestartsTheClock(t *testing.T) {
