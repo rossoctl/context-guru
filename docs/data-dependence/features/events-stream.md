@@ -121,6 +121,6 @@ attribute count limit, so the whole record leaves (141-150 attributes in a live 
 field is added: every field that now arrives is already described above and was already approved
 (Sub-plan C12, #1784). The collector's allowlist still bounds what is stored. Side effect: the
 `OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT` environment variable no longer lowers the limit, because
-the option wins over it. The attribute value-length limit (SDK default 16385) is unchanged.
+the option wins over it. No attribute value-length limit is set, and the SDK default is no limit, so no value is truncated.
 To turn it off, turn off the events stream (`events.enabled: false`). Decided by: David Boaz,
 rossoctl/context-guru#1816 (2026-12-23).
