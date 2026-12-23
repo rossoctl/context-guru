@@ -1273,8 +1273,15 @@ type KeepAliveReport struct {
 	Pings                         int
 	CacheRead, CacheWrite, Output int64
 	CostUSD                       float64
-	Status                        int
-	DurationMs                    float64
+	// Currency is the price table's own unit (modelinfo.Price.Unit()) that CostUSD is really
+	// priced in, despite CostUSD's own name one line up: an operator's MODEL_PRICES can name any
+	// currency, and nothing here converts it. "" when CostUSD was never priced, the same "0 or
+	// unpriced?" ambiguity accrec.PingFields' own comment on CostUSD describes. A sink maps this
+	// the same way accrec.BuildCostFacts maps cost.currency: "usd" when strings.EqualFold(Currency,
+	// modelinfo.USD), else "other" (#1751).
+	Currency   string
+	Status     int
+	DurationMs float64
 	// TS is when this ping was recorded (the keeper's own clock, which production reads from
 	// time.Now but a replay/test may inject), in epoch milliseconds — not derivable from
 	// anything else here, and a sink that timestamps its own row from wall-clock-at-receipt

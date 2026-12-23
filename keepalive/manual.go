@@ -67,9 +67,12 @@ type ManualResult struct {
 	Status    int
 	Usage     Usage
 	StartedAt time.Time
-	// CostUSD is the ping's own cost; Priced is false when the model has no rate.
-	CostUSD float64
-	Priced  bool
+	// CostUSD is the ping's own cost; Priced is false when the model has no rate. Currency is the
+	// price table's own unit (modelinfo.Price.Unit()) CostUSD is really priced in, despite the
+	// field's name — "" when !Priced.
+	CostUSD  float64
+	Priced   bool
+	Currency string
 	// AvoidedUSD was the rewrite the ping saved.
 	//
 	// Deprecated: the keeper no longer sets it, so it is always 0 (#1460). The accountant credits the rescue on the thread's next real request.
@@ -165,7 +168,7 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 	case u.FreshInput == 0 && u.CacheRead == 0 && u.CacheWrite == 0:
 		return res, &UpstreamError{Status: resp.Status}
 	}
-	res.CostUSD, res.Priced = k.pingCost(endpoint, job.model, prefix, u)
+	res.CostUSD, res.Priced, res.Currency = k.pingCost(endpoint, job.model, prefix, u)
 	if u.CacheRead > 0 || u.CacheWrite > 0 {
 		// A ping that read the entry refreshed it; one that wrote re-created it and started a fresh
 		// lifetime (#580). The same rule record1 applies, and the same two clocks it moves. The
@@ -192,7 +195,7 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 		ka.KeepAlivePing(components.KeepAliveReport{
 			Tenant: job.tenant, Session: job.session, Thread: job.thread, Model: job.model,
 			Provider: string(job.provider), Route: job.route, CacheRead: u.CacheRead,
-			CacheWrite: u.CacheWrite, Output: u.Output, CostUSD: res.CostUSD, Status: resp.Status,
+			CacheWrite: u.CacheWrite, Output: u.Output, CostUSD: res.CostUSD, Currency: res.Currency, Status: resp.Status,
 			DurationMs: float64(k.now().Sub(start).Microseconds()) / 1000.0, TS: k.now().UnixMilli(),
 			Agent: agent, Preset: preset, StopReason: u.StopReason, FreshInput: u.FreshInput,
 			CacheWrite1h: u.CacheWrite1h, MaxTokens: pingOutputBudget(job.route) + job.vary%pingVary,

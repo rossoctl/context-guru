@@ -9,7 +9,7 @@ import (
 func TestBuildPingManual(t *testing.T) {
 	p := BuildPing(components.KeepAliveReport{
 		Tenant: "acme", Session: "s1", Thread: "main", Model: "claude-3",
-		CostUSD: 0.01, Status: 200, DurationMs: 120, TS: 1_000_000, Manual: true,
+		CostUSD: 0.01, Currency: "USD", Status: 200, DurationMs: 120, TS: 1_000_000, Manual: true,
 	})
 	if p.Host.Fields.Kind != "manual" {
 		t.Errorf("Kind = %q, want manual", p.Host.Fields.Kind)
@@ -87,5 +87,16 @@ func TestBuildPingCostAbsentWhenZero(t *testing.T) {
 	p := BuildPing(components.KeepAliveReport{CostUSD: 0})
 	if p.Host.Fields.Cost != nil || p.Host.Fields.Currency != "" {
 		t.Errorf("Cost = %v, Currency = %q, want both absent when CostUSD is 0 (unknown, not free)", p.Host.Fields.Cost, p.Host.Fields.Currency)
+	}
+}
+
+// TestBuildPingCurrencyFollowsTheTablesOwnUnit is #1751's fix: a ping priced from a non-USD
+// MODEL_PRICES table must not be mislabeled "usd", the same rule
+// TestBuildCostFactsCurrencyFollowsTheTablesOwnUnit (eventcost_test.go) applies to
+// accountant.request's cost.currency.
+func TestBuildPingCurrencyFollowsTheTablesOwnUnit(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{CostUSD: 1.23, Currency: "EUR"})
+	if p.Host.Fields.Currency != "other" {
+		t.Errorf("Currency = %q, want \"other\" for a EUR-priced table, not a false \"usd\"", p.Host.Fields.Currency)
 	}
 }

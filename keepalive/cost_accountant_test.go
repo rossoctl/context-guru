@@ -55,7 +55,7 @@ func TestProjectedPingAndMissUSDMatchesTheSeparateFunctions(t *testing.T) {
 	k, fd, _ := testKeeper(t)
 	fd.setPrices(proxyPricer{fixedPrice{tieredGPT56()}})
 	for _, oneHour := range []bool{false, true} {
-		ping, miss := k.projectedPingAndMissUSD("gpt-5.6", 300_000, "/v1/messages", "", oneHour, 0)
+		ping, miss, _ := k.projectedPingAndMissUSD("gpt-5.6", 300_000, "/v1/messages", "", oneHour, 0)
 		if want := k.projectedPingUSD("gpt-5.6", 300_000, "/v1/messages", ""); !near(ping, want) {
 			t.Errorf("ping %v want %v", ping, want)
 		}
@@ -63,7 +63,7 @@ func TestProjectedPingAndMissUSDMatchesTheSeparateFunctions(t *testing.T) {
 			t.Errorf("miss %v want %v", miss, want)
 		}
 	}
-	if p, m := k.projectedPingAndMissUSD("", 300_000, "/v1/messages", "", false, 0); p != 0 || m != 0 {
+	if p, m, _ := k.projectedPingAndMissUSD("", 300_000, "/v1/messages", "", false, 0); p != 0 || m != 0 {
 		t.Errorf("no model: %v %v", p, m)
 	}
 }
@@ -92,7 +92,7 @@ func TestKeeperBillIsTheSameBitsAsTheOldFormula(t *testing.T) {
 		for _, u := range usages {
 			size := modelinfo.PromptTokens(int64(u.FreshInput), int64(u.CacheRead), int64(u.CacheWrite))
 			want := modelinfotest.StoredBill(c.p.At(size), u.FreshInput, u.CacheRead, u.CacheWrite, u.Output, u.CacheWrite1h)
-			got, ok := k.pingCost("", c.model, 50_000, u)
+			got, ok, _ := k.pingCost("", c.model, 50_000, u)
 			if !ok || got != want {
 				t.Errorf("%s %+v: pingCost %v ok %v, old formula %v", c.model, u, got, ok, want)
 			}
