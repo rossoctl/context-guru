@@ -1406,7 +1406,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 			// that caused the call. A call the AGENT made to context_guru_adjudicate gets the same
 			// repair (lifecycle.Prepare, adjudicate.AnswerStrayCalls).
 			RepairExpand: func(b []byte) ([]byte, int) {
-				return h.repairExpandErrors(wire, b, tn, cp, func(b []byte) string {
+				return h.repairExpandErrors(wire, b, tn, ac, func(b []byte) string {
 					// The id the pipeline will derive, not the raw body's: see EnforcedSessionIDFor.
 					return apply.EnforcedSessionIDFor(tn.Pipe, tn.ID, explicitSess, api, provider, bypassed, b)
 				})
@@ -1768,15 +1768,19 @@ func refuseTooLarge(w http.ResponseWriter, limit int64) {
 // because the client keeps its own copy of the error and the repair therefore runs again on
 // every later turn. Nothing is charged to the process-wide bounce counter, which counts expand
 // CALLS, and ten repairs of one stale error are one call.
-func (h *Handler) repairExpandErrors(wire string, body []byte, tn *Tenancy, cp *capture, sessionOf func(body []byte) string) ([]byte, int) {
-	s := h.expandSinks(cp)
+func (h *Handler) repairExpandErrors(wire string, body []byte, tn *Tenancy, ac *capture, sessionOf func(body []byte) string) ([]byte, int) {
+	s := h.expandSinks(ac)
 	s.Bounce = nil // a repair is never a bounce: see inband.RepairExpandErrors
 	return inband.RepairExpandErrors(wire, body, tn.Store, sessionOf, s)
 }
 
-// expandSinks wires the library's expand accounting to the dashboard row and the process counter.
-func (h *Handler) expandSinks(cp *capture) inband.Sinks {
-	s := inband.Sinks{NoteExpand: cp.noteExpand, NoteSweepExpand: cp.noteSweepExpand}
+// expandSinks wires the library's expand accounting to the accountant's own capture (ac: cp when
+// the dashboard is on, the lean capture of accCapture when it is off, #1451) and the process
+// counter. ac, not cp, so a dashboard-off deployment also counts and reports cg.expand.*:
+// ac.noteExpand/noteSweepExpand feed the same expandAcc that noteCGExpand (dashcapture.go) and
+// emitEvent (eventsemit.go) read, on both capture modes.
+func (h *Handler) expandSinks(ac *capture) inband.Sinks {
+	s := inband.Sinks{NoteExpand: ac.noteExpand, NoteSweepExpand: ac.noteSweepExpand}
 	if h.agg != nil {
 		s.Bounce = h.agg.RecordExpand
 	}
@@ -2467,7 +2471,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 	turn := inband.Turn{
 		Wire: wire, Body: body, Msg: msg, Store: tn.Store, Session: session, ThreadID: threadID,
 		Anchor: anchor, InBandBreakpoint: tn.Pipe.InBandBreakpoint(),
-		Sinks: h.expandSinks(cp),
+		Sinks: h.expandSinks(ac),
 	}
 	if searchOn && di != nil {
 		turn.Search = &inband.Search{

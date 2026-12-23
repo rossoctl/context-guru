@@ -397,15 +397,10 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 // stored original, and this engine's own expand path (inband.RepairExpandErrors, the Drive loop)
 // does not do that check.
 //
-// Known gap: with the dashboard off, this function is never called at all (proxy/dashcapture.go's
-// noteCGExpand only runs from capture.finish's dashboard branch), because the counters it reads
-// live on the dashboard capture (cp), not the lean accountant-only capture (accCapture) that
-// finishAccountant's own emitEvent call runs on -- the same dashboard-on/off split
-// noteCGEngineFacts's own cgPreset fallback already documents for the preset field. So a
-// dashboard-off request that DID expand something still emits cg.Expand nil, which events/
-// cgengine.go's own doc comment on a nil *ExpandFacts reads as "no expand was possible" -- not
-// true here. Fixing this needs the expand sinks (proxy.go's expandSinks) wired onto whichever
-// capture the accountant runs on, in both modes, left for a follow-up.
+// Dashboard-off gap closed: proxy.go's expandSinks now wires NoteExpand/NoteSweepExpand onto ac
+// (cp when the dashboard is on, the lean accountant-only capture of accCapture when it is off),
+// so a dashboard-off request's own expandAcc fills the same way, and noteCGExpand
+// (dashcapture.go) runs from emitEvent (eventsemit.go) on both capture modes.
 func ExpandFactsFor(calls, tokens, sweepCalls, sweepTokens int, sweepFirstExpand bool) *events.ExpandFacts {
 	if calls == 0 {
 		return nil

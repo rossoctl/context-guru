@@ -104,11 +104,11 @@ func (a *ExpandAccumulator) SweepFalseExpands() int {
 }
 
 // Facts builds cg.expand.* (ExpandFactsFor) from this accumulator's own totals. See
-// ExpandFactsFor's own doc comment for what each field means, the ByOrigin/ "first" caveats
+// ExpandFactsFor's own doc comment for what each field means and the ByOrigin/ "first" caveats
 // (the sweep's real booked operator name, not a bare "sweep"; the non-sweep remainder left
-// unattributed; "first" as a per-request approximation of the spec's own per-marker wording), and
-// the dashboard-off known gap -- all of that is this accumulator's behavior too, since Facts is a
-// thin wrapper: sweepFirstExpand is SweepFalseExpands() > 0, collapsing the real per-request COUNT
+// unattributed; "first" as a per-request approximation of the spec's own per-marker wording) --
+// all of that is this accumulator's behavior too, since Facts is a thin wrapper: sweepFirstExpand
+// is SweepFalseExpands() > 0, collapsing the real per-request COUNT
 // (what SweepFalseExpands itself answers, for a host's own dashboard) into the single bool
 // ExpandFactsFor's own ByOrigin entry carries.
 func (a *ExpandAccumulator) Facts() *events.ExpandFacts {
