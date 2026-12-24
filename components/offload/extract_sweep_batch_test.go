@@ -699,6 +699,72 @@ func TestAPanicAfterAPaidCallKeepsTheThreadAskedSoItIsNotPaidForAgainOnEveryPing
 	}
 }
 
+// R1 continued (#1590). A panic AFTER a paid call erases the batch's usage from askOneBatch's result
+// (the test above), so no record of THIS library books that spend. A host that meters its own
+// dispatcher skipped its own booking too, because the question ctx carried WithBilledElsewhere (it
+// replaces a keeper ping). ReportBilledElsewhereUnbooked is the host's one remaining chance to book
+// it: a registered BilledElsewhereCallback must fire, exactly once, with the usage the call actually
+// returned before the panic -- not the zeroed batch result.
+func TestAPanicAfterAPaidCallReportsTheUnbookedUsageToARegisteredCallback(t *testing.T) {
+	resetSweepBatchForTest()
+	st := newMemStore()
+	a := &panicAfterPaidAsker{reply: `[{"i":0,"needed_by":"none","quote":"","verdict":"drop"}]`}
+	cand := candidateFor(t, "", "batch-paid-panic-cb", a, st, 5)
+	var calls int
+	var got components.PrefixUsage
+	cand.ctx.Ctx = components.WithBilledElsewhereCallback(cand.ctx.Ctx,
+		func(_ context.Context, usage components.PrefixUsage) {
+			calls++
+			got = usage
+		})
+	sweepPanicAfterCallHook = func() { panic("boom after a paid call") }
+	defer func() { sweepPanicAfterCallHook = nil }()
+	rep := &components.Report{Component: "extract_llm_sweep"}
+	cands := cand.collect(rep)
+	res := cand.ask(cands, rep, 0, SweepPingWait{})
+
+	// The pre-existing assertions (round 1) must still hold: the batch result is still zeroed, and the
+	// call is still not repeated.
+	if res.Held || res.Substituted {
+		t.Fatalf("result = %+v, want nothing held and nothing substituted after a panic", res)
+	}
+	if a.calls.Load() != 1 {
+		t.Fatalf("fixture: %d asks, want the one paid call", a.calls.Load())
+	}
+
+	// The new assertion: the callback saw the real usage, exactly once.
+	if calls != 1 {
+		t.Fatalf("callback fired %d times, want exactly 1", calls)
+	}
+	if got != okUse {
+		t.Fatalf("callback usage = %+v, want the call's own usage %+v (not the zeroed batch result)", got, okUse)
+	}
+}
+
+// Without a registered callback, ReportBilledElsewhereUnbooked is a no-op: the panic-after-paid-call
+// path must behave exactly as it did before the callback existed (round 1's own test), with no error
+// and no change to the batch-level zeroing.
+func TestAPanicAfterAPaidCallWithNoCallbackRegisteredIsANoOp(t *testing.T) {
+	resetSweepBatchForTest()
+	st := newMemStore()
+	a := &panicAfterPaidAsker{reply: `[{"i":0,"needed_by":"none","quote":"","verdict":"drop"}]`}
+	cand := candidateFor(t, "", "batch-paid-panic-noop", a, st, 5)
+	sweepPanicAfterCallHook = func() { panic("boom after a paid call") }
+	defer func() { sweepPanicAfterCallHook = nil }()
+	rep := &components.Report{Component: "extract_llm_sweep"}
+	cands := cand.collect(rep)
+	res := cand.ask(cands, rep, 0, SweepPingWait{})
+	if res.Held || res.Substituted {
+		t.Fatalf("result = %+v, want nothing held and nothing substituted after a panic", res)
+	}
+	if a.calls.Load() != 1 {
+		t.Fatalf("fixture: %d asks, want the one paid call", a.calls.Load())
+	}
+	if !cand.asked.Load() {
+		t.Fatal("the asked latch was released after a panic that came AFTER a paid call")
+	}
+}
+
 // And a failure that never reached the provider (no stashed prefix) STILL gives the latch back: the
 // panicked count is the only thing that changed.
 func TestAnAskThatNeverLeftTheProcessStillReleasesTheLatch(t *testing.T) {

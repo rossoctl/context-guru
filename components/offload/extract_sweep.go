@@ -715,8 +715,13 @@ type askOpts struct {
 // The sweepResult is a NAMED result so a deferred function can still reach it on an early return:
 // every early return here is `return nil, r`, and a deferred mutation of a local would happen after
 // the value was copied. The first result stays blank-named — only this one needs the treatment.
+// usageOut, when not nil, is set to the model call's own PrefixUsage as soon as it is known — before
+// any later processing that could panic (verdict parsing, quote verification). The caller
+// (askOneBatch) reads it from its recover, after a panic has already erased this function's own
+// named return, so it can tell a panic that came after a paid call from one that never reached the
+// provider at all (#1590).
 func (e *ExtractSweep) adjudicateWith(req *bschemas.BifrostChatRequest, c *components.Ctx,
-	rep *components.Report, cands []sweepCand, opt askOpts) (_ []int, r sweepResult) {
+	rep *components.Report, cands []sweepCand, opt askOpts, usageOut *components.PrefixUsage) (_ []int, r sweepResult) {
 
 	// A SINGLE-CANDIDATE ASK IS THE REFUTED SHAPE WEARING A NEW NAME, so it is counted rather than
 	// silently accepted. Shown one output, a model simply drops it: 6% live-kept on haiku and 14% on
@@ -983,6 +988,9 @@ func (e *ExtractSweep) adjudicateWith(req *bschemas.BifrostChatRequest, c *compo
 		CacheRead: int64(usage.CacheRead), CacheWrite: int64(usage.CacheWrite),
 		CostUSD:    askCost,
 		GateReason: opt.gateReason,
+	}
+	if usageOut != nil {
+		*usageOut = usage
 	}
 	if ctx.Err() != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {

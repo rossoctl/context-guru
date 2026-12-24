@@ -201,22 +201,35 @@ func (e *ExtractSweep) askInBatches(req *bschemas.BifrostChatRequest, c *compone
 // and does not lose the batches before it. The recover erases this batch's result, so its usage is not in
 // the sums; the caller counts the panic (batchRun.panicked) and keeps the thread marked asked, and the
 // cost is still booked from the sink, which saw the call.
+//
+// A panic can land AFTER the model call already returned and was paid for (adjudicateWith's own
+// `usage`, captured into `used` below before any later step that can panic). When that happens on a
+// question ctx marked WithBilledElsewhere -- it replaces a keeper ping, so the keeper's own booking
+// skips it -- erasing the batch result here is also the last chance for ANY record in this library to
+// book that spend: the keeper books a marked call on a ping row only when the call replaces the ping
+// (it did not, here), so nothing else downstream will. ReportBilledElsewhereUnbooked lets a host that
+// registered a callback (components.WithBilledElsewhereCallback) book it itself; it is a no-op
+// otherwise (#1590).
 func (e *ExtractSweep) askOneBatch(req *bschemas.BifrostChatRequest, c *components.Ctx, b askBatch,
 	opt askOpts) (drop []int, r sweepResult, ms float64) {
 
 	start := time.Now()
+	var used components.PrefixUsage
 	defer func() {
 		if p := recover(); p != nil {
 			sweepPingPanics.Add(1)
 			slog.Error("cg.sweep.batch_panic: recovered; this batch fails open, the others still count",
 				"session", c.Session, "thread", c.Thread, "panic", fmt.Sprint(p), "gate", "sweep_batch_panic")
+			if components.BilledElsewhere(c.Ctx) && used != (components.PrefixUsage{}) {
+				components.ReportBilledElsewhereUnbooked(c.Ctx, used)
+			}
 			drop, r = nil, sweepResult{}
 			r.gate("sweep_batch_panic")
 		}
 		ms = float64(time.Since(start).Microseconds()) / 1000.0
 	}()
 	rep := &components.Report{Component: "extract_llm_sweep", Kind: "offload"}
-	drop, r = e.adjudicateWith(req, c, rep, b.cands, opt)
+	drop, r = e.adjudicateWith(req, c, rep, b.cands, opt, &used)
 	return drop, r, ms
 }
 
