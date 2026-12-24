@@ -718,6 +718,119 @@ func TestAPanicInThePingQuestionLeavesAPlainPing(t *testing.T) {
 	})
 }
 
+// registeredWithCallback is registered, but it lets the test install a BilledElsewhereCallback (#1590)
+// on the context BEFORE the registering request runs, so the snapshot taken for the ping carries it
+// (snapshotCandidate detaches the context with context.WithoutCancel, which keeps every ancestor
+// value, the callback included).
+func registeredWithCallback(t *testing.T, e *ExtractSweep, session string, asker components.PrefixAsker,
+	st store.Store, req *bschemas.BifrostChatRequest, cb components.BilledElsewhereCallback) (key string) {
+	t.Helper()
+	c := preExpiryCtx(session, asker, st)
+	c.Ctx = components.WithBilledElsewhereCallback(c.Ctx, cb)
+	rep := &components.Report{Component: "extract_llm_sweep"}
+	if _, err := e.Offload(req, rep, c); err != nil {
+		t.Fatal(err)
+	}
+	key = thread.Key(session, "")
+	t.Cleanup(func() { clearSweepPing(key) })
+	return key
+}
+
+// GAP 1 (#1590). The question is priced (FreshInput and Output > 0) but never touches the cache
+// (CacheRead and CacheWrite stay 0), so res.Substituted is false and askSweep (keepalive/substitute.go)
+// discards the result and sends a plain ping: no ping row ever claims this call. A host that metered
+// its own dispatcher skipped booking it (the ctx carried WithBilledElsewhere for this non-warm
+// question) and must get it back through the callback.
+func TestBilledElsewhereUnbookedWhenTheQuestionTouchesNoCache(t *testing.T) {
+	asker := &labelAsker{verdict: "drop", needed: "none"} // cacheRead, cacheWrite default to 0
+	e := shippedSweep(t, "")
+	st := newMemStore()
+	var calls int
+	var got components.PrefixUsage
+	key := registeredWithCallback(t, e, "ping-no-cache", asker, st, deepCandidates(3),
+		func(_ context.Context, usage components.PrefixUsage) {
+			calls++
+			got = usage
+		})
+
+	dispatch, _, _, ok := SweepPingSubstitute(key)
+	if !ok {
+		t.Fatal("no question offered")
+	}
+	res := dispatch(time.Second, SweepPingWait{})
+	if res.Substituted {
+		t.Fatalf("result = %+v, want a question that never touches the cache", res)
+	}
+	if calls != 1 {
+		t.Fatalf("callback fired %d times, want 1", calls)
+	}
+	want := components.PrefixUsage{Fresh: 40, Output: 90}
+	if got != want {
+		t.Fatalf("usage reported = %+v, want %+v", got, want)
+	}
+}
+
+// GAP 2 (#1590). buildHeld and putHeld run after the batch loop (askInBatches) has already spent and
+// recorded usage; a panic in that stretch (here, putHeld's own Store.Get, via the panicStore helper)
+// reaches the outer recover in SweepPingSubstitute's dispatch closure without deferBilling ever
+// running. The already-spent usage must still reach a registered BilledElsewhereCallback exactly once,
+// and nothing must break when no callback is registered (the context-guru proxy's own case).
+func TestBilledElsewhereUnbookedWhenAPanicFollowsTheBatchLoop(t *testing.T) {
+	t.Run("with callback", func(t *testing.T) {
+		st := &panicStore{Store: newMemStore()}
+		asker := pingAsker() // a real cache touch, so the answer is held and putHeld is reached
+		e := shippedSweep(t, "")
+		var calls int
+		var got components.PrefixUsage
+		key := registeredWithCallback(t, e, "ping-panic-posthold", asker, st, deepCandidates(3),
+			func(_ context.Context, usage components.PrefixUsage) {
+				calls++
+				got = usage
+			})
+
+		dispatch, _, _, ok := SweepPingSubstitute(key)
+		if !ok {
+			t.Fatal("no question offered")
+		}
+		// Armed only now, AFTER collection (which also reads the Store): the batch loop itself touches
+		// no store, so only putHeld's Store.Get panics.
+		st.armed.Store(true)
+		before := SweepPingCounters().Panics
+		res := dispatch(time.Second, SweepPingWait{}) // must not panic
+		st.armed.Store(false)
+		if res.Reason != SweepReasonPanic {
+			t.Fatalf("result = %+v, want reason panic", res)
+		}
+		if SweepPingCounters().Panics-before != 1 {
+			t.Error("the panic was not counted")
+		}
+		if calls != 1 {
+			t.Fatalf("callback fired %d times, want 1", calls)
+		}
+		want := components.PrefixUsage{CacheRead: 19595, Fresh: 40, Output: 90}
+		if got != want {
+			t.Fatalf("usage reported = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("without callback", func(t *testing.T) {
+		st := &panicStore{Store: newMemStore()}
+		asker := pingAsker()
+		e := shippedSweep(t, "")
+		key, _ := registered(t, e, "ping-panic-posthold-noop", asker, st, deepCandidates(3))
+
+		dispatch, _, _, ok := SweepPingSubstitute(key)
+		if !ok {
+			t.Fatal("no question offered")
+		}
+		st.armed.Store(true)
+		res := dispatch(time.Second, SweepPingWait{}) // must not panic even with no callback registered
+		st.armed.Store(false)
+		if res.Reason != SweepReasonPanic {
+			t.Fatalf("result = %+v, want reason panic", res)
+		}
+	})
+}
+
 // ⭐ H3. A held answer never reaches another thread, a side request (p:) or a fork (a:). Each thread's
 // registration, stash read, hold and shadow report use thread.Key(session, thread).
 func TestHeldAnswerNeverReachesAnotherThread(t *testing.T) {

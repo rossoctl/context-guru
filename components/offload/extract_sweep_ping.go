@@ -689,11 +689,40 @@ func (cand *sweepPingCandidate) ask(cands []sweepCand, collected *components.Rep
 	// The provider touched the prefix if it read or wrote any of it. That refreshed the TTL, which is
 	// all a ping is for, so the keeper counts this as the ping.
 	res.Substituted = res.CacheRead > 0 || res.CacheWrite > 0
+	// GAP 1 and GAP 2 (#1590). The ctx carries WithBilledElsewhere for a non-warm question (set above),
+	// so a host that meters its dispatcher already skipped booking this call, trusting some library
+	// record to book it instead. Two paths end up booking it nowhere:
+	//   - GAP 1: the call was priced but never touched the cache. askSweep (keepalive/substitute.go)
+	//     then discards this result and sends a plain ping, so no ping row ever claims it either.
+	//   - GAP 2: a panic below (buildHeld, the Store put) stops this function from ever returning to
+	//     the keeper, so the ping row never gets the chance to claim it, and deferBilling never runs.
+	// usage is what the completed batch loop actually spent, fixed now so a later panic cannot lose it.
+	// reported is set the moment either path above is reported. completedNormally is set just before
+	// each successful return, once deferBilling has already run for it (the ordinary case: a ping row
+	// or the library's own deferred-usage ledger ends up the record). The deferred report below fires
+	// only when neither of those already covers this call.
+	usage := components.PrefixUsage{CacheRead: res.CacheRead, CacheWrite: res.CacheWrite,
+		CacheWrite1h: res.CacheWrite1h, Fresh: res.FreshInput, Output: res.Output}
+	reported, completedNormally := false, false
+	if !cand.warm {
+		defer func() {
+			if completedNormally || reported {
+				return
+			}
+			if usage.Fresh > 0 || usage.Output > 0 || usage.CacheRead > 0 || usage.CacheWrite > 0 {
+				components.ReportBilledElsewhereUnbooked(ctx, usage)
+			}
+		}()
+	}
 	if res.Substituted || in > 0 || out > 0 || br.panicked > 0 {
 		if cand.warm {
 			sweepWarmAsked.Add(1)
 		} else {
 			sweepPingAsked.Add(1)
+			if !res.Substituted && (in > 0 || out > 0) {
+				components.ReportBilledElsewhereUnbooked(ctx, usage)
+				reported = true
+			}
 		}
 	} else {
 		// Nothing left the process (no stashed prefix, a stale one): not an ask. Allow the next ping
@@ -712,6 +741,7 @@ func (cand *sweepPingCandidate) ask(cands []sweepCand, collected *components.Rep
 			sweepPingFailed.Add(1)
 		}
 		cand.deferBilling(sink, ms, res.Substituted)
+		completedNormally = true
 		logging.From(c.Ctx).Debug("cg.sweep.ping_no_answer", "session", c.Session, "thread", c.Thread,
 			"gates", br.gateList)
 		return res
@@ -737,6 +767,7 @@ func (cand *sweepPingCandidate) ask(cands []sweepCand, collected *components.Rep
 	}
 	res.Proposed, res.ProposedTokens = h.proposed()
 	cand.deferBilling(sink, ms, res.Substituted)
+	completedNormally = true
 	logging.From(c.Ctx).Info("cg.sweep.held", "session", c.Session, "thread", c.Thread,
 		"offered", res.Offered, "judged", len(cands), "proposed", res.Proposed, "proposed_tokens", res.ProposedTokens,
 		"cache_read", res.CacheRead, "cache_write", res.CacheWrite, "output", res.Output,
