@@ -118,7 +118,12 @@ type batchRun struct {
 	gateList      []string
 	// Usage and cost summed over the questions that reached the provider.
 	prompt, completion, cacheRead, cacheWrite int64
-	costUSD, ms                               float64
+	// cacheWrite1h is the subset of cacheWrite billed at the one-hour tier, summed the same way as
+	// cacheRead/cacheWrite: a panicked batch contributes 0 here (its usage is reported straight to the
+	// host callback in askOneBatch instead), never read from the sink's own running total, which would
+	// still include a panicked batch's write and double-count it (#1590 review finding).
+	cacheWrite1h int64
+	costUSD, ms  float64
 	// answered and failed count the questions by outcome; skipped counts batches never started because
 	// the sweep's context ended first. panicked counts batches that PANICKED: a panic can come after the
 	// model call returned and was paid for, and the recover erases that batch's usage from the result, so
@@ -165,12 +170,13 @@ func (e *ExtractSweep) askInBatches(req *bschemas.BifrostChatRequest, c *compone
 			br.events["sweep_batch_skipped_deadline"] += len(batches) - bi
 			break
 		}
-		drop, r, ms := e.askOneBatch(req, c, b, opt)
+		drop, r, ms, cacheWrite1h := e.askOneBatch(req, c, b, opt)
 		br.ms += ms
 		br.prompt += r.rec.PromptTokens
 		br.completion += r.rec.CompletionTokens
 		br.cacheRead += r.rec.CacheRead
 		br.cacheWrite += r.rec.CacheWrite
+		br.cacheWrite1h += cacheWrite1h
 		br.costUSD += r.rec.CostUSD
 		countNames(br.gates, r.gates)
 		countNames(br.events, r.events)
@@ -211,7 +217,7 @@ func (e *ExtractSweep) askInBatches(req *bschemas.BifrostChatRequest, c *compone
 // registered a callback (components.WithBilledElsewhereCallback) book it itself; it is a no-op
 // otherwise (#1590).
 func (e *ExtractSweep) askOneBatch(req *bschemas.BifrostChatRequest, c *components.Ctx, b askBatch,
-	opt askOpts) (drop []int, r sweepResult, ms float64) {
+	opt askOpts) (drop []int, r sweepResult, ms float64, cacheWrite1h int64) {
 
 	start := time.Now()
 	var used components.PrefixUsage
@@ -223,14 +229,18 @@ func (e *ExtractSweep) askOneBatch(req *bschemas.BifrostChatRequest, c *componen
 			if components.BilledElsewhere(c.Ctx) && used != (components.PrefixUsage{}) {
 				components.ReportBilledElsewhereUnbooked(c.Ctx, used)
 			}
-			drop, r = nil, sweepResult{}
+			// Zeroed like drop/r: a panicked batch's usage is reported above, straight to the host
+			// callback, not summed into the caller's batchRun — summing it there too would double-count
+			// it with a later report built from batchRun's own fields (#1590 review finding).
+			drop, r, cacheWrite1h = nil, sweepResult{}, 0
 			r.gate("sweep_batch_panic")
 		}
 		ms = float64(time.Since(start).Microseconds()) / 1000.0
 	}()
 	rep := &components.Report{Component: "extract_llm_sweep", Kind: "offload"}
 	drop, r = e.adjudicateWith(req, c, rep, b.cands, opt, &used)
-	return drop, r, ms
+	cacheWrite1h = int64(used.CacheWrite1h)
+	return drop, r, ms, cacheWrite1h
 }
 
 // largestFirst returns cands sorted by size, largest first, without changing the input.

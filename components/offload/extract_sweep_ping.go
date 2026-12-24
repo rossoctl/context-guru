@@ -127,10 +127,13 @@ type SweepPingResult struct {
 	// Ctx is the per-call context the question was dispatched under: the one WithBilledElsewhere
 	// marks (ask, unless cand.warm) and, through it, whatever BilledElsewhereCallback a host
 	// registered upstream with WithBilledElsewhereCallback (context.Value walks up to a parent's
-	// value). nil whenever Substituted is false: no real usage was incurred, so there is nothing a
-	// host could need to book (#1590). The keeper reads nothing else from it; it exists so the
-	// keeper can call components.ReportBilledElsewhereUnbooked if its OWN bookkeeping of this
-	// result panics before it books the usage anywhere.
+	// value). nil whenever Substituted is false: a priced-but-not-substituted call is already
+	// reported from inside ask itself (GAP 1, #1590), so the keeper never needs to report it again.
+	// Set only when Substituted is true, which is also the only case where the keeper goes on to
+	// call recordSubstitutePing — the keeper reads nothing else from Ctx; it exists so the keeper
+	// can call components.ReportBilledElsewhereUnbooked if a panic there skips its own booking of
+	// this result. ask's own deferred cancel already ran by the time the keeper reads this field,
+	// but a context's values stay reachable after it is cancelled, so the report still works.
 	Ctx context.Context
 }
 
@@ -690,7 +693,10 @@ func (cand *sweepPingCandidate) ask(cands []sweepCand, collected *components.Rep
 	in, out := br.prompt, br.completion
 	res := SweepPingResult{Model: sink.Model(), FreshInput: int(in), Output: int(out),
 		CacheWrite: int(br.cacheWrite), CacheRead: int(br.cacheRead),
-		CacheWrite1h: int(sink.CacheWrite1h()), Header: sink.Header(), Offered: len(cands), Gates: gates, Events: events}
+		// br.cacheWrite1h, not sink.CacheWrite1h(): the sink's own running total still includes a
+		// panicked batch's 1-hour write, which askOneBatch already reported straight to the host
+		// callback — reading it here too would double-count that write (#1590 review finding).
+		CacheWrite1h: int(br.cacheWrite1h), Header: sink.Header(), Offered: len(cands), Gates: gates, Events: events}
 	if res.Model == "" {
 		res.Model = c.ModelName
 	}

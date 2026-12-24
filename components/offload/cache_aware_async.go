@@ -370,6 +370,26 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		FreshInput: int(in), Output: int(outTok), CacheWrite: int(cw), CacheRead: int(cr),
 		CacheWrite1h: int(callSink.CacheWrite1h()), Header: callSink.Header()}
 	recordCacheAwareCacheTokens(callSink)
+	// GAP 1 (#1590). A real call that does not end up committed is booked nowhere a metering host
+	// can read: the keeper only books a COMMITTED call on the ping row it replaces, and the host
+	// already skipped its own booking (ctx carries WithBilledElsewhere). deferUsage below still
+	// queues this call on the library's own deferred ledger, but issue #1590 names a host that
+	// cannot read that ledger, so report on EVERY not-committed outcome of a made call (error,
+	// empty reply, truncated reply, or a commit refused by a race) — matching how the sweep side
+	// treats the same shape of gap (extract_sweep_ping.go), not only the narrowest one. A call that
+	// never reached the provider (res all zero) reports nothing, since there is nothing to book.
+	defer func() {
+		if res.Committed {
+			return
+		}
+		if res.FreshInput == 0 && res.Output == 0 && res.CacheRead == 0 && res.CacheWrite == 0 {
+			return
+		}
+		components.ReportBilledElsewhereUnbooked(ctx, components.PrefixUsage{
+			CacheRead: res.CacheRead, CacheWrite: res.CacheWrite, CacheWrite1h: res.CacheWrite1h,
+			Fresh: res.FreshInput, Output: res.Output,
+		})
+	}()
 	// Gated on the same erase check commitAsyncSummary uses below: an erased session gets neither
 	// the committed detail row nor the deferred usage one (#1801 review, finding 3).
 	defer func() {
@@ -398,18 +418,6 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 	committedBefore := atomic.LoadInt64(&cacheAwareAsyncCommitted)
 	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen)
 	res.Committed = atomic.LoadInt64(&cacheAwareAsyncCommitted) != committedBefore
-	// The call succeeded (no error, a complete reply) but still did not commit — eraseStillSafe
-	// turned false between the snapshot and here, PutStash was refused, or the checkpoint marshal
-	// failed. The keeper then falls back to an ordinary ping and never books this call on a ping
-	// row (res.Committed is false), so no library record books it either (#1590 gap 1). Report it
-	// to the host's own callback, if one is registered, the same usage the keeper itself would
-	// have booked had this committed.
-	if !res.Committed {
-		components.ReportBilledElsewhereUnbooked(ctx, components.PrefixUsage{
-			CacheRead: res.CacheRead, CacheWrite: res.CacheWrite, CacheWrite1h: res.CacheWrite1h,
-			Fresh: res.FreshInput, Output: res.Output,
-		})
-	}
 	return res
 }
 

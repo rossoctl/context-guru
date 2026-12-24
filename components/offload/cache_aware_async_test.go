@@ -192,6 +192,70 @@ func TestCacheAwareCommissionSyncReportsUnbookedUsageOnPanicThenRepanics(t *test
 	}
 }
 
+// GAP 1 (#1590), the error path: a call that returns a transport/provider error can still have
+// billed real input tokens first (a timeout after the provider read the prefix). commissionSync's
+// early return at the err != nil check must report that usage too, not only the succeeded-but-
+// refused-commit path — the keeper's fallback (an ordinary ping) is identical either way, and a
+// host that cannot read the deferred ledger has no other record of this call (offload-review
+// round 1 findings).
+func TestCacheAwareCommissionSyncReportsUnbookedUsageOnCallError(t *testing.T) {
+	s := newCacheAware(t, "keep_last_turns: 1\nmin_tokens: 10\ninstruction_role: user\n"+
+		"trigger:\n  min_request_frac: 0\n  cache_state: any\n")
+	const session = "ka-err"
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	c := threadCtx(session, thread.Primary, st, "warm")
+	span := caTranscript(2)
+
+	cb := &recordingCallback{}
+	c.Ctx = components.WithBilledElsewhereCallback(c.Ctx, cb.cb)
+
+	call := func(ctx context.Context) (string, error) {
+		// The provider billed the input before the call timed out.
+		cheapmodel.ReplayUsage(ctx, "fake-model", 50, 0, 0, 0)
+		return "", context.DeadlineExceeded
+	}
+
+	res := s.commissionSync(c, call, "test", false, span, len(span), 5*time.Second)
+
+	if res.Committed {
+		t.Fatal("precondition: an errored call must not have committed")
+	}
+	if got := cb.count(); got != 1 {
+		t.Fatalf("callback fired %d times, want exactly 1", got)
+	}
+	want := components.PrefixUsage{Fresh: 50}
+	if got := cb.last(); got != want {
+		t.Errorf("reported usage = %+v, want %+v", got, want)
+	}
+}
+
+// A call that errors out with NO usage at all (refused locally, never reached the provider) must
+// not report anything: there is nothing for a host to book.
+func TestCacheAwareCommissionSyncNoReportWhenErrorHasNoUsage(t *testing.T) {
+	s := newCacheAware(t, "keep_last_turns: 1\nmin_tokens: 10\ninstruction_role: user\n"+
+		"trigger:\n  min_request_frac: 0\n  cache_state: any\n")
+	const session = "ka-err-nousage"
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	c := threadCtx(session, thread.Primary, st, "warm")
+	span := caTranscript(2)
+
+	cb := &recordingCallback{}
+	c.Ctx = components.WithBilledElsewhereCallback(c.Ctx, cb.cb)
+
+	call := func(ctx context.Context) (string, error) {
+		return "", components.ErrNoPrefix
+	}
+
+	res := s.commissionSync(c, call, "test", false, span, len(span), 5*time.Second)
+
+	if res.Committed {
+		t.Fatal("precondition: an errored call must not have committed")
+	}
+	if got := cb.count(); got != 0 {
+		t.Fatalf("callback fired %d times, want 0 (no usage was incurred)", got)
+	}
+}
+
 // Without a registered callback, a panic inside call(ctx) must still propagate exactly as
 // before: no swallowing, no change in crash behaviour, just no callback to tell.
 func TestCacheAwareCommissionSyncPanicNoCallbackStillRepanics(t *testing.T) {
