@@ -1,10 +1,13 @@
 package lifecycle
 
 import (
+	"bytes"
 	"sync"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
@@ -13,6 +16,7 @@ import (
 	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/hostcheck"
+	"github.com/rossoctl/context-guru/inband"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/thread"
 )
@@ -160,17 +164,26 @@ func Prepare(p Pre) *Prepared {
 			}
 		}()
 		enforce := Enforcing(p.Mode, p.Bypassed)
+		// The rewrites of the client's own messages before the pipeline. The accountant reads the
+		// client body, so each needs its own operation, ahead of the pipeline's (#1823).
+		var preOps []accountant.Operation
 		if enforce {
 			if p.RepairExpand != nil {
 				var n int
+				before := body
 				body, n = p.RepairExpand(body)
+				preOps = append(preOps, inband.RepairOps(before, body)...)
 				if n > 0 && p.OnRepair != nil {
 					p.OnRepair(n)
 				}
 			}
 			var strays int
+			before := body
 			if body, strays = adjudicate.AnswerStrayCalls(p.Wire, body); strays > 0 && p.OnStray != nil {
 				p.OnStray(strays)
+			}
+			if !bytes.Equal(before, body) {
+				preOps = append(preOps, accwire.For(before).MessageOps(accwire.OpAdjudicate, before, body)...)
 			}
 		}
 		if enforce && p.Pipe.FixedRestore() {
@@ -191,6 +204,9 @@ func Prepare(p Pre) *Prepared {
 		var tr apply.Trace
 		var added time.Duration
 		body, added, tr = p.Apply(body, threadOf)
+		if len(preOps) > 0 {
+			tr.Ops = append(preOps, tr.Ops...)
+		}
 		out.Body, out.Added, out.Trace = body, added, tr
 		if p.Applied != nil {
 			p.Applied(tr, added)

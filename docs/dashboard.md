@@ -520,7 +520,7 @@ equal the full totals.
   another: the keep-alive rescue saves a cache write and pays cache reads.
 - **`tokens.saved`, `tokens.caused`.** The sums over every feature.
 - **`tokens.by_feature`.** One entry per compaction component (by its name, for example `mask`,
-  `extract`, `tailbreakpoint`, `toolfilter`), plus `keepalive` (the rescue), `ttl`
+  `extract`, `tailbreakpoint`, `cacheanchor`, `toolfilter`), plus `keepalive` (the rescue), `ttl`
   (the 1-hour head's premium and rescue), `ended_change` (the break a change left when it
   ended) and `interaction` (the tokens no operation owns on a rescued request). A feature with no tokens has no entry. Full read only. Cachesplit was removed (#567): the
   dashboard no longer shows its figures, and old rows no longer count.

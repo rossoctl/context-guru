@@ -96,6 +96,11 @@ copies, permanently. If the original is *not* in the transcript (the agent's own
 that message while keeping the round-trip) the tool_result carries the content, exactly as before,
 because then it is the model's only copy.
 
+The repair is a change to the client's own transcript, so the accountant gets an operation for it:
+one `expand` rewrite for each repaired message (`inband.RepairOps`), reported before the pipeline's
+operations. A host that runs the repair itself must report these too. Without them, the sum check
+fails by the repair's bytes on every later turn (#1823).
+
 ### Fixed restore (opt-in)
 
 `expand: {fixed_restore: true}` removes that cache-write. Measured without it on session e8f16627,

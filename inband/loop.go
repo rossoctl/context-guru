@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components/offload"
@@ -92,6 +94,17 @@ func RepairExpandErrors(wire string, body []byte, st store.Store, sessionOf func
 		offload.MarkKeptVerbatim(st, session, orig)
 	}
 	return out, len(restored)
+}
+
+// RepairOps is the accountant's operations for what RepairExpandErrors changed: one rewrite for each
+// message it rewrote, in the space of before. The host reports them before the pipeline's own. The
+// client keeps its error and the repair runs on every turn, so without them the sum check of every
+// later turn fails by the repair's bytes (#1823).
+func RepairOps(before, after []byte) []accountant.Operation {
+	if bytes.Equal(before, after) {
+		return nil
+	}
+	return accwire.For(before).MessageOps(accwire.OpExpand, before, after)
 }
 
 // Search is the host's side of our own tool search (#825) for one answer.

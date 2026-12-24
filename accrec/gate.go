@@ -45,7 +45,7 @@ const (
 var EnvelopeComponents = map[string]bool{
 	accwire.OpExpand: true, accwire.OpAdjudicate: true, accwire.OpHeadTTL: true, accwire.OpExpandRestore: true,
 	"toolschema": true, "toolfilter": true,
-	accwire.OpTailBreakpoint: true, accwire.OpToolDefer: true,
+	accwire.OpTailBreakpoint: true, accwire.OpCacheAnchor: true, accwire.OpToolDefer: true,
 }
 
 // GateRow is one component row of the request, as the gate needs it.

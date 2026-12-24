@@ -16,6 +16,8 @@ const (
 	OpHeadTTL = "headttl"
 	// OpTailBreakpoint is the trailing cache mark apply adds (apply/ops.go).
 	OpTailBreakpoint = "tailbreakpoint"
+	// OpCacheAnchor is the cache mark apply adds to a splice's kept tool_result (apply/breakpoint.go).
+	OpCacheAnchor = "cacheanchor"
 	// OpToolDefer is tool deferral (accrec's billed-body pass, the proxy's MessageOps).
 	OpToolDefer = "tooldefer"
 	// OpExpand and OpAdjudicate are the tool declarations expand and adjudicate inject (envelopeOwner).
@@ -32,5 +34,5 @@ func Operator(name string) string { return OperatorPrefix + name }
 // component. A metrics sink built with WithComponents(components.Names()...) pushes these as
 // component="other"; accrec.MetricComponents adds them.
 func OperatorsOutsideRegistry() []string {
-	return []string{OpKeeper, OpHeadTTL, OpTailBreakpoint, OpToolDefer, OpExpand, OpAdjudicate, OpExpandRestore}
+	return []string{OpKeeper, OpHeadTTL, OpTailBreakpoint, OpCacheAnchor, OpToolDefer, OpExpand, OpAdjudicate, OpExpandRestore}
 }

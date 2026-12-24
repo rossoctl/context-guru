@@ -1028,6 +1028,10 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	if len(chat.Input) != len(norm) || summaryStructureChanged(norm, chat.Input) {
 		nb, ok := rebuildCountChanged(body, msgs, slots, chat.Input)
 		tr.Declined = !ok
+		// The pipeline's operations are sized on the body before the anchor: the anchor is its own
+		// operation (anchorOp). Sized after it, the mark's bytes were in no operation, wireSizes
+		// refused the list, and every operation of the splice was dropped (#1823).
+		rebuilt := nb
 		if ok && explicitBreakpointProvider(provider) {
 			// The splicing component's kept tool_result, marked so the next turn can read the cache
 			// up to it (#723). Only on this path: nothing else sets the anchor. Only where the body
@@ -1037,7 +1041,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		}
 		if ok && rr != nil {
 			tr.Ops, tr.OpsDropped = OpsFromRun(*rr, wire, applied)
-			outMsgs := messagesArray(nb).Array()
+			outMsgs := messagesArray(rebuilt).Array()
 			if !wireSizes(tr.Ops, rawLen(msgs), rawLen(outMsgs), rawTotal(msgs), rawTotal(outMsgs)) {
 				giveUp()
 			} else {
@@ -1045,6 +1049,12 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 			}
 		} else {
 			giveUp()
+		}
+		// As the tail mark: the anchor is on the wire also when the pipeline's operations were dropped.
+		if ok && applied && !bytes.Equal(rebuilt, nb) {
+			if op, aok := anchorOp(rebuilt, nb); aok {
+				tr.Ops = append(tr.Ops, op)
+			}
 		}
 		res.Body, res.Changed = nb, ok || envChanged || headTTL1h
 		if ok {
