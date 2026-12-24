@@ -3,6 +3,7 @@ package store
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // twoOnOneDB is a config reload in a host: an old Memory (a) and a new one (b), each with its own
@@ -11,7 +12,8 @@ func twoOnOneDB(t *testing.T) (a *Memory, da *Disk, b *Memory, db *Disk) {
 	t.Helper()
 	h := hostDB(t, filepath.Join(t.TempDir(), "state.db"))
 	open := func() (*Memory, *Disk) {
-		d, err := OpenDisk(h, DiskOptions{LoadTimeout: testLoadTimeout})
+		// No ticker flush: each test chooses when a row reaches the file.
+		d, err := OpenDisk(h, DiskOptions{LoadTimeout: testLoadTimeout, FlushEvery: time.Hour})
 		if err != nil {
 			t.Fatalf("OpenDisk: %v", err)
 		}
@@ -89,6 +91,33 @@ func TestReloadWriteAfterCloseReachesNewMemory(t *testing.T) {
 	a.Put(BilledPrefix+"s1", []byte("400"))
 	b.LoadSession("s1")
 	wantGet(t, b, BilledPrefix+"s1", "400")
+}
+
+// The old Disk was the only one and closed. A Disk opened after that has a new sharedDB, and a
+// late write from the old Memory still reaches the new Memory.
+func TestReloadWriteAfterLastCloseReachesLaterMemory(t *testing.T) {
+	h := hostDB(t, filepath.Join(t.TempDir(), "state.db"))
+	o := DiskOptions{LoadTimeout: testLoadTimeout, FlushEvery: time.Hour}
+	da, err := OpenDisk(h, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewMemory(stateOpts())
+	a.AttachDisk(da)
+	if err := da.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDisk(h, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	b := NewMemory(stateOpts())
+	b.AttachDisk(db)
+	b.LoadSession("s1")
+	a.Put(BilledPrefix+"s1", []byte("500"))
+	b.LoadSession("s1")
+	wantGet(t, b, BilledPrefix+"s1", "500")
 }
 
 // The shared state of a database goes when its last Disk closes.

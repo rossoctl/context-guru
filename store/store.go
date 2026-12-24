@@ -1055,17 +1055,22 @@ func (m *Memory) StashStats() StashStat {
 }
 
 func (m *Memory) Put(key string, payload []byte) {
+	if d, late := m.put(key, payload); late {
+		d.flushClosed()
+	}
+}
+
+// put is Put under m.mu. late is true when the row went to a closed Disk, which Put then
+// flushes without the lock.
+func (m *Memory) put(key string, payload []byte) (*Disk, bool) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.putLocked(key, payload)
 	// Write-through to disk, after the memory write and without waiting for it: enqueue only
 	// records the value in a map. A rewind payload never gets here (PutStash), and enqueue refuses
 	// any key outside the persisted namespaces.
 	d := m.disk
-	late := d != nil && d.enqueue(key, payload, m.now())
-	m.mu.Unlock()
-	if late {
-		d.flushClosed()
-	}
+	return d, d != nil && d.enqueue(key, payload, m.now())
 }
 
 // putLocked is Put's memory write. The caller holds m.mu. LoadSession uses it too, so a value read

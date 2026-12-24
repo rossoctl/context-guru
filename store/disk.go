@@ -422,6 +422,13 @@ func (d *Disk) Close() error {
 func (d *Disk) flushClosed() {
 	d.Flush()
 	d.shared.closes.Add(1)
+	// The last Close released d.shared, and a Disk opened since then has a new one.
+	sharedMu.Lock()
+	s := sharedDBs[d.db]
+	sharedMu.Unlock()
+	if s != nil && s != d.shared {
+		s.closes.Add(1)
+	}
 }
 
 // sharedDB is the state that every Disk on one *sql.DB shares in this process. A host that runs
