@@ -354,6 +354,9 @@ type entry struct {
 	// can be longer than ttl (Options.StateTTLSeconds). It is a property of the KEY, not of the pin
 	// slot: a pin that lost its slot to the cap is still session state.
 	state bool
+	// fromDisk marks a value LoadSession read from disk and this store has not written since. A
+	// later load replaces it: the disk may hold a newer value that another Memory wrote.
+	fromDisk bool
 	// stash marks a REWIND PAYLOAD written through PutStash. Also exempt from LRU
 	// eviction, and — unlike a pin, which silently degrades to an evictable entry once
 	// over its cap — a stash that cannot be admitted is REFUSED, so the caller declines
@@ -432,6 +435,9 @@ type Memory struct {
 	// lifetime still has its state in memory, so it is not read from disk again.
 	loadedAt    map[string]time.Time
 	loadedOrder []string // insertion order of loadedAt, oldest first
+	// loadedCloses is the disk's sharedDB.closes when loadedAt was last valid. When it changes,
+	// another Disk on the database closed after writing rows, so every session loads again.
+	loadedCloses uint64
 	// loadFailedAt is when a session's disk read last failed; it backs off the retry.
 	loadFailedAt map[string]time.Time
 	// eraseGen counts erases (EraseSession, EraseAll). A disk read that started before an erase
@@ -1050,13 +1056,15 @@ func (m *Memory) StashStats() StashStat {
 
 func (m *Memory) Put(key string, payload []byte) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.putLocked(key, payload)
 	// Write-through to disk, after the memory write and without waiting for it: enqueue only
 	// records the value in a map. A rewind payload never gets here (PutStash), and enqueue refuses
 	// any key outside the persisted namespaces.
-	if m.disk != nil {
-		m.disk.enqueue(key, payload, m.now())
+	d := m.disk
+	late := d != nil && d.enqueue(key, payload, m.now())
+	m.mu.Unlock()
+	if late {
+		d.flushClosed()
 	}
 }
 
@@ -1081,6 +1089,7 @@ func (m *Memory) putLocked(key string, payload []byte) {
 	if el, ok := m.items[key]; ok {
 		e := el.Value.(*entry)
 		e.payload = payload
+		e.fromDisk = false
 		// setExpiry, not m.ttl: a plain Put must not hand a rewind payload the long horizon and
 		// undo the split. Namespaces do not collide today (a payload's key is a bare hash), so
 		// this is the invariant held at the write rather than a fix for an observed path.

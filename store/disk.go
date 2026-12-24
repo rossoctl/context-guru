@@ -22,6 +22,9 @@ import (
 //   - Nothing is read at startup. Memory.LoadSession reads ONE session's keys when a request for
 //     that session finds no recent load in memory. Memory.Get reads one key of a global
 //     namespace (cg:xres:, cg:swx:) on a miss, because those keys carry no session id.
+//   - Two Disks on one *sql.DB (a host's old and new instance during a config reload) share a
+//     sharedDB. When one closes, every Memory on the database loads each session again, so it
+//     sees what the closed one wrote after that Memory's first load. A Put after Close flushes at once.
 //   - Rows older than the retention are deleted by a sweep (open, then hourly).
 //   - Rewind payloads (the stash) never reach this type: PutStash does not call enqueue, and
 //     enqueue refuses every key outside statePrefixes.
@@ -48,6 +51,8 @@ type Disk struct {
 	stop        chan struct{}
 	done        chan struct{}
 	closeOnce   sync.Once
+	closed      atomic.Bool
+	shared      *sharedDB
 	logged      sync.Map // op -> struct{}: each distinct op is logged once
 	errN        atomic.Int64
 	// afterEraseStart, when set, runs in deleteSession/deleteAll right after the start bump of
@@ -182,7 +187,7 @@ func OpenDisk(db *sql.DB, o DiskOptions) (*Disk, error) {
 	d := &Disk{
 		db: db, metaOnly: o.MetadataOnly || o.Hosted, hosted: o.Hosted, retention: ret, now: time.Now,
 		pending: map[string]pendingRow{}, flushEvery: fe, loadTimeout: lt,
-		stop: make(chan struct{}), done: make(chan struct{}),
+		stop: make(chan struct{}), done: make(chan struct{}), shared: acquireShared(db),
 	}
 	d.sweep()
 	go d.run()
@@ -307,10 +312,11 @@ func (d *Disk) fail(op string, err error) {
 	}
 }
 
-// enqueue records a state write for the next flush. It never blocks on the disk.
-func (d *Disk) enqueue(key string, val []byte, now time.Time) {
+// enqueue records a state write for the next flush. It never blocks on the disk. late is true
+// when the Disk is closed, so no flusher runs: the caller calls flushClosed, without its lock.
+func (d *Disk) enqueue(key string, val []byte, now time.Time) (late bool) {
 	if d == nil || !d.allowed(key) {
-		return
+		return false
 	}
 	cp := append([]byte(nil), val...)
 	d.mu.Lock()
@@ -320,6 +326,8 @@ func (d *Disk) enqueue(key string, val []byte, now time.Time) {
 		d.pending[key] = pendingRow{val: cp, updated: now.UnixMilli()}
 	}
 	d.mu.Unlock()
+	// After the write to pending: if Close set closed later, its last flush takes this row.
+	return d.closed.Load()
 }
 
 func (d *Disk) run() {
@@ -398,10 +406,60 @@ func (d *Disk) Close() error {
 	}
 	var err error
 	d.closeOnce.Do(func() {
+		d.closed.Store(true)
 		close(d.stop)
 		<-d.done
+		// The last flush is in the file: every other Memory on this database reads its sessions
+		// again. After the bump, so a reader that missed the rows sees the bump.
+		d.shared.closes.Add(1)
+		releaseShared(d.db)
 	})
 	return err
+}
+
+// flushClosed writes the rows a Put sent to this Disk after Close, and tells the other Memories
+// on the database to read again. A draining request writes to the Disk after its host closed it.
+func (d *Disk) flushClosed() {
+	d.Flush()
+	d.shared.closes.Add(1)
+}
+
+// sharedDB is the state that every Disk on one *sql.DB shares in this process. A host that runs
+// two Memories on one database (an old plugin instance that drains and a new one after a config
+// reload) gives each its own Disk.
+type sharedDB struct {
+	refs int
+	// closes counts each Close of a Disk on this database, and each flush after that Close. A
+	// Memory clears its load marks when it changes: the closed Disk wrote rows that a load in
+	// another Memory did not read.
+	closes atomic.Uint64
+}
+
+var (
+	sharedMu  sync.Mutex
+	sharedDBs = map[*sql.DB]*sharedDB{}
+)
+
+func acquireShared(db *sql.DB) *sharedDB {
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	s := sharedDBs[db]
+	if s == nil {
+		s = &sharedDB{}
+		sharedDBs[db] = s
+	}
+	s.refs++
+	return s
+}
+
+func releaseShared(db *sql.DB) {
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	if s := sharedDBs[db]; s != nil {
+		if s.refs--; s.refs <= 0 {
+			delete(sharedDBs, db)
+		}
+	}
 }
 
 type diskRow struct {
@@ -581,8 +639,9 @@ type SessionLoader interface {
 }
 
 // LoadSession restores a session's state keys from disk when memory has no recent load of that
-// session. See SessionLoader. One disk read per session per state lifetime; keys already in
-// memory are not overwritten.
+// session. See SessionLoader. One disk read per session per state lifetime, and one more after
+// any Disk on the same database closes (see sharedDB.closes). A key this store wrote is not
+// overwritten; a key an earlier load read is.
 func (m *Memory) LoadSession(session string) {
 	if m == nil || session == "" {
 		return
@@ -597,6 +656,12 @@ func (m *Memory) LoadSession(session string) {
 	life := m.stateTTL
 	if life <= 0 {
 		life = m.ttl
+	}
+	// Read before the disk read below, so a Close that lands during the read moves it again.
+	if c := d.shared.closes.Load(); c != m.loadedCloses {
+		clear(m.loadedAt)
+		m.loadedOrder = m.loadedOrder[:0]
+		m.loadedCloses = c
 	}
 	if at, ok := m.loadedAt[session]; ok && now.Sub(at) < life {
 		m.loadedAt[session] = now // sliding, like the entries it covers
@@ -645,10 +710,13 @@ func (m *Memory) LoadSession(session string) {
 		return
 	}
 	for _, r := range rows {
-		if el, ok := m.items[r.key]; ok && !m.now().After(el.Value.(*entry).expires) {
-			continue // memory is newer than disk
+		if el, ok := m.items[r.key]; ok && !m.now().After(el.Value.(*entry).expires) && !el.Value.(*entry).fromDisk {
+			continue // this store wrote it: memory is newer than disk
 		}
 		m.putLocked(r.key, r.val)
+		if el, ok := m.items[r.key]; ok {
+			el.Value.(*entry).fromDisk = true
+		}
 	}
 }
 
