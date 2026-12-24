@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -945,6 +946,104 @@ func TestAZeroOrNegativeOrNaNCeilingAdmitsNothing(t *testing.T) {
 	}
 	if (Policy{}).Ceiling() != DefaultMaxUSDPerPing {
 		t.Errorf("a zero MaxUSDPerPing resolves to %v, want the default %v", (Policy{}).Ceiling(), DefaultMaxUSDPerPing)
+	}
+}
+
+// panicFirstEmitter panics on its first KeepAlivePing call, modeling a bug inside the ping-row
+// emission path itself (Keeper.recordSubstitutePing's own call to it) -- AFTER a sweep question
+// already spent real usage (#1590).
+type panicFirstEmitter struct {
+	calls atomic.Int64
+}
+
+func (*panicFirstEmitter) Component(components.Report) {}
+func (*panicFirstEmitter) Run(components.RunReport)    {}
+func (e *panicFirstEmitter) KeepAlivePing(components.KeepAliveReport) {
+	if e.calls.Add(1) == 1 {
+		panic("boom in KeepAlivePing")
+	}
+}
+
+// recordWithEmitter is recordBodyWithSink for an arbitrary components.Emitter (not just a
+// reportSink), so a test can hand the keeper one that panics.
+func recordWithEmitter(k *Keeper, emitter components.Emitter, key Key, at time.Time, body string) {
+	for _, d := range []time.Duration{-time.Second, 0} {
+		k.Record(Record{Key: key, StartedAt: at.Add(d), Body: []byte(body), Provider: bschemas.Anthropic,
+			Route: "/v1/messages", Status: http.StatusOK, Usage: Usage{CacheRead: 48576, CacheWrite: 1200},
+			UsageOK: true, Policy: kaPolicy(), Header: kaHeader(), Emitter: emitter, Hold: fakeOf(k).hold(key)})
+	}
+}
+
+// #1590. A sweep question that already spent real usage (the dispatch succeeded and touched the
+// cache) must not lose that usage silently when something panics afterwards, before the keeper's
+// own booking of it completes. The outer recover in askSweep still falls back to an ordinary ping --
+// that part already worked -- but a host that meters its own dispatcher skipped booking this call
+// itself (WithBilledElsewhere), counting on the library to book it instead. When a host registers a
+// BilledElsewhereCallback on the ctx it hands the library, that callback must fire exactly once, with
+// the usage the dispatch actually returned, so the host can book the call itself.
+func TestASweepQuestionPanicAfterDispatchReportsUnbookedUsageToTheHostCallback(t *testing.T) {
+	k, fs, clock := testKeeper(t)
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	asker := &sweepAsker{cacheRead: 48576}
+
+	var calls atomic.Int64
+	var got []components.PrefixUsage
+	var mu sync.Mutex
+	ctx := components.WithBilledElsewhereCallback(context.Background(),
+		func(_ context.Context, usage components.PrefixUsage) {
+			calls.Add(1)
+			mu.Lock()
+			got = append(got, usage)
+			mu.Unlock()
+		})
+	if err := offload.RegisterSweepPingWithCtxForTest(ctx, "sess-1", "", st, asker, "claude-sonnet-5",
+		sweepConversation(3), "min_tokens: 2000\n"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { offload.ClearKeepAliveCandidate(thread.Key("sess-1", "")) })
+
+	emitter := &panicFirstEmitter{}
+	recordWithEmitter(k, emitter, sess1, clock.now(), kaToolBody)
+	k.Sweep(clock.advance(281 * time.Second))
+	waitPings(t, k, 1)
+
+	if fs.n() != 1 {
+		t.Fatalf("sent %d ordinary pings after the panic, want 1: the outer recover must still fall back", fs.n())
+	}
+	if k.sweepSubstituted.Load() != 0 {
+		t.Error("a ping whose own booking panicked was still counted as a substituted ping")
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("the host callback fired %d times, want exactly 1", n)
+	}
+	// sweepAsker's usage: Fresh 600, Output 300, CacheRead 48576 (see
+	// TestTheAnswerCostIsBookedOnceOnThePingRowTheQuestionReplaced).
+	want := components.PrefixUsage{CacheRead: 48576, Fresh: 600, Output: 300}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("reported usage = %+v, want exactly one report of %+v", got, want)
+	}
+}
+
+// The same panic, with no BilledElsewhereCallback registered on ctx: ReportBilledElsewhereUnbooked is
+// then a no-op, and nothing else breaks -- the ordinary ping still goes out.
+func TestASweepQuestionPanicAfterDispatchWithNoCallbackIsANoOp(t *testing.T) {
+	k, fs, clock := testKeeper(t)
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	asker := &sweepAsker{cacheRead: 48576}
+	registerSweep(t, st, asker, "claude-sonnet-5", sweepConversation(3))
+
+	emitter := &panicFirstEmitter{}
+	recordWithEmitter(k, emitter, sess1, clock.now(), kaToolBody)
+	k.Sweep(clock.advance(281 * time.Second))
+	waitPings(t, k, 1)
+
+	if fs.n() != 1 {
+		t.Fatalf("sent %d ordinary pings after the panic, want 1", fs.n())
+	}
+	if k.sweepSubstituted.Load() != 0 {
+		t.Error("a ping whose own booking panicked was still counted as a substituted ping")
 	}
 }
 

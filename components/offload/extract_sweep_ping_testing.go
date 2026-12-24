@@ -18,12 +18,22 @@ import (
 // ClearKeepAliveCandidate for it when done.
 func RegisterSweepPingForTest(session, threadID string, st store.Store, asker components.PrefixAsker,
 	model string, msgs []bschemas.ChatMessage, cfgYAML string) error {
+	return RegisterSweepPingWithCtxForTest(context.Background(), session, threadID, st, asker, model, msgs, cfgYAML)
+}
+
+// RegisterSweepPingWithCtxForTest is RegisterSweepPingForTest with the registering ctx exposed: a
+// host's test registers a components.BilledElsewhereCallback on ctx first
+// (components.WithBilledElsewhereCallback), so it stays reachable (context.Value walks up to a
+// parent's value) through the WithBilledElsewhere mark the question's own ctx carries later, down to
+// SweepPingResult.Ctx (#1590).
+func RegisterSweepPingWithCtxForTest(ctx context.Context, session, threadID string, st store.Store,
+	asker components.PrefixAsker, model string, msgs []bschemas.ChatMessage, cfgYAML string) error {
 
 	built, err := newExtractSweep([]byte(cfgYAML))
 	if err != nil {
 		return err
 	}
-	c := &components.Ctx{Ctx: context.Background(), Session: session, Thread: threadID, Store: st,
+	c := &components.Ctx{Ctx: ctx, Session: session, Thread: threadID, Store: st,
 		PrefixAsk: asker, ModelName: model, CtxWindow: 1_000_000, MaxCachedIdx: -1,
 		CanSweepAtPing: func() bool { return true }} // the keeper under test can ping this thread
 	_, err = built.(*ExtractSweep).Offload(&bschemas.BifrostChatRequest{Input: msgs},

@@ -124,6 +124,14 @@ type SweepPingResult struct {
 	// (sweep_kept, sweep_unparseable, sweep_dropped, ...), the lists a request's Report would have
 	// carried. The process-wide totals are in SweepPingCounters().Gates.
 	Gates, Events map[string]int
+	// Ctx is the per-call context the question was dispatched under: the one WithBilledElsewhere
+	// marks (ask, unless cand.warm) and, through it, whatever BilledElsewhereCallback a host
+	// registered upstream with WithBilledElsewhereCallback (context.Value walks up to a parent's
+	// value). nil whenever Substituted is false: no real usage was incurred, so there is nothing a
+	// host could need to book (#1590). The keeper reads nothing else from it; it exists so the
+	// keeper can call components.ReportBilledElsewhereUnbooked if its OWN bookkeeping of this
+	// result panics before it books the usage anywhere.
+	Ctx context.Context
 }
 
 // Process-wide counters, read by the keeper for /stats. Named for what they count, not for who
@@ -713,6 +721,10 @@ func (cand *sweepPingCandidate) ask(cands []sweepCand, collected *components.Rep
 				components.ReportBilledElsewhereUnbooked(ctx, usage)
 			}
 		}()
+	}
+	if res.Substituted {
+		// Only when real usage was incurred: see Ctx's own comment.
+		res.Ctx = ctx
 	}
 	if res.Substituted || in > 0 || out > 0 || br.panicked > 0 {
 		if cand.warm {
