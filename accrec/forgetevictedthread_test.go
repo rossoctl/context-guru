@@ -1,15 +1,75 @@
-package proxy
+package accrec
 
 import (
+	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/log"
+	"go.opentelemetry.io/otel/log/embedded"
+
 	"github.com/rossoctl/accountant"
 	acevents "github.com/rossoctl/accountant/events"
-	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/thread"
 )
+
+// capturingLogger is a minimal OTel log.Logger that keeps every record Emit was called with, so
+// a test can read back what an events.Request call actually carried (here: whether it reported
+// common_prefix).
+type capturingLogger struct {
+	embedded.Logger
+	mu      sync.Mutex
+	records []log.Record
+}
+
+func (l *capturingLogger) Emit(_ context.Context, r log.Record) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.records = append(l.records, r)
+}
+
+func (l *capturingLogger) Enabled(context.Context, log.EnabledParameters) bool { return true }
+
+func (l *capturingLogger) all() []log.Record {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]log.Record(nil), l.records...)
+}
+
+func attr(r log.Record, key string) (attribute.Value, bool) {
+	var v attribute.Value
+	found := false
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		if string(kv.Key) == key {
+			v, found = kv.Value, true
+			return false
+		}
+		return true
+	})
+	return v, found
+}
+
+func newTestEmitter(t *testing.T) (*acevents.Emitter, *capturingLogger) {
+	t.Helper()
+	logger := &capturingLogger{}
+	hasher, err := acevents.NewHasher(make([]byte, 32), "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	em, err := acevents.New(logger, hasher, producer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em.Close)
+	return em, logger
+}
 
 // forwardedBody builds a minimal forwarded accountant.Body, one message per text. NewBody hashes
 // each message position cumulatively, so two bodies whose leading messages are byte-identical
@@ -39,11 +99,12 @@ func commonPrefixBytes(t *testing.T, logger *capturingLogger) (int, bool) {
 }
 
 // TestForgetEvictedThreadTranslatesTheTrackersScopeAndPrimaryID pins the translation
-// forgetEvictedThread must do before it calls Emitter.ForgetThread (#1827 review, round 1):
-// WithOnEvict's scope is ResolveSession's joined tenant+"\x00"+session, never the plain session
-// events.Request keys Meta.Session on, and the tracker's primary thread id ("") is events's
-// "main" (accrec.ThreadID), not "". Calling the callback with the UNTRANSLATED values it would
-// have carried before this fix (the joined scope, the raw "") must leave the real key alone.
+// ForgetEvictedThread must do before it calls Emitter.ForgetThread (context-guru#1827 review,
+// round 1): WithOnEvict's scope is ResolveSession's joined tenant+"\x00"+session, never the plain
+// session events.Request keys Meta.Session on, and the tracker's primary thread id ("") is
+// events's "main" (ThreadID), not "". Calling the callback with the UNTRANSLATED values it would
+// have carried before the round-1 fix (the joined scope, the raw "") must leave the real key
+// alone.
 func TestForgetEvictedThreadTranslatesTheTrackersScopeAndPrimaryID(t *testing.T) {
 	em, logger := newTestEmitter(t)
 	const tenant, session = "acme", "s1"
@@ -75,37 +136,37 @@ func TestForgetEvictedThreadTranslatesTheTrackersScopeAndPrimaryID(t *testing.T)
 		t.Fatal("test setup: the untranslated scope must not have forgotten the thread")
 	}
 	seed("t1") // remembered above became the new previous body; reseed for the real check
-	forgetEvictedThread(em)(scope, "t1")
+	ForgetEvictedThread(em)(scope, "t1")
 	if remembered("t1") {
-		t.Fatal("forgetEvictedThread did not split the scope: common_prefix still reports stale state")
+		t.Fatal("ForgetEvictedThread did not split the scope: common_prefix still reports stale state")
 	}
 
 	// The primary thread id ("") is events's "main" (round 1 finding 2): the untranslated id must
 	// be a no-op too.
-	mainID := accrec.ThreadID(thread.Primary)
+	mainID := ThreadID(thread.Primary)
 	seed(mainID)
 	em.ForgetThread(scope, thread.Primary)
 	if !remembered(mainID) {
 		t.Fatal("test setup: the untranslated primary id must not have forgotten the thread")
 	}
 	seed(mainID)
-	forgetEvictedThread(em)(scope, thread.Primary)
+	ForgetEvictedThread(em)(scope, thread.Primary)
 	if remembered(mainID) {
-		t.Fatal("forgetEvictedThread did not translate the primary id: common_prefix still reports stale state")
+		t.Fatal("ForgetEvictedThread did not translate the primary id: common_prefix still reports stale state")
 	}
 }
 
-// TestForgetEvictedThreadEndToEnd drives the real seam a host wires (#1827 review, round 1,
-// finding 3): a thread.Tracker built with WithOnEvict(forgetEvictedThread(em)), resolved through
-// ResolveSession with a real tenant, evicting for real -- not the callback alone with hand-picked
-// arguments. The primary thread (the session's first, thread.Primary) is the one that gets
-// evicted here: it is the oldest once enough other threads of the same session follow it, and it
-// is the common case (events.Thread.ID "main") the round-1 reviews' finding 2 named.
+// TestForgetEvictedThreadEndToEnd drives the real seam a host wires (context-guru#1827 review,
+// round 1, finding 3): a thread.Tracker built with WithOnEvict(ForgetEvictedThread(em)), resolved
+// through ResolveSession with a real tenant, evicting for real -- not the callback alone with
+// hand-picked arguments. The primary thread (the session's first, thread.Primary) is the one that
+// gets evicted here: it is the oldest once enough other threads of the same session follow it,
+// and it is the common case (events.Thread.ID "main") the round-1 reviews' finding 2 named.
 func TestForgetEvictedThreadEndToEnd(t *testing.T) {
 	em, logger := newTestEmitter(t)
 	const tenant, session = "acme", "s1"
 
-	tr := thread.New(thread.WithOnEvict(forgetEvictedThread(em)))
+	tr := thread.New(thread.WithOnEvict(ForgetEvictedThread(em)))
 	toolLess := func(text string) []byte {
 		return []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":[{"type":"text","text":%q}]}]}`, text))
 	}
@@ -115,7 +176,7 @@ func TestForgetEvictedThreadEndToEnd(t *testing.T) {
 		t.Fatalf("precondition: want the primary thread, got %q, err %v", primary.ID, err)
 	}
 
-	mainID := accrec.ThreadID(thread.Primary) // "main": what events.Request's Thread.ID actually carries
+	mainID := ThreadID(thread.Primary) // "main": what events.Request's Thread.ID actually carries
 	meta := accountant.RequestMeta{RequestID: "r1", Session: session, At: time.Now()}
 	em.Request(acevents.Request{Meta: meta, Thread: accountant.Thread{ID: mainID}, Forwarded: forwardedBody("m1")})
 	meta.RequestID = "r2"
@@ -139,8 +200,9 @@ func TestForgetEvictedThreadEndToEnd(t *testing.T) {
 	}
 }
 
-// TestForgetEvictedThreadIsNilSafe matches every other call site's nil-guard (proxy/eventsemit.go,
-// proxy/clientsignal.go): events export off (Options.Events == nil) must not panic on an eviction.
+// TestForgetEvictedThreadIsNilSafe matches every nil-guarded Events call site in every host
+// (context-guru's proxy/eventsemit.go, proxy/clientsignal.go; Cortex's contextguru plugin):
+// events export off (a nil Emitter) must not panic on an eviction.
 func TestForgetEvictedThreadIsNilSafe(t *testing.T) {
-	forgetEvictedThread(nil)("acme\x00s1", "t1")
+	ForgetEvictedThread(nil)("acme\x00s1", "t1")
 }
