@@ -23,13 +23,21 @@ import (
 // unique name, and the search tool, and asks for the deferred tool. It passes only when the
 // response holds a tool_search_tool_result that loads that tool, followed by a call to it.
 //
+// Behaviour is not billing. accrec.BilledBody assumes a provider bills nothing for a definition it
+// deferred (context-guru#1653 is what happens when that assumption is wrong for a provider or
+// route the behavioural check alone would have passed). So a behavioural Pass is confirmed once
+// more (confirmBilling): the same probe is sent again with defer_loading stripped from the probe
+// tool, billing it the ordinary way, and the two calls' usage.input_tokens are compared. The
+// verdict is Pass only when the provider billed less with the tool deferred.
+//
 // Every probe carries a unique nonce, in the tool name and in the prompt: our gateway returns a
 // stored response for a byte-identical request, and a replayed answer would prove nothing.
 //
 // The verdict is kept per upstream URL + model + route, for ProbeTTL, and is dropped after any 4xx
 // on a request we changed (Forget). Probes run in the background, never on the request path; until
 // a probe passes, nothing is deferred for that key. A probe spends the caller's credential: about
-// 1,000 input and 100 output tokens, under $0.01 on every Claude model.
+// 1,000 input and 100 output tokens on the behavioural call, under $0.01 on every Claude model; a
+// behavioural Pass spends about as much again on the billing confirmation.
 
 // PurposeProbe is the dispatch purpose of a probe.
 const PurposeProbe = "tooldefer.probe"
@@ -288,12 +296,9 @@ func runProbe(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path
 	if path == "" {
 		path = "/v1/messages"
 	}
-	hdr := http.Header{"Content-Type": {"application/json"}, "Anthropic-Version": {"2023-06-01"}}
-	if beta != "" {
-		hdr.Set("Anthropic-Beta", beta)
-	}
+	body := build(model, nonce)
 	resp, err := d.Do(ctx, dispatch.Request{Purpose: PurposeProbe, Ref: ref, Provider: bschemas.Anthropic,
-		Method: http.MethodPost, Path: path, Header: hdr, Body: build(model, nonce)})
+		Method: http.MethodPost, Path: path, Header: probeHeader(beta), Body: body})
 	if err != nil {
 		return Unknown, err
 	}
@@ -313,7 +318,66 @@ func runProbe(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path
 	if gjson.GetBytes(resp.Body, "stop_reason").String() == "pause_turn" {
 		return Unknown, errStatus(resp.Status) // the API paused a long server-tool turn: no answer yet
 	}
-	return read(resp.Body, nonce), nil
+	if v := read(resp.Body, nonce); v != Pass {
+		return v, nil
+	}
+	return confirmBilling(ctx, d, ref, path, beta, body, resp.Body)
+}
+
+// probeHeader is the header of every probe call, behavioural or billing-confirming.
+func probeHeader(beta string) http.Header {
+	hdr := http.Header{"Content-Type": {"application/json"}, "Anthropic-Version": {"2023-06-01"}}
+	if beta != "" {
+		hdr.Set("Anthropic-Beta", beta)
+	}
+	return hdr
+}
+
+// minBillingDelta is the smallest usage.input_tokens gap that counts as the provider billing less
+// for the deferred probe tool than for the same tool loaded. The probe tool's own definition is a
+// few dozen tokens; a gap near zero is noise, not a confirmed exemption.
+const minBillingDelta = 5
+
+// inputTokens reads usage.input_tokens from a provider response. ok is false when the response
+// carries no usage object at all (a malformed response, or a test fixture), not when it is 0.
+func inputTokens(resp []byte) (tokens int64, ok bool) {
+	r := gjson.GetBytes(resp, "usage.input_tokens")
+	return r.Int(), r.Exists()
+}
+
+// confirmBilling re-sends deferredBody with the probe tool's defer_loading mark stripped, so the
+// provider bills its definition the ordinary way, and compares usage.input_tokens against
+// deferredResp (the behavioural call that already passed). Pass only when the provider billed
+// fewer input tokens with the tool deferred, by at least minBillingDelta: accrec.BilledBody must
+// not assume a billing exemption the provider does not actually give (context-guru#1653). Unknown
+// on a transport error, so the behavioural Pass is retried later rather than cached as a Fail. A
+// response with no usage object (on either call) cannot confirm or deny anything: it keeps the
+// behavioural Pass, the same as before this check existed.
+func confirmBilling(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path, beta string, deferredBody, deferredResp []byte) (Verdict, error) {
+	deferredTokens, ok := inputTokens(deferredResp)
+	if !ok {
+		return Pass, nil
+	}
+	loadedBody, err := sjson.DeleteBytes(deferredBody, "tools.1.defer_loading")
+	if err != nil {
+		return Fail, nil
+	}
+	resp, err := d.Do(ctx, dispatch.Request{Purpose: PurposeProbe, Ref: ref, Provider: bschemas.Anthropic,
+		Method: http.MethodPost, Path: path, Header: probeHeader(beta), Body: loadedBody})
+	if err != nil {
+		return Unknown, err
+	}
+	if resp.Status != http.StatusOK {
+		return Fail, nil
+	}
+	loadedTokens, ok := inputTokens(resp.Body)
+	if !ok {
+		return Pass, nil
+	}
+	if loadedTokens < deferredTokens+minBillingDelta {
+		return Fail, nil
+	}
+	return Pass, nil
 }
 
 // AuthBetas is the auth-related part of a client's anthropic-beta values: the oauth-* betas, comma

@@ -18,6 +18,7 @@ import (
 	"github.com/rossoctl/context-guru/internal/testutil/testdb"
 	"github.com/rossoctl/context-guru/internal/tokens"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // ── probe ────────────────────────────────────────────────────────────────
@@ -80,16 +81,60 @@ func TestProbeVerdicts(t *testing.T) {
 	}
 }
 
-// Every probe is unique: the gateway replays a stored answer for a byte-identical request.
+// Every probe is unique: the gateway replays a stored answer for a byte-identical request. good's
+// response carries no usage object, so confirmBilling has nothing to confirm against and makes no
+// second call (TestProbeConfirmsBilling covers the second call this test does not trigger).
 func TestProbeCarriesANonce(t *testing.T) {
 	d := &fakeD{status: 200, resp: good}
 	RunProbe(context.Background(), d, "r", "", "claude-x")
 	RunProbe(context.Background(), d, "r", "", "claude-x")
+	if len(d.bodies) != 2 {
+		t.Fatalf("bodies = %d, want 2 (no usage to confirm billing against)", len(d.bodies))
+	}
 	if string(d.bodies[0]) == string(d.bodies[1]) {
 		t.Fatal("two probes sent identical bytes")
 	}
 	if !gjson.GetBytes(d.bodies[0], "tools.1.defer_loading").Bool() || gjson.GetBytes(d.bodies[0], "tools.2.type").String() != SearchType {
 		t.Fatalf("probe shape: %s", d.bodies[0])
+	}
+}
+
+// A behavioural Pass is downgraded to Fail when the provider bills about the same whether the
+// probe tool is deferred or loaded: BilledBody's exemption assumption does not hold.
+func TestProbeConfirmsBilling(t *testing.T) {
+	withUsage := func(tokens int64) func([]byte) []byte {
+		return func(body []byte) []byte {
+			resp, _ := sjson.SetBytes(good(body), "usage.input_tokens", tokens)
+			return resp
+		}
+	}
+	for name, tc := range map[string]struct {
+		d    *fakeD
+		want Verdict
+	}{
+		"provider bills less deferred":       {&fakeD{status: 200, resp: seqResp(withUsage(1000), withUsage(1040))}, Pass},
+		"provider bills the same either way": {&fakeD{status: 200, resp: seqResp(withUsage(1000), withUsage(1001))}, Fail},
+		"provider bills MORE deferred (should not happen, still no exemption)": {
+			&fakeD{status: 200, resp: seqResp(withUsage(1000), withUsage(998))}, Fail},
+		"no usage on either call keeps the behavioural pass": {&fakeD{status: 200, resp: good}, Pass},
+	} {
+		v, err := RunProbe(context.Background(), tc.d, "r", "", "claude-sonnet-5-5")
+		if v != tc.want || err != nil {
+			t.Errorf("%s: v=%v err=%v, want %v", name, v, err, tc.want)
+		}
+	}
+}
+
+// seqResp answers the behavioural call with first, and every later call (the billing confirm) with
+// rest.
+func seqResp(first func([]byte) []byte, rest func([]byte) []byte) func([]byte) []byte {
+	n := 0
+	return func(body []byte) []byte {
+		n++
+		if n == 1 {
+			return first(body)
+		}
+		return rest(body)
 	}
 }
 
