@@ -45,3 +45,11 @@ func Observing(mode components.Mode, bypassed bool) bool {
 func Enforcing(mode components.Mode, bypassed bool) bool {
 	return mode != components.ModeObserve && !bypassed
 }
+
+// BilledTokens is the provider-billed input of one response: fresh input, cache read and cache
+// write. Output is excluded, because Fin.Billed (and the accountant figures it feeds) prices what
+// the provider charged to READ this turn's prompt, not what it charged to write the reply.
+// Every host sums the same three tiers the same way, so this is the one place that sum is made.
+func BilledTokens(freshInput, cacheRead, cacheWrite int64) int64 {
+	return freshInput + cacheRead + cacheWrite
+}

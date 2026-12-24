@@ -62,6 +62,23 @@ func TestObservingAndEnforcing(t *testing.T) {
 	}
 }
 
+func TestBilledTokens(t *testing.T) {
+	for _, c := range []struct {
+		name                                 string
+		fresh, cacheRead, cacheWrite, output int64
+		want                                 int64
+	}{
+		{"all zero", 0, 0, 0, 0, 0},
+		{"fresh only", 100, 0, 0, 0, 100},
+		{"fresh, cache read and cache write sum", 100, 20, 5, 0, 125},
+		{"output is excluded", 100, 20, 5, 9000, 125},
+	} {
+		if got := BilledTokens(c.fresh, c.cacheRead, c.cacheWrite); got != c.want {
+			t.Errorf("%s: BilledTokens(%d, %d, %d) = %d, want %d", c.name, c.fresh, c.cacheRead, c.cacheWrite, got, c.want)
+		}
+	}
+}
+
 type fakePricer map[string]modelinfo.Price
 
 func (f fakePricer) Price(_ context.Context, m string) (modelinfo.Price, bool) {
