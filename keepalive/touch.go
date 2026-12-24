@@ -116,8 +116,15 @@ type TouchInput struct {
 // pieces that are genuinely its own: credential custody, the audit-sink rule, the client-ended
 // check, the credential id and the Hold dispatch.
 func (k *Keeper) Touch(in TouchInput) *PlanInForce {
-	touchWarnOnce.Do(func() { hostcheck.Warn("keepalive.TouchInput", in.Check()) })
 	tracked := Tracked(in.Key.Session, in.Body, in.StartedAt, in.Status)
+	// The live WARN samples one TouchInput per process, so it must be one a correctly-wired host
+	// fills in full: a request the ended check, the kill switch or a provider refusal would have
+	// skipped anyway is not evidence of a missing field, only of a request shape Required never
+	// claimed to cover (#1818 round 2). Tracked && UsageOK is the same gate the campaign score
+	// already uses for exactly this reason.
+	if tracked && in.UsageOK {
+		touchWarnOnce.Do(func() { hostcheck.Warn("keepalive.TouchInput", in.Check()) })
+	}
 	pol := in.Account
 	applied := ""
 	open := in.Open

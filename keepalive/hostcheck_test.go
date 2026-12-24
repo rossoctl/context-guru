@@ -109,12 +109,12 @@ func TestTouchInputCheckReportsRequiredFieldsOnly(t *testing.T) {
 	}
 	found := false
 	for _, line := range zero {
-		if strings.HasPrefix(line, "MayHold unset:") {
+		if strings.HasPrefix(line, "Store unset:") {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("Check() = %v; want a line starting %q", zero, "MayHold unset:")
+		t.Errorf("Check() = %v; want a line starting %q", zero, "Store unset:")
 	}
 
 	k, _, _ := testKeeper(t)
@@ -122,6 +122,21 @@ func TestTouchInputCheckReportsRequiredFieldsOnly(t *testing.T) {
 	wired.Store = store.NewMemory(store.Options{})
 	if got := wired.Check(); len(got) != 0 {
 		t.Errorf("a fully-wired TouchInput reported %v; want none", got)
+	}
+}
+
+// TestTouchInputCheckNeverFlagsMayHoldFalse pins round 2's fix: MayHold:false is a deliberate,
+// documented choice (#1457, a hosted deployment with no audit sink), not a sign a host forgot to
+// wire the field, so Check must never report it, whatever else is set.
+func TestTouchInputCheckNeverFlagsMayHoldFalse(t *testing.T) {
+	k, _, _ := testKeeper(t)
+	wired := baseTouch(k, nil)
+	wired.Store = store.NewMemory(store.Options{})
+	wired.MayHold = false
+	for _, line := range wired.Check() {
+		if strings.HasPrefix(line, "MayHold unset:") {
+			t.Fatalf("Check() = %v; MayHold:false must never be reported", wired.Check())
+		}
 	}
 }
 

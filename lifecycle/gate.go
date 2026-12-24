@@ -1,6 +1,9 @@
 package lifecycle
 
-import "github.com/rossoctl/context-guru/components"
+import (
+	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/internal/modelinfo"
+)
 
 // Gate values CompactionGate reports.
 const (
@@ -48,9 +51,9 @@ func Enforcing(mode components.Mode, bypassed bool) bool {
 
 // BilledTokens is the provider-billed input of one response: fresh input, cache read and cache
 // write. Output is excluded, because Fin.Billed (and the accountant figures it feeds) prices what
-// the provider charged to READ this turn's prompt, not what it charged to write the reply.
-// The request path sums the same three tiers the same way, through this one function; dash's own
-// prefix-token reads (FactsOf, loadLast) call it too, so the formula has one definition.
+// the provider charged to READ this turn's prompt, not what it charged to write the reply. It is
+// modelinfo.PromptTokens under its own name, for a caller of lifecycle that has no reason to know
+// a price-tier package exists; dash's own prefix-token reads (FactsOf, loadLast) call it too.
 func BilledTokens(freshInput, cacheRead, cacheWrite int64) int64 {
-	return freshInput + cacheRead + cacheWrite
+	return modelinfo.PromptTokens(freshInput, cacheRead, cacheWrite)
 }

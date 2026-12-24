@@ -90,7 +90,14 @@ naming every unset Required field. This library does that once per process:
   This one is live: a host missing a Required field of `Pre` or `Fin` sees the WARN.
 - `keepalive.Keeper.Touch`, for `TouchInput`, guarded by its own `sync.Once` (#1818, the same
   pattern as `Pre`/`Fin`: `TouchInput` is rebuilt fresh every request, but a host's wiring of it
-  does not change request to request). This one is live too.
+  does not change request to request). This one is live too, and it checks the first `Tracked`,
+  `UsageOK` call only: a request `Touch`'s own ended/kill-switch/provider gates would skip anyway
+  cannot stand in for a wiring check, and `MayHold` is Optional (a deliberate `false` is a
+  documented choice, #1457), not Required, so the WARN never flags it. Unlike `Options`' WARN in
+  `Start`, this one does not wait for the `CONTEXT_GURU_KEEPALIVE` kill switch: a wiring gap is
+  worth a host knowing about even while keep-alive itself is off, and the Required fields it
+  checks (`StartedAt`, `Body`, `Provider`, `Status`, `Usage`, `Store`, `Account`, `CauseOf`,
+  `OneHourTier`, `Resolve`) are not kill-switch-specific.
 - `keepalive.Keeper.Start`, for `Options`, after the `CONTEXT_GURU_KEEPALIVE` kill-switch check (no
   WARN, like no sweep, when the switch is off). **This one cannot fire in practice today:**
   `Options.Dispatcher` is the only Required field `Options` has, and `keepalive.New` already panics

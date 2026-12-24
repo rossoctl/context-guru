@@ -2,10 +2,13 @@ package keepalive
 
 import (
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/store"
 )
 
 // touchCalls counts, in order, which of Touch's host hooks fired, so a test can assert both
@@ -182,5 +185,58 @@ func TestTouchNeverCallsCredWhenNothingWillBeHeld(t *testing.T) {
 		if c == "cred" {
 			t.Error("Touch called Cred for a request nothing will hold")
 		}
+	}
+}
+
+// TestTouchWarnSkipsAnUntrackedFirstCall pins round 2's fix: the live, once-per-process
+// TouchInput.Check() WARN must not fire from the first call that happens to reach Touch, if that
+// call is not Tracked (here: no session, no body) -- a request the Ended/MayHold/kill-switch
+// gates would have skipped anyway is not evidence a host left a field unset, only a request shape
+// Required fields never claimed to cover. touchWarnOnce is reset first: an earlier test of this
+// package may already have spent it.
+func TestTouchWarnSkipsAnUntrackedFirstCall(t *testing.T) {
+	touchWarnOnce = sync.Once{}
+	buf := captureLog(t)
+	k, _, _ := testKeeper(t)
+
+	k.Touch(TouchInput{}) // untracked: no Session, no Body, zero StartedAt -- every Required field also unset
+	if got := buf.String(); got != "" {
+		t.Fatalf("Touch WARNed on an untracked call; log = %q", got)
+	}
+
+	wired := baseTouch(k, nil)
+	wired.Store = store.NewMemory(store.Options{})
+	k.Touch(wired) // tracked and UsageOK: the WARN's first real chance to fire
+	if got := buf.String(); got != "" {
+		t.Errorf("a fully-wired, tracked Touch call WARNed; log = %q", got)
+	}
+}
+
+// TestTouchWarnFiresOnceForATrackedUsageOKCallMissingAField is the same gate from the other
+// side: a tracked, UsageOK call that is missing a Required field (Store, here) must WARN exactly
+// once, and MayHold:false must never appear in that WARN -- it is a documented choice (#1457),
+// not a gap.
+func TestTouchWarnFiresOnceForATrackedUsageOKCallMissingAField(t *testing.T) {
+	touchWarnOnce = sync.Once{}
+	buf := captureLog(t)
+	k, _, _ := testKeeper(t)
+
+	in := baseTouch(k, nil)
+	in.MayHold = false // a deliberate, documented choice -- must never be reported
+	// Store left unset on purpose: the one Required field this call is missing.
+	k.Touch(in)
+	first := buf.String()
+	if !strings.Contains(first, "keepalive.TouchInput") || !strings.Contains(first, "Store unset:") {
+		t.Fatalf("Touch did not WARN about its missing Required field; log = %q", first)
+	}
+	if strings.Contains(first, "MayHold unset:") {
+		t.Errorf("Touch WARNed about MayHold, a deliberate false; log = %q", first)
+	}
+
+	wired := baseTouch(k, nil)
+	wired.Store = store.NewMemory(store.Options{})
+	k.Touch(wired) // a second tracked, UsageOK call must not log again: the sync.Once already fired
+	if second := buf.String(); second != first {
+		t.Errorf("a second Touch call logged again: got %q, want no change from %q", second, first)
 	}
 }

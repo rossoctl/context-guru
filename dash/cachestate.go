@@ -296,6 +296,8 @@ func cacheTTLQuery(f Filter) (string, []any) {
 func cacheThreadsQuery(f Filter) (string, []any) {
 	cond, args := withKeepAlive(f).where()
 	const agent = "r.keepalive = 0"
+	// r.fresh_input + r.cache_read + r.cache_write is lifecycle.BilledTokens' formula, by hand:
+	// SQL cannot call a Go function, so this sum and the Go one must be kept in agreement by eye.
 	return `SELECT r.thread_id,
 		MAX(CASE WHEN r.status BETWEEN 200 AND 299 AND r.cache_read + r.cache_write > 0 THEN r.ts END),
 		r.upstream_ms, r.model, r.provider, r.fresh_input + r.cache_read + r.cache_write,
