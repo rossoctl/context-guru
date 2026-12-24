@@ -1,6 +1,10 @@
 package components
 
-import "context"
+import (
+	"context"
+	"fmt"
+	"log/slog"
+)
 
 // The "billed elsewhere" mark (rossoctl/cortex#2199).
 //
@@ -15,14 +19,22 @@ import "context"
 //  2. The library sets the mark BEFORE the call, when it does not yet know the result.
 //  3. The keeper books a marked call on a ping row only when the call replaces the ping. A marked call
 //     that does not replace the ping (a summary that does not commit, a sweep question that touches no
-//     cache) is booked nowhere (#1590).
+//     cache, or a panic that skips the usual booking) is never booked on a ping row (#1590). The
+//     library's own deferred ledger (deferUsage/deferDetailOnly) still queues most of these for a later
+//     real request, but a host that cannot read that ledger — the reason this mark exists at all — has
+//     no other record of them. A host that needs that usage registers a BilledElsewhereCallback with
+//     WithBilledElsewhereCallback before passing ctx into the library; the library calls it via
+//     ReportBilledElsewhereUnbooked at each of these points, so the host can book the call once, itself.
 //  4. An ordinary keep-alive ping carries no mark. Its dispatch states Purpose keepalive.ping
 //     (dispatch.Request.Purpose). The host must skip that purpose too.
 //
-// The library does not read the mark. The context-guru proxy does not meter its dispatcher, so it never
-// does. A call that no keeper ping row carries (the warm question, the summary a turn commissions) never
-// gets the mark. The deferred replay is a record, but a host may not read it. For such a host, the meter
-// is the only record of those calls.
+// The library does not read the mark itself, except that one call site (askOneBatch) also reads it to
+// decide whether a panicked batch's usage is worth reporting at all. Finding a registered
+// BilledElsewhereCallback is a separate lookup, by its own context key. The context-guru proxy does
+// not meter its dispatcher, so it registers no callback, and ReportBilledElsewhereUnbooked is then a
+// no-op for it. A call that no keeper ping row carries (the warm question, the summary a turn
+// commissions) never gets the mark. For a host without a callback, the deferred ledger or the meter is
+// the only record of these calls, and the meter alone for a host that cannot read that ledger.
 
 type billedElsewhereKey struct{}
 
@@ -37,4 +49,43 @@ func WithBilledElsewhere(ctx context.Context) context.Context {
 func BilledElsewhere(ctx context.Context) bool {
 	v, _ := ctx.Value(billedElsewhereKey{}).(bool)
 	return v
+}
+
+// BilledElsewhereCallback is a host's answer to ReportBilledElsewhereUnbooked: book usage for a call
+// the host already skipped (because it carried WithBilledElsewhere), now that the library has found
+// that no record of its own ends up booking that call either.
+type BilledElsewhereCallback func(ctx context.Context, usage PrefixUsage)
+
+type billedElsewhereCallbackKey struct{}
+
+// WithBilledElsewhereCallback registers cb on ctx, in addition to whatever WithBilledElsewhere marks
+// elsewhere on ctx later. A host that meters its own dispatcher calls this once, before passing ctx
+// into the library, so cb stays reachable through every WithBilledElsewhere call the library makes
+// downstream (a context.Value lookup walks up to a parent's value). The context-guru proxy registers
+// no callback, so ReportBilledElsewhereUnbooked is a no-op for it.
+func WithBilledElsewhereCallback(ctx context.Context, cb BilledElsewhereCallback) context.Context {
+	return context.WithValue(ctx, billedElsewhereCallbackKey{}, cb)
+}
+
+// ReportBilledElsewhereUnbooked tells the callback registered by WithBilledElsewhereCallback, if any,
+// that a call made under ctx was marked WithBilledElsewhere and did not end up booked on a ping row
+// (#1590): a summary substitute or sweep question that did not commit or touch cache, or a panic that
+// skipped the usual booking. The library's own deferred ledger may still carry some of these for a
+// later real request; a host registers a callback precisely because it cannot read that ledger, so
+// this reports on every such call regardless. usage is what that call actually cost. A no-op when ctx
+// carries no callback. Several call sites call this from inside their own panic recover, including one
+// (callReportingPanicUnbooked) that then re-panics — a host callback that itself panics must not turn
+// that into a second, different crash, so this recovers it and logs rather than propagating it.
+func ReportBilledElsewhereUnbooked(ctx context.Context, usage PrefixUsage) {
+	cb, ok := ctx.Value(billedElsewhereCallbackKey{}).(BilledElsewhereCallback)
+	if !ok || cb == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("cg.billed_elsewhere.callback_panic: recovered; the call's own outcome stands",
+				"panic", fmt.Sprint(r))
+		}
+	}()
+	cb(ctx, usage)
 }

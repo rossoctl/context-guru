@@ -352,7 +352,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 	ctx = components.WithBilledElsewhere(ctx)
 	atomic.AddInt64(&cacheAwareCalls, 1)
 	callStart := time.Now()
-	out, err := call(ctx)
+	out, err := callReportingPanicUnbooked(ctx, call, callSink)
 	callMs := float64(time.Since(callStart).Milliseconds())
 	// READ BEFORE the error check: a call that timed out may still have been billed for its input.
 	//
@@ -370,6 +370,26 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		FreshInput: int(in), Output: int(outTok), CacheWrite: int(cw), CacheRead: int(cr),
 		CacheWrite1h: int(callSink.CacheWrite1h()), Header: callSink.Header()}
 	recordCacheAwareCacheTokens(callSink)
+	// GAP 1 (#1590). A real call that does not end up committed is booked nowhere a metering host
+	// can read: the keeper only books a COMMITTED call on the ping row it replaces, and the host
+	// already skipped its own booking (ctx carries WithBilledElsewhere). deferUsage below still
+	// queues this call on the library's own deferred ledger, but issue #1590 names a host that
+	// cannot read that ledger, so report on EVERY not-committed outcome of a made call (error,
+	// empty reply, truncated reply, or a commit refused by a race) — matching how the sweep side
+	// treats the same shape of gap (extract_sweep_ping.go), not only the narrowest one. A call that
+	// never reached the provider (res all zero) reports nothing, since there is nothing to book.
+	defer func() {
+		if res.Committed {
+			return
+		}
+		if res.FreshInput == 0 && res.Output == 0 && res.CacheRead == 0 && res.CacheWrite == 0 {
+			return
+		}
+		components.ReportBilledElsewhereUnbooked(ctx, components.PrefixUsage{
+			CacheRead: res.CacheRead, CacheWrite: res.CacheWrite, CacheWrite1h: res.CacheWrite1h,
+			Fresh: res.FreshInput, Output: res.Output,
+		})
+	}()
 	// Gated on the same erase check commitAsyncSummary uses below: an erased session gets neither
 	// the committed detail row nor the deferred usage one (#1801 review, finding 3).
 	defer func() {
@@ -399,4 +419,32 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen)
 	res.Committed = atomic.LoadInt64(&cacheAwareAsyncCommitted) != committedBefore
 	return res
+}
+
+// callReportingPanicUnbooked runs call(ctx) and, if it panics, reports whatever usage callSink
+// already recorded for this call (zero for a panic before the provider answered, partial for one
+// that panicked after recording a reply) via components.ReportBilledElsewhereUnbooked before
+// re-raising the panic unchanged (#1590 gap 2).
+//
+// ctx already carries components.WithBilledElsewhere by the time this runs, so a host that meters
+// its dispatcher has already skipped booking this call, counting on the keeper to book it on the
+// ping row it replaces. A panic here skips that booking entirely: the defer that would otherwise
+// run deferUsage/deferDetailOnly is registered by a statement AFTER call(ctx) in commissionSync, so
+// Go never registers it when the panic happens during the call itself. There is no recover()
+// anywhere else in this call chain (fireSummarySubstitute, Keeper.fire, Options.Go all propagate a
+// panic to the process), so this does not change crash semantics — it only reports the usage
+// before the same crash happens.
+func callReportingPanicUnbooked(ctx context.Context, call summaryCaller, callSink *cheapmodel.Sink) (out string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			_, in, outTok := callSink.Totals()
+			cw, cr := callSink.CacheTotals()
+			components.ReportBilledElsewhereUnbooked(ctx, components.PrefixUsage{
+				CacheRead: int(cr), CacheWrite: int(cw), CacheWrite1h: int(callSink.CacheWrite1h()),
+				Fresh: int(in), Output: int(outTok),
+			})
+			panic(r)
+		}
+	}()
+	return call(ctx)
 }

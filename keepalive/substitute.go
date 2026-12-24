@@ -565,8 +565,26 @@ func (k *Keeper) askSweep(j *pingJob) (substituted bool) {
 	}
 	u := Usage{FreshInput: int64(res.FreshInput), CacheRead: int64(res.CacheRead),
 		CacheWrite: int64(res.CacheWrite), Output: int64(res.Output), CacheWrite1h: int64(res.CacheWrite1h)}
+	// The question already spent this usage: res.Ctx carries whatever BilledElsewhereCallback a host
+	// registered upstream (components.WithBilledElsewhereCallback). If anything from here through a
+	// successful recordSubstitutePing panics, the outer recover above still turns this ping into an
+	// ordinary one — but nobody then books THIS usage anywhere (#1590). booked stays false until
+	// recordSubstitutePing returns, so a panic in sweepAnswer, recordSubstitutePing itself, or the
+	// KeepAlivePing it emits, all report here. Nothing to report when it finishes normally (booked
+	// becomes true first), so this is a no-op then, and a no-op throughout for a host with no
+	// registered callback.
+	booked := false
+	defer func() {
+		if !booked && res.Ctx != nil {
+			components.ReportBilledElsewhereUnbooked(res.Ctx, components.PrefixUsage{
+				CacheRead: int(u.CacheRead), CacheWrite: int(u.CacheWrite), CacheWrite1h: int(u.CacheWrite1h),
+				Fresh: int(u.FreshInput), Output: int(u.Output),
+			})
+		}
+	}()
 	answerUSD, answerTok := k.sweepAnswer(*j, res.Model, u)
 	spent := k.recordSubstitutePing(*j, res.Model, u, ms, start, answerUSD, answerTok, res.Header, false)
+	booked = true
 	k.sweepSubstituted.Add(1)
 	// THE guard, as in fire(): a question that wrote more than it read did not match the prefix. The
 	// cache is refreshed by the write, but a repeat would pay the same mismatch, so stop.
