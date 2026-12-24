@@ -23,13 +23,21 @@ import (
 // unique name, and the search tool, and asks for the deferred tool. It passes only when the
 // response holds a tool_search_tool_result that loads that tool, followed by a call to it.
 //
+// Behaviour is not billing. accrec.BilledBody assumes a provider bills nothing for a definition it
+// deferred (context-guru#1653 is what happens when that assumption is wrong for a provider or
+// route the behavioural check alone would have passed). So a behavioural Pass is confirmed once
+// more (confirmBilling): the same probe is sent again with defer_loading stripped from the probe
+// tool, billing it the ordinary way, and the two calls' usage.input_tokens are compared. The
+// verdict is Pass only when the provider billed less with the tool deferred.
+//
 // Every probe carries a unique nonce, in the tool name and in the prompt: our gateway returns a
 // stored response for a byte-identical request, and a replayed answer would prove nothing.
 //
 // The verdict is kept per upstream URL + model + route, for ProbeTTL, and is dropped after any 4xx
 // on a request we changed (Forget). Probes run in the background, never on the request path; until
 // a probe passes, nothing is deferred for that key. A probe spends the caller's credential: about
-// 1,000 input and 100 output tokens, under $0.01 on every Claude model.
+// 1,000 input and 100 output tokens on the behavioural call, under $0.01 on every Claude model; a
+// behavioural Pass spends about as much again on the billing confirmation.
 
 // PurposeProbe is the dispatch purpose of a probe.
 const PurposeProbe = "tooldefer.probe"
@@ -273,47 +281,134 @@ func RunProbe(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path
 // client's auth betas (AuthBetas): a subscription token on direct Anthropic needs the OAuth beta,
 // and without it the probe gets a 401, which is no verdict, so deferral would stay off (#866, N12a).
 func RunProbeBeta(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path, model, beta string) (Verdict, error) {
-	return runProbe(ctx, d, ref, path, model, beta, ProbeBody, ProbeVerdict)
+	return runProbe(ctx, d, ref, path, model, beta, ProbeBody, ProbeVerdict, true)
 }
 
 // RunClientProbeBeta is RunProbeBeta for client-search mode (#898): it checks that the API expands a
 // tool_reference the proxy wrote, for a deferred tool, with no server-side search declared.
+//
+// It does not run confirmBilling: ClientProbeBody's messages script a tool_reference load that
+// assumes the probe tool stayed deferred, and stripping defer_loading from it for the confirm call
+// is an unverified shape change against the real API. Billing confirmation is scoped to the
+// server-search probe (RunProbeBeta) until that shape is checked (context-guru#1653 round 1).
 func RunClientProbeBeta(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path, model, beta string) (Verdict, error) {
-	return runProbe(ctx, d, ref, path, model, beta, ClientProbeBody, ClientProbeVerdict)
+	return runProbe(ctx, d, ref, path, model, beta, ClientProbeBody, ClientProbeVerdict, false)
 }
 
 func runProbe(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path, model, beta string,
-	build func(model, nonce string) []byte, read func(resp []byte, nonce string) Verdict) (Verdict, error) {
+	build func(model, nonce string) []byte, read func(resp []byte, nonce string) Verdict, confirm bool) (Verdict, error) {
 	nonce := Nonce()
 	if path == "" {
 		path = "/v1/messages"
 	}
-	hdr := http.Header{"Content-Type": {"application/json"}, "Anthropic-Version": {"2023-06-01"}}
-	if beta != "" {
-		hdr.Set("Anthropic-Beta", beta)
-	}
+	body := build(model, nonce)
 	resp, err := d.Do(ctx, dispatch.Request{Purpose: PurposeProbe, Ref: ref, Provider: bschemas.Anthropic,
-		Method: http.MethodPost, Path: path, Header: hdr, Body: build(model, nonce)})
+		Method: http.MethodPost, Path: path, Header: probeHeader(beta), Body: body})
 	if err != nil {
 		return Unknown, err
 	}
-	// No verdict for a rate limit, a server error, a credential the gateway refused (401/403), or a
-	// 404/408/409/413: none of them says whether the provider supports deferral.
-	switch resp.Status {
-	case http.StatusTooManyRequests, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
-		http.StatusRequestTimeout, http.StatusConflict, http.StatusRequestEntityTooLarge:
-		return Unknown, errStatus(resp.Status)
-	}
-	if resp.Status >= 500 {
-		return Unknown, errStatus(resp.Status)
-	}
-	if resp.Status != http.StatusOK {
-		return Fail, nil
+	if v, retry, ok := noVerdictStatus(resp.Status); ok {
+		if retry {
+			return v, errStatus(resp.Status)
+		}
+		return v, nil
 	}
 	if gjson.GetBytes(resp.Body, "stop_reason").String() == "pause_turn" {
 		return Unknown, errStatus(resp.Status) // the API paused a long server-tool turn: no answer yet
 	}
-	return read(resp.Body, nonce), nil
+	v := read(resp.Body, nonce)
+	if v != Pass || !confirm {
+		return v, nil
+	}
+	return confirmBilling(ctx, d, ref, path, beta, body, resp.Body)
+}
+
+// noVerdictStatus classifies a non-200 status shared by the behavioural and the billing-confirm
+// call. ok is false for 200 (the caller reads the body). For a true result, retry says whether
+// status must be treated as a transport error -- Unknown, retried soon -- rather than a final
+// Fail: a rate limit, a server error, or a credential the gateway refused (401/403), or a
+// 404/408/409/413, say nothing about deferral support (or about billing). Any other non-200 (a
+// hard 4xx the API itself returned for the request shape) is a Fail with no error.
+func noVerdictStatus(status int) (v Verdict, retry, ok bool) {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusRequestTimeout, http.StatusConflict, http.StatusRequestEntityTooLarge:
+		return Unknown, true, true
+	}
+	if status >= 500 {
+		return Unknown, true, true
+	}
+	if status != http.StatusOK {
+		return Fail, false, true
+	}
+	return Unknown, false, false
+}
+
+// probeHeader is the header of every probe call, behavioural or billing-confirming.
+func probeHeader(beta string) http.Header {
+	hdr := http.Header{"Content-Type": {"application/json"}, "Anthropic-Version": {"2023-06-01"}}
+	if beta != "" {
+		hdr.Set("Anthropic-Beta", beta)
+	}
+	return hdr
+}
+
+// minBillingDelta is the smallest usage.input_tokens gap that counts as the provider billing less
+// for the deferred probe tool than for the same tool loaded. The probe tool's own definition is a
+// few dozen tokens; a gap near zero is noise, not a confirmed exemption.
+const minBillingDelta = 5
+
+// inputTokens reads usage.input_tokens from a provider response. ok is false when the response
+// carries no usage object at all (a malformed response, or a test fixture), not when it is 0.
+func inputTokens(resp []byte) (tokens int64, ok bool) {
+	r := gjson.GetBytes(resp, "usage.input_tokens")
+	return r.Int(), r.Exists()
+}
+
+// confirmBilling re-sends deferredBody with the probe tool's defer_loading mark stripped, so the
+// provider bills its definition the ordinary way, and compares usage.input_tokens against
+// deferredResp (the behavioural call that already passed). Pass only when the provider billed
+// fewer input tokens with the tool deferred, by at least minBillingDelta: accrec.BilledBody must
+// not assume a billing exemption the provider does not actually give (context-guru#1653). A
+// response with no usage object (on either call) cannot confirm or deny anything: it keeps the
+// behavioural Pass, the same as before this check existed. A status that says nothing about
+// deferral support (noVerdictStatus) gives Unknown, the same as the behavioural call, so a rate
+// limit or a server error on this second call is retried later rather than cached as a Fail
+// (round-1 review finding: this used to return Fail for every non-200, including a 429 right
+// after the first call succeeded under the same credential). The confirm body differs from the
+// behavioural one only by the removed defer_loading mark, so reusing its nonce is still safe
+// under the gateway's byte-identical-replay rule.
+func confirmBilling(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path, beta string, deferredBody, deferredResp []byte) (Verdict, error) {
+	deferredTokens, ok := inputTokens(deferredResp)
+	if !ok {
+		return Pass, nil
+	}
+	loadedBody, err := sjson.DeleteBytes(deferredBody, "tools.1.defer_loading")
+	if err != nil {
+		return Fail, nil
+	}
+	resp, err := d.Do(ctx, dispatch.Request{Purpose: PurposeProbe, Ref: ref, Provider: bschemas.Anthropic,
+		Method: http.MethodPost, Path: path, Header: probeHeader(beta), Body: loadedBody})
+	if err != nil {
+		return Unknown, err
+	}
+	if v, retry, ok := noVerdictStatus(resp.Status); ok {
+		if retry {
+			return v, errStatus(resp.Status)
+		}
+		return v, nil
+	}
+	if gjson.GetBytes(resp.Body, "stop_reason").String() == "pause_turn" {
+		return Unknown, errStatus(resp.Status)
+	}
+	loadedTokens, ok := inputTokens(resp.Body)
+	if !ok {
+		return Pass, nil
+	}
+	if loadedTokens < deferredTokens+minBillingDelta {
+		return Fail, nil
+	}
+	return Pass, nil
 }
 
 // AuthBetas is the auth-related part of a client's anthropic-beta values: the oauth-* betas, comma

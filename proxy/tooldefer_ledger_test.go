@@ -37,8 +37,15 @@ func (sseUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	if probe := gjson.GetBytes(b, "tools.1.name").String(); strings.HasPrefix(probe, "cg_probe_") {
 		w.Header().Set("Content-Type", "application/json")
+		// The billing-confirm call (confirmBilling, tooldefer#1653) strips defer_loading and
+		// resends, so it must bill more input tokens than the deferred call, or the probe fails
+		// on billing.
+		tokens := 10
+		if !gjson.GetBytes(b, "tools.1.defer_loading").Bool() {
+			tokens = 40
+		}
 		fmt.Fprintf(w, `{"content":[{"type":"tool_search_tool_result","tool_use_id":"s","content":{"type":"tool_search_tool_search_result","tool_references":[{"type":"tool_reference","tool_name":%q}]}},`+
-			`{"type":"tool_use","id":"t","name":%q,"input":{"code":7}}],"usage":{"input_tokens":10,"output_tokens":5}}`, probe, probe)
+			`{"type":"tool_use","id":"t","name":%q,"input":{"code":7}}],"usage":{"input_tokens":%d,"output_tokens":5}}`, probe, probe, tokens)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

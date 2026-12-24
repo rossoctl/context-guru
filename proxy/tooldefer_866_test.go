@@ -181,8 +181,15 @@ func TestToolDeferProbeSendsTheClientsOAuthBeta(t *testing.T) {
 	resp.Body.Close()
 	mu.Lock()
 	defer mu.Unlock()
-	if len(betas) != 1 || betas[0] != "oauth-2025-04-20" {
-		t.Fatalf("probe betas = %q, want [oauth-2025-04-20]", betas)
+	// A passing behavioural probe makes a second call, to confirm the provider bills less for the
+	// deferred definition (confirmBilling, tooldefer#1653): both calls carry the client's beta.
+	for _, b := range betas {
+		if b != "oauth-2025-04-20" {
+			t.Fatalf("probe betas = %q, want every call to carry [oauth-2025-04-20]", betas)
+		}
+	}
+	if len(betas) != 2 {
+		t.Fatalf("probe betas = %q, want 2 calls (behavioural + billing-confirm)", betas)
 	}
 }
 

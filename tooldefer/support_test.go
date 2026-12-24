@@ -18,12 +18,17 @@ import (
 	"github.com/rossoctl/context-guru/internal/testutil/testdb"
 	"github.com/rossoctl/context-guru/internal/tokens"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // ── probe ────────────────────────────────────────────────────────────────
 
 type fakeD struct {
 	status int
+	// seq, when set, is the status of each call in order (the last entry repeats past its
+	// length); it overrides status. Used to give the billing-confirm call a different status
+	// than the behavioural one.
+	seq    []int
 	resp   func(body []byte) []byte
 	err    error
 	bodies [][]byte
@@ -34,7 +39,15 @@ func (f *fakeD) Do(_ context.Context, r dispatch.Request) (dispatch.Response, er
 	if f.err != nil {
 		return dispatch.Response{}, f.err
 	}
-	return dispatch.Response{Status: f.status, Body: f.resp(r.Body)}, nil
+	status := f.status
+	if len(f.seq) > 0 {
+		i := len(f.bodies) - 1
+		if i >= len(f.seq) {
+			i = len(f.seq) - 1
+		}
+		status = f.seq[i]
+	}
+	return dispatch.Response{Status: status, Body: f.resp(r.Body)}, nil
 }
 func (f *fakeD) Release(dispatch.Ref) {}
 func (f *fakeD) Price(context.Context, string, string, int64) (dispatch.Price, bool) {
@@ -80,16 +93,113 @@ func TestProbeVerdicts(t *testing.T) {
 	}
 }
 
-// Every probe is unique: the gateway replays a stored answer for a byte-identical request.
+// Every probe is unique: the gateway replays a stored answer for a byte-identical request. good's
+// response carries no usage object, so confirmBilling has nothing to confirm against and makes no
+// second call (TestProbeConfirmsBilling covers the second call this test does not trigger).
 func TestProbeCarriesANonce(t *testing.T) {
 	d := &fakeD{status: 200, resp: good}
 	RunProbe(context.Background(), d, "r", "", "claude-x")
 	RunProbe(context.Background(), d, "r", "", "claude-x")
+	if len(d.bodies) != 2 {
+		t.Fatalf("bodies = %d, want 2 (no usage to confirm billing against)", len(d.bodies))
+	}
 	if string(d.bodies[0]) == string(d.bodies[1]) {
 		t.Fatal("two probes sent identical bytes")
 	}
 	if !gjson.GetBytes(d.bodies[0], "tools.1.defer_loading").Bool() || gjson.GetBytes(d.bodies[0], "tools.2.type").String() != SearchType {
 		t.Fatalf("probe shape: %s", d.bodies[0])
+	}
+}
+
+// A behavioural Pass is downgraded to Fail when the provider bills about the same whether the
+// probe tool is deferred or loaded: BilledBody's exemption assumption does not hold.
+func TestProbeConfirmsBilling(t *testing.T) {
+	withUsage := func(tokens int64) func([]byte) []byte {
+		return func(body []byte) []byte {
+			resp, _ := sjson.SetBytes(good(body), "usage.input_tokens", tokens)
+			return resp
+		}
+	}
+	for name, tc := range map[string]struct {
+		d    *fakeD
+		want Verdict
+	}{
+		"provider bills less deferred":       {&fakeD{status: 200, resp: seqResp(withUsage(1000), withUsage(1040))}, Pass},
+		"provider bills the same either way": {&fakeD{status: 200, resp: seqResp(withUsage(1000), withUsage(1001))}, Fail},
+		"provider bills MORE deferred (should not happen, still no exemption)": {
+			&fakeD{status: 200, resp: seqResp(withUsage(1000), withUsage(998))}, Fail},
+		"no usage on either call keeps the behavioural pass": {&fakeD{status: 200, resp: good}, Pass},
+	} {
+		v, err := RunProbe(context.Background(), tc.d, "r", "", "claude-sonnet-5-5")
+		if v != tc.want || err != nil {
+			t.Errorf("%s: v=%v err=%v, want %v", name, v, err, tc.want)
+		}
+	}
+}
+
+// seqResp answers the behavioural call with first, and every later call (the billing confirm) with
+// rest.
+func seqResp(first func([]byte) []byte, rest func([]byte) []byte) func([]byte) []byte {
+	n := 0
+	return func(body []byte) []byte {
+		n++
+		if n == 1 {
+			return first(body)
+		}
+		return rest(body)
+	}
+}
+
+// A rate limit, a server error or a credential problem on the billing-confirm call says nothing
+// about billing, the same as on the behavioural call: it must retry (Unknown), not cache a Fail.
+// Round-1 review finding: confirmBilling used to return Fail for every non-200 on this call,
+// including a 429 right after the behavioural call succeeded under the same credential.
+func TestProbeConfirmBillingTransientStatusRetries(t *testing.T) {
+	withUsage := func(tokens int64) func([]byte) []byte {
+		return func(body []byte) []byte {
+			resp, _ := sjson.SetBytes(good(body), "usage.input_tokens", tokens)
+			return resp
+		}
+	}
+	for name, status := range map[string]int{
+		"429": http.StatusTooManyRequests, "401": http.StatusUnauthorized, "500": http.StatusInternalServerError,
+	} {
+		d := &fakeD{seq: []int{http.StatusOK, status}, resp: withUsage(1000)}
+		v, err := RunProbe(context.Background(), d, "r", "", "claude-sonnet-5-5")
+		if v != Unknown || err == nil {
+			t.Errorf("%s on the confirm call: v=%v err=%v, want Unknown with a transport error", name, v, err)
+		}
+		if len(d.bodies) != 2 {
+			t.Errorf("%s: bodies = %d, want 2 (behavioural + billing-confirm)", name, len(d.bodies))
+		}
+	}
+}
+
+// clientGood answers a client-search probe (ClientProbeBody) the way ClientProbeVerdict reads as
+// a Pass: a direct call to the probe tool, no search round (the scripted messages already loaded
+// it).
+func clientGood(body []byte) []byte {
+	tool := gjson.GetBytes(body, "tools.1.name").String()
+	return []byte(`{"content":[{"type":"tool_use","id":"t1","name":"` + tool + `","input":{"code":7}}]}`)
+}
+
+// The client-search probe (#898) never runs the billing confirm: its scripted messages assume the
+// probe tool stayed deferred, so stripping defer_loading for a second call is an unverified shape
+// change. A behavioural Pass with usage present must still make exactly one call.
+func TestClientProbeNeverConfirmsBilling(t *testing.T) {
+	withUsage := func(tokens int64) func([]byte) []byte {
+		return func(body []byte) []byte {
+			resp, _ := sjson.SetBytes(clientGood(body), "usage.input_tokens", tokens)
+			return resp
+		}
+	}
+	d := &fakeD{status: 200, resp: withUsage(1000)}
+	v, err := RunClientProbeBeta(context.Background(), d, "r", "", "claude-x", "")
+	if v != Pass || err != nil {
+		t.Fatalf("v=%v err=%v, want Pass", v, err)
+	}
+	if len(d.bodies) != 1 {
+		t.Fatalf("bodies = %d, want 1 (the client-search probe never runs the billing confirm)", len(d.bodies))
 	}
 }
 
