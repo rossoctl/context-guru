@@ -537,7 +537,7 @@ func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opt
 	h.keeper.start()
 	// Tool deferral's stored state, loaded before the first request when a config turns it on.
 	h.startToolDefer()
-	h.threads = thread.New()
+	h.threads = thread.New(thread.WithOnEvict(accrec.ForgetEvictedThread(opts.Events)))
 	h.waits = waitcause.New()
 	h.triggers = accrec.NewTriggerState()
 	h.regLim = newAnonLimiter(Limits{RequestsPerMinute: registrationsPerMinute})

@@ -158,11 +158,36 @@ type Tracker struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionState
 	now      func() time.Time
+	onEvict  func(scope, thread string)
+}
+
+// Option configures a Tracker at New.
+type Option func(*Tracker)
+
+// WithOnEvict calls f for each thread the Tracker drops from its own stores: the oldest thread
+// of a session once it holds maxThreadsPerSession, and every thread of a session pruneLocked
+// drops for being silent past staleAfter (or, on the maxSessions wipe, every thread of every
+// session). It is how a host keeps dependent per-thread state (for example
+// accountant/events.Emitter.ForgetThread, which drops the Emitter's common_prefix cache entry for
+// a thread) in step with the Tracker, without the host copying this package's eviction rules.
+//
+// scope is Resolve's own first argument, exactly as the caller passed it: a host that calls
+// ResolveSession, as every embedding host does, gets back the joined tenant+"\x00"+session, not
+// its own plain session id. Pass it through SplitScope first (#1827 review, round 1).
+//
+// f runs while the Tracker holds its own lock, so it must not call back into this Tracker (New's
+// Resolve, in particular) or it deadlocks. It should be cheap and never block.
+func WithOnEvict(f func(scope, thread string)) Option {
+	return func(t *Tracker) { t.onEvict = f }
 }
 
 // New returns an empty tracker.
-func New() *Tracker {
-	return &Tracker{sessions: map[string]*sessionState{}, now: time.Now}
+func New(opts ...Option) *Tracker {
+	t := &Tracker{sessions: map[string]*sessionState{}, now: time.Now}
+	for _, opt := range opts {
+		opt(t)
+	}
+	return t
 }
 
 // ValidHeaderID reports whether an agent-id header value is usable. Empty, over-long, or
@@ -298,7 +323,9 @@ func (t *Tracker) Resolve(scope, agentID string, body []byte, agentCompaction bo
 			}
 		}
 		th = &threadState{id: res.ID}
-		s.add(th)
+		if evicted, ok := s.add(th); ok && t.onEvict != nil {
+			t.onEvict(scope, evicted)
+		}
 	}
 	// Record THIS thread's own tail — the side thread's, when sideParent != nil, never the main
 	// thread's: sideParent is a different *threadState than th, left untouched above.
@@ -507,7 +534,9 @@ func (s *sessionState) find(id string) *threadState {
 	return nil
 }
 
-func (s *sessionState) add(th *threadState) {
+// add appends th, evicting the session's oldest thread first once it already holds
+// maxThreadsPerSession. evicted is that thread's id, and ok is false when nothing was evicted.
+func (s *sessionState) add(th *threadState) (evicted string, ok bool) {
 	if len(s.threads) >= maxThreadsPerSession {
 		oldest := 0
 		for i, o := range s.threads {
@@ -515,21 +544,39 @@ func (s *sessionState) add(th *threadState) {
 				oldest = i
 			}
 		}
+		evicted, ok = s.threads[oldest].id, true
 		s.threads = append(s.threads[:oldest], s.threads[oldest+1:]...)
 	}
 	s.threads = append(s.threads, th)
+	return evicted, ok
 }
 
 // pruneLocked drops sessions silent longer than staleAfter, and empties the map if that frees
-// nothing. Caller holds t.mu.
+// nothing. It reports every thread of every session it drops through t.onEvict, when set. Caller
+// holds t.mu.
 func (t *Tracker) pruneLocked(now time.Time) {
 	for k, s := range t.sessions {
 		if now.Sub(s.last) > staleAfter {
+			t.evictSessionLocked(k, s)
 			delete(t.sessions, k)
 		}
 	}
 	if len(t.sessions) >= maxSessions {
+		for k, s := range t.sessions {
+			t.evictSessionLocked(k, s)
+		}
 		t.sessions = map[string]*sessionState{}
+	}
+}
+
+// evictSessionLocked reports every thread of session k through t.onEvict, when set. No-op
+// otherwise. Caller holds t.mu.
+func (t *Tracker) evictSessionLocked(k string, s *sessionState) {
+	if t.onEvict == nil {
+		return
+	}
+	for _, th := range s.threads {
+		t.onEvict(k, th.id)
 	}
 }
 

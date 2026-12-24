@@ -51,3 +51,14 @@ func (t *Tracker) ResolveSession(tenant, session, agentID string, body []byte, a
 	}()
 	return t.Resolve(tenant+"\x00"+session, agentID, body, agentCompaction), nil
 }
+
+// SplitScope is ResolveSession's own join, in reverse: given a scope WithOnEvict reported for a
+// session ResolveSession was called on, it recovers the tenant and the plain session
+// ResolveSession was given. A host's WithOnEvict callback uses this to key its own per-session
+// state (for example accountant/events.Emitter.ForgetThread, keyed on the plain session) the same
+// way ResolveSession's caller does, without the host re-deriving the join this package already
+// owns (#1827 review, round 1: the un-split scope is not the host's own session id).
+func SplitScope(scope string) (tenant, session string) {
+	tenant, session, _ = strings.Cut(scope, "\x00")
+	return tenant, session
+}

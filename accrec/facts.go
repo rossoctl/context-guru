@@ -5,6 +5,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
@@ -17,6 +18,30 @@ func ThreadID(id string) string {
 		return "main"
 	}
 	return id
+}
+
+// ForgetEvictedThread is thread.WithOnEvict's callback for a host that reports structural
+// events: it tells em (nil when events export is off) that the host dropped a thread from its
+// own thread.Tracker (the per-session bound, a stale-session prune, or the maxSessions wipe), so
+// em drops its own common_prefix cache entry for it (events.Emitter.ForgetThread) too. Without
+// this, a later request that resolves to the SAME thread id (the fingerprint rule can repeat
+// one) would diff against stale state from a thread the host no longer tracks (context-guru#1827).
+//
+// Every host that calls thread.ResolveSession (the proxy and the Cortex contextguru plugin, the
+// only two Resolve callers) gets this one translation right by calling
+// thread.New(thread.WithOnEvict(accrec.ForgetEvictedThread(em))), with no host-side logic to
+// duplicate: scope is WithOnEvict's own first argument, the joined tenant+"\x00"+session
+// ResolveSession built, never the plain session events.Request keys Meta.Session on; thread.
+// SplitScope recovers it. id is similarly the tracker's own thread.Primary ("") for the primary
+// thread; ThreadID gives the "main" events.Request's Thread.ID actually carries for it.
+func ForgetEvictedThread(em *events.Emitter) func(scope, id string) {
+	return func(scope, id string) {
+		if em == nil {
+			return
+		}
+		_, session := thread.SplitScope(scope)
+		em.ForgetThread(session, ThreadID(id))
+	}
 }
 
 // PingLookup reads the ping facts a thread's next request takes. A nil store has none.
