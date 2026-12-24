@@ -1003,3 +1003,89 @@ func TestAResumeByANewerClaudeCodeKeepsTheMainThread(t *testing.T) {
 		t.Error("a content change on a message with output_config did not change the fingerprint")
 	}
 }
+
+// evictLog is a WithOnEvict recorder: each call appends the (session, thread) pair it got.
+type evictLog struct{ got []string }
+
+func (l *evictLog) record(session, thread string) { l.got = append(l.got, session+"/"+thread) }
+
+func TestOnEvictFiresWhenASessionsThreadsOverflow(t *testing.T) {
+	var log evictLog
+	tr := New(WithOnEvict(log.record))
+	at := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	tr.now = func() time.Time { at = at.Add(time.Second); return at }
+
+	var firstID string
+	for i := 0; i < maxThreadsPerSession; i++ {
+		res := tr.Resolve("s1", "", conv(fmt.Sprint("aux ", i)), false)
+		if i == 0 {
+			firstID = res.ID
+		}
+	}
+	if len(log.got) != 0 {
+		t.Fatalf("got %d evictions before the bound, want 0: %v", len(log.got), log.got)
+	}
+
+	// The session's OLDEST thread (its first request, "aux 0") goes to make room for the next one.
+	tr.Resolve("s1", "", conv(fmt.Sprint("aux ", maxThreadsPerSession)), false)
+	if len(log.got) != 1 {
+		t.Fatalf("got %d evictions past the bound, want 1: %v", len(log.got), log.got)
+	}
+	if want := "s1/" + firstID; log.got[0] != want {
+		t.Errorf("evicted %q, want %q (the oldest thread)", log.got[0], want)
+	}
+}
+
+func TestOnEvictFiresForEveryThreadOfAStaleSession(t *testing.T) {
+	var log evictLog
+	tr := New(WithOnEvict(log.record))
+	at := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	tr.now = func() time.Time { return at }
+
+	tr.Resolve("s1", "", conv("task"), false)
+	tr.Resolve("s1", "agentA", conv("investigate x"), false)
+
+	at = at.Add(staleAfter + time.Second)
+	tr.mu.Lock()
+	tr.pruneLocked(at)
+	tr.mu.Unlock()
+
+	if len(log.got) != 2 {
+		t.Fatalf("got %d evictions pruning a stale session, want 2 (one per thread): %v", len(log.got), log.got)
+	}
+	for _, got := range log.got {
+		if !strings.HasPrefix(got, "s1/") {
+			t.Errorf("eviction %q is not session s1's", got)
+		}
+	}
+}
+
+func TestOnEvictFiresForEveryThreadOnTheSessionMapWipe(t *testing.T) {
+	var log evictLog
+	tr := New(WithOnEvict(log.record))
+	at := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	tr.now = func() time.Time { return at }
+
+	tr.Resolve("s1", "", conv("task"), false)
+	tr.Resolve("s2", "", conv("task"), false)
+
+	tr.mu.Lock()
+	for len(tr.sessions) < maxSessions {
+		tr.sessions[fmt.Sprintf("filler-%d", len(tr.sessions))] = &sessionState{last: at}
+	}
+	log.got = nil
+	tr.pruneLocked(at) // none of these sessions are stale; only the maxSessions wipe applies
+	tr.mu.Unlock()
+
+	if len(tr.sessions) != 0 {
+		t.Fatalf("session map not wiped: %d sessions left", len(tr.sessions))
+	}
+	var sawS1, sawS2 bool
+	for _, got := range log.got {
+		sawS1 = sawS1 || got == "s1/"
+		sawS2 = sawS2 || got == "s2/"
+	}
+	if !sawS1 || !sawS2 {
+		t.Fatalf("the wipe did not report both real sessions' threads: %v", log.got)
+	}
+}

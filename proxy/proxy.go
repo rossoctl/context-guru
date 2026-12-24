@@ -472,6 +472,20 @@ const upstreamIdleConnsPerHost = 32
 // before sending headers, so this is that request's whole budget.
 const defaultUpstreamHeaderTimeout = 10 * time.Minute
 
+// forgetEvictedThread is thread.WithOnEvict's callback: it tells em (nil when events export is
+// off) that this proxy dropped session/id from its own thread tracker (the per-session bound in
+// thread.Tracker, or a stale-session prune), so em drops its own common_prefix cache entry for it
+// (events.Emitter.ForgetThread) too. Without this, a later request that resolves to the SAME
+// thread id (the fingerprint rule can repeat one) would diff against stale state from a thread
+// this proxy no longer tracks (#1827).
+func forgetEvictedThread(em *events.Emitter) func(session, id string) {
+	return func(session, id string) {
+		if em != nil {
+			em.ForgetThread(session, id)
+		}
+	}
+}
+
 // New builds the proxy handler. agg may be nil (no /stats rollups).
 func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opts Options) *Handler {
 	c := opts.Client
@@ -537,7 +551,7 @@ func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opt
 	h.keeper.start()
 	// Tool deferral's stored state, loaded before the first request when a config turns it on.
 	h.startToolDefer()
-	h.threads = thread.New()
+	h.threads = thread.New(thread.WithOnEvict(forgetEvictedThread(opts.Events)))
 	h.waits = waitcause.New()
 	h.triggers = accrec.NewTriggerState()
 	h.regLim = newAnonLimiter(Limits{RequestsPerMinute: registrationsPerMinute})
