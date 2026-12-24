@@ -281,17 +281,22 @@ func RunProbe(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path
 // client's auth betas (AuthBetas): a subscription token on direct Anthropic needs the OAuth beta,
 // and without it the probe gets a 401, which is no verdict, so deferral would stay off (#866, N12a).
 func RunProbeBeta(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path, model, beta string) (Verdict, error) {
-	return runProbe(ctx, d, ref, path, model, beta, ProbeBody, ProbeVerdict)
+	return runProbe(ctx, d, ref, path, model, beta, ProbeBody, ProbeVerdict, true)
 }
 
 // RunClientProbeBeta is RunProbeBeta for client-search mode (#898): it checks that the API expands a
 // tool_reference the proxy wrote, for a deferred tool, with no server-side search declared.
+//
+// It does not run confirmBilling: ClientProbeBody's messages script a tool_reference load that
+// assumes the probe tool stayed deferred, and stripping defer_loading from it for the confirm call
+// is an unverified shape change against the real API. Billing confirmation is scoped to the
+// server-search probe (RunProbeBeta) until that shape is checked (context-guru#1653 round 1).
 func RunClientProbeBeta(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path, model, beta string) (Verdict, error) {
-	return runProbe(ctx, d, ref, path, model, beta, ClientProbeBody, ClientProbeVerdict)
+	return runProbe(ctx, d, ref, path, model, beta, ClientProbeBody, ClientProbeVerdict, false)
 }
 
 func runProbe(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path, model, beta string,
-	build func(model, nonce string) []byte, read func(resp []byte, nonce string) Verdict) (Verdict, error) {
+	build func(model, nonce string) []byte, read func(resp []byte, nonce string) Verdict, confirm bool) (Verdict, error) {
 	nonce := Nonce()
 	if path == "" {
 		path = "/v1/messages"
@@ -302,26 +307,41 @@ func runProbe(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path
 	if err != nil {
 		return Unknown, err
 	}
-	// No verdict for a rate limit, a server error, a credential the gateway refused (401/403), or a
-	// 404/408/409/413: none of them says whether the provider supports deferral.
-	switch resp.Status {
-	case http.StatusTooManyRequests, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
-		http.StatusRequestTimeout, http.StatusConflict, http.StatusRequestEntityTooLarge:
-		return Unknown, errStatus(resp.Status)
-	}
-	if resp.Status >= 500 {
-		return Unknown, errStatus(resp.Status)
-	}
-	if resp.Status != http.StatusOK {
-		return Fail, nil
+	if v, retry, ok := noVerdictStatus(resp.Status); ok {
+		if retry {
+			return v, errStatus(resp.Status)
+		}
+		return v, nil
 	}
 	if gjson.GetBytes(resp.Body, "stop_reason").String() == "pause_turn" {
 		return Unknown, errStatus(resp.Status) // the API paused a long server-tool turn: no answer yet
 	}
-	if v := read(resp.Body, nonce); v != Pass {
+	v := read(resp.Body, nonce)
+	if v != Pass || !confirm {
 		return v, nil
 	}
 	return confirmBilling(ctx, d, ref, path, beta, body, resp.Body)
+}
+
+// noVerdictStatus classifies a non-200 status shared by the behavioural and the billing-confirm
+// call. ok is false for 200 (the caller reads the body). For a true result, retry says whether
+// status must be treated as a transport error -- Unknown, retried soon -- rather than a final
+// Fail: a rate limit, a server error, or a credential the gateway refused (401/403), or a
+// 404/408/409/413, say nothing about deferral support (or about billing). Any other non-200 (a
+// hard 4xx the API itself returned for the request shape) is a Fail with no error.
+func noVerdictStatus(status int) (v Verdict, retry, ok bool) {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusRequestTimeout, http.StatusConflict, http.StatusRequestEntityTooLarge:
+		return Unknown, true, true
+	}
+	if status >= 500 {
+		return Unknown, true, true
+	}
+	if status != http.StatusOK {
+		return Fail, false, true
+	}
+	return Unknown, false, false
 }
 
 // probeHeader is the header of every probe call, behavioural or billing-confirming.
@@ -349,10 +369,15 @@ func inputTokens(resp []byte) (tokens int64, ok bool) {
 // provider bills its definition the ordinary way, and compares usage.input_tokens against
 // deferredResp (the behavioural call that already passed). Pass only when the provider billed
 // fewer input tokens with the tool deferred, by at least minBillingDelta: accrec.BilledBody must
-// not assume a billing exemption the provider does not actually give (context-guru#1653). Unknown
-// on a transport error, so the behavioural Pass is retried later rather than cached as a Fail. A
+// not assume a billing exemption the provider does not actually give (context-guru#1653). A
 // response with no usage object (on either call) cannot confirm or deny anything: it keeps the
-// behavioural Pass, the same as before this check existed.
+// behavioural Pass, the same as before this check existed. A status that says nothing about
+// deferral support (noVerdictStatus) gives Unknown, the same as the behavioural call, so a rate
+// limit or a server error on this second call is retried later rather than cached as a Fail
+// (round-1 review finding: this used to return Fail for every non-200, including a 429 right
+// after the first call succeeded under the same credential). The confirm body differs from the
+// behavioural one only by the removed defer_loading mark, so reusing its nonce is still safe
+// under the gateway's byte-identical-replay rule.
 func confirmBilling(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, path, beta string, deferredBody, deferredResp []byte) (Verdict, error) {
 	deferredTokens, ok := inputTokens(deferredResp)
 	if !ok {
@@ -367,8 +392,14 @@ func confirmBilling(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref
 	if err != nil {
 		return Unknown, err
 	}
-	if resp.Status != http.StatusOK {
-		return Fail, nil
+	if v, retry, ok := noVerdictStatus(resp.Status); ok {
+		if retry {
+			return v, errStatus(resp.Status)
+		}
+		return v, nil
+	}
+	if gjson.GetBytes(resp.Body, "stop_reason").String() == "pause_turn" {
+		return Unknown, errStatus(resp.Status)
 	}
 	loadedTokens, ok := inputTokens(resp.Body)
 	if !ok {
