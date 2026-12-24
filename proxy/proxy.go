@@ -473,16 +473,24 @@ const upstreamIdleConnsPerHost = 32
 const defaultUpstreamHeaderTimeout = 10 * time.Minute
 
 // forgetEvictedThread is thread.WithOnEvict's callback: it tells em (nil when events export is
-// off) that this proxy dropped session/id from its own thread tracker (the per-session bound in
-// thread.Tracker, or a stale-session prune), so em drops its own common_prefix cache entry for it
-// (events.Emitter.ForgetThread) too. Without this, a later request that resolves to the SAME
-// thread id (the fingerprint rule can repeat one) would diff against stale state from a thread
-// this proxy no longer tracks (#1827).
-func forgetEvictedThread(em *events.Emitter) func(session, id string) {
-	return func(session, id string) {
-		if em != nil {
-			em.ForgetThread(session, id)
+// off) that this proxy dropped a thread from its own thread tracker (the per-session bound in
+// thread.Tracker, a stale-session prune, or the maxSessions wipe), so em drops its own
+// common_prefix cache entry for it (events.Emitter.ForgetThread) too. Without this, a later
+// request that resolves to the SAME thread id (the fingerprint rule can repeat one) would diff
+// against stale state from a thread this proxy no longer tracks (#1827).
+//
+// scope is WithOnEvict's own first argument: threadFor calls ResolveSession, so scope is the
+// joined tenant+"\x00"+session, never the plain session events.Request keys Meta.Session on
+// (#1827 review, round 1). SplitScope recovers it. id is similarly the tracker's own thread.Primary
+// ("") for the primary thread; accrec.ThreadID gives the "main" events.Request's Thread.ID
+// actually carries for it (round 1, finding 2).
+func forgetEvictedThread(em *events.Emitter) func(scope, id string) {
+	return func(scope, id string) {
+		if em == nil {
+			return
 		}
+		_, session := thread.SplitScope(scope)
+		em.ForgetThread(session, accrec.ThreadID(id))
 	}
 }
 

@@ -158,7 +158,7 @@ type Tracker struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionState
 	now      func() time.Time
-	onEvict  func(session, thread string)
+	onEvict  func(scope, thread string)
 }
 
 // Option configures a Tracker at New.
@@ -171,9 +171,13 @@ type Option func(*Tracker)
 // accountant/events.Emitter.ForgetThread, which drops the Emitter's common_prefix cache entry for
 // a thread) in step with the Tracker, without the host copying this package's eviction rules.
 //
+// scope is Resolve's own first argument, exactly as the caller passed it: a host that calls
+// ResolveSession, as every embedding host does, gets back the joined tenant+"\x00"+session, not
+// its own plain session id. Pass it through SplitScope first (#1827 review, round 1).
+//
 // f runs while the Tracker holds its own lock, so it must not call back into this Tracker (New's
 // Resolve, in particular) or it deadlocks. It should be cheap and never block.
-func WithOnEvict(f func(session, thread string)) Option {
+func WithOnEvict(f func(scope, thread string)) Option {
 	return func(t *Tracker) { t.onEvict = f }
 }
 

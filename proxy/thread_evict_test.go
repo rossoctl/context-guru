@@ -1,11 +1,14 @@
 package proxy
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/rossoctl/accountant"
 	acevents "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/thread"
 )
 
 // forwardedBody builds a minimal forwarded accountant.Body, one message per text. NewBody hashes
@@ -35,51 +38,109 @@ func commonPrefixBytes(t *testing.T, logger *capturingLogger) (int, bool) {
 	return int(v.AsInt64()), true
 }
 
-// TestForgetEvictedThreadDropsTheEmittersCommonPrefixState proves proxy.New's wiring
-// (forgetEvictedThread, thread.WithOnEvict): when the proxy drops a thread from its own
-// tracker (#1827), the same (session, thread) must leave the Emitter's common_prefix cache, so a
-// later request for a thread id the tracker's fingerprint rule reuses never diffs against a
-// stale forwarded body from a thread this proxy no longer tracks.
-func TestForgetEvictedThreadDropsTheEmittersCommonPrefixState(t *testing.T) {
+// TestForgetEvictedThreadTranslatesTheTrackersScopeAndPrimaryID pins the translation
+// forgetEvictedThread must do before it calls Emitter.ForgetThread (#1827 review, round 1):
+// WithOnEvict's scope is ResolveSession's joined tenant+"\x00"+session, never the plain session
+// events.Request keys Meta.Session on, and the tracker's primary thread id ("") is events's
+// "main" (accrec.ThreadID), not "". Calling the callback with the UNTRANSLATED values it would
+// have carried before this fix (the joined scope, the raw "") must leave the real key alone.
+func TestForgetEvictedThreadTranslatesTheTrackersScopeAndPrimaryID(t *testing.T) {
 	em, logger := newTestEmitter(t)
-	const session, threadID = "s1", "t1"
+	const tenant, session = "acme", "s1"
+	scope := tenant + "\x00" + session
 
+	// seed gives threadID a previous forwarded body, so the next request that extends it reports
+	// common_prefix -- unless the Emitter has forgotten the thread in between.
+	seed := func(threadID string) {
+		t.Helper()
+		meta := accountant.RequestMeta{RequestID: "seed", Session: session, At: time.Now()}
+		em.Request(acevents.Request{Meta: meta, Thread: accountant.Thread{ID: threadID}, Forwarded: forwardedBody("m1")})
+	}
+	// remembered sends a request extending the seeded body and reports whether the Emitter still
+	// had a previous body for threadID. It also becomes the new previous body, so a caller that
+	// wants a clean seed again must call seed before the next remembered.
+	remembered := func(threadID string) bool {
+		t.Helper()
+		meta := accountant.RequestMeta{RequestID: "probe", Session: session, At: time.Now()}
+		em.Request(acevents.Request{Meta: meta, Thread: accountant.Thread{ID: threadID}, Forwarded: forwardedBody("m1", "m2")})
+		_, ok := commonPrefixBytes(t, logger)
+		return ok
+	}
+
+	// The joined scope is not the real key: the untranslated call (what the pre-fix wiring did
+	// directly, round 1 finding 1) must be a no-op.
+	seed("t1")
+	em.ForgetThread(scope, "t1")
+	if !remembered("t1") {
+		t.Fatal("test setup: the untranslated scope must not have forgotten the thread")
+	}
+	seed("t1") // remembered above became the new previous body; reseed for the real check
+	forgetEvictedThread(em)(scope, "t1")
+	if remembered("t1") {
+		t.Fatal("forgetEvictedThread did not split the scope: common_prefix still reports stale state")
+	}
+
+	// The primary thread id ("") is events's "main" (round 1 finding 2): the untranslated id must
+	// be a no-op too.
+	mainID := accrec.ThreadID(thread.Primary)
+	seed(mainID)
+	em.ForgetThread(scope, thread.Primary)
+	if !remembered(mainID) {
+		t.Fatal("test setup: the untranslated primary id must not have forgotten the thread")
+	}
+	seed(mainID)
+	forgetEvictedThread(em)(scope, thread.Primary)
+	if remembered(mainID) {
+		t.Fatal("forgetEvictedThread did not translate the primary id: common_prefix still reports stale state")
+	}
+}
+
+// TestForgetEvictedThreadEndToEnd drives the real seam a host wires (#1827 review, round 1,
+// finding 3): a thread.Tracker built with WithOnEvict(forgetEvictedThread(em)), resolved through
+// ResolveSession with a real tenant, evicting for real -- not the callback alone with hand-picked
+// arguments. The primary thread (the session's first, thread.Primary) is the one that gets
+// evicted here: it is the oldest once enough other threads of the same session follow it, and it
+// is the common case (events.Thread.ID "main") the round-1 reviews' finding 2 named.
+func TestForgetEvictedThreadEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	const tenant, session = "acme", "s1"
+
+	tr := thread.New(thread.WithOnEvict(forgetEvictedThread(em)))
+	toolLess := func(text string) []byte {
+		return []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":[{"type":"text","text":%q}]}]}`, text))
+	}
+
+	primary, err := tr.ResolveSession(tenant, session, "", toolLess("primary turn"), false)
+	if err != nil || primary.ID != thread.Primary {
+		t.Fatalf("precondition: want the primary thread, got %q, err %v", primary.ID, err)
+	}
+
+	mainID := accrec.ThreadID(thread.Primary) // "main": what events.Request's Thread.ID actually carries
 	meta := accountant.RequestMeta{RequestID: "r1", Session: session, At: time.Now()}
-	em.Request(acevents.Request{
-		Meta:      meta,
-		Thread:    accountant.Thread{ID: threadID},
-		Forwarded: forwardedBody("m1"),
-	})
-	if _, ok := commonPrefixBytes(t, logger); ok {
-		t.Fatal("precondition: the thread's first request must have no common_prefix")
-	}
-
+	em.Request(acevents.Request{Meta: meta, Thread: accountant.Thread{ID: mainID}, Forwarded: forwardedBody("m1")})
 	meta.RequestID = "r2"
-	em.Request(acevents.Request{
-		Meta:      meta,
-		Thread:    accountant.Thread{ID: threadID},
-		Forwarded: forwardedBody("m1", "m2"),
-	})
+	em.Request(acevents.Request{Meta: meta, Thread: accountant.Thread{ID: mainID}, Forwarded: forwardedBody("m1", "m2")})
 	if _, ok := commonPrefixBytes(t, logger); !ok {
-		t.Fatal("precondition: a second request sharing the first's leading message must report common_prefix")
+		t.Fatal("precondition: the primary thread must report common_prefix before the eviction")
 	}
 
-	// The proxy's tracker drops the thread (an eviction); the wiring must forward that to Forget.
-	forgetEvictedThread(em)(session, threadID)
+	// Many more threads of the SAME session, well past the tracker's per-session bound, so it
+	// evicts the primary thread: it is the oldest, since nothing touches it again below.
+	for i := 0; i < 200; i++ {
+		if _, err := tr.ResolveSession(tenant, session, "", toolLess(fmt.Sprintf("aux %d", i)), false); err != nil {
+			t.Fatalf("ResolveSession: %v", err)
+		}
+	}
 
 	meta.RequestID = "r3"
-	em.Request(acevents.Request{
-		Meta:      meta,
-		Thread:    accountant.Thread{ID: threadID},
-		Forwarded: forwardedBody("m1", "m2", "m3"),
-	})
+	em.Request(acevents.Request{Meta: meta, Thread: accountant.Thread{ID: mainID}, Forwarded: forwardedBody("m1", "m2", "m3")})
 	if _, ok := commonPrefixBytes(t, logger); ok {
-		t.Fatal("ForgetThread did not run: common_prefix still reports state from before the eviction")
+		t.Fatal("the primary thread's eviction did not reach the Emitter: common_prefix still reports stale state")
 	}
 }
 
 // TestForgetEvictedThreadIsNilSafe matches every other call site's nil-guard (proxy/eventsemit.go,
 // proxy/clientsignal.go): events export off (Options.Events == nil) must not panic on an eviction.
 func TestForgetEvictedThreadIsNilSafe(t *testing.T) {
-	forgetEvictedThread(nil)("s1", "t1")
+	forgetEvictedThread(nil)("acme\x00s1", "t1")
 }
