@@ -11,6 +11,7 @@ import (
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/keepalive"
+	cglifecycle "github.com/rossoctl/context-guru/lifecycle"
 )
 
 // CacheState is the SERVER's view of one session's prompt cache: what the provider last billed us
@@ -295,6 +296,8 @@ func cacheTTLQuery(f Filter) (string, []any) {
 func cacheThreadsQuery(f Filter) (string, []any) {
 	cond, args := withKeepAlive(f).where()
 	const agent = "r.keepalive = 0"
+	// r.fresh_input + r.cache_read + r.cache_write is lifecycle.BilledTokens' formula, by hand:
+	// SQL cannot call a Go function, so this sum and the Go one must be kept in agreement by eye.
 	return `SELECT r.thread_id,
 		MAX(CASE WHEN r.status BETWEEN 200 AND 299 AND r.cache_read + r.cache_write > 0 THEN r.ts END),
 		r.upstream_ms, r.model, r.provider, r.fresh_input + r.cache_read + r.cache_write,
@@ -376,7 +379,7 @@ func (d *DB) CacheStateFor(f Filter) (*CacheState, error) {
 	}
 	s.TTLSeconds = billedTTL(provider, lifeModel, oneHour)
 	s.Session, s.KeepAlive, s.EndTS = f.Session, kaI == 1, endTS(s.LastTS, upMS)
-	s.PrefixTokens = fresh + s.CacheRead + s.CacheWrite
+	s.PrefixTokens = cglifecycle.BilledTokens(fresh, s.CacheRead, s.CacheWrite)
 	return &s, nil
 }
 

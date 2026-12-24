@@ -378,75 +378,59 @@ func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *T
 	// campaign either; a zero policy then lets the core retire the thread and depart, as main's
 	// record did (retire, then return). The switch is the host's: the core has none.
 	client := clientSessionAlias(tn.ID, session, r)
-	tracked := session != "" && len(body) > 0 && !startedAt.IsZero() && status >= 200 && status < 300
+	tracked := keepalive.Tracked(session, body, startedAt, status)
 	ended := tracked && clientSignalEnabled() && (k.endedAfter(tn.ID, session, startedAt) ||
 		(client != "" && k.endedAfter(tn.ID, client, startedAt)))
-	pol := tn.Cache
-	applied := ""
-	if ended || !k.mayHold() {
-		pol = keepalive.Policy{}
-	} else {
-		// A learned campaign (predictive.go) scores every finished response of its tenant, in
-		// shadow or active mode. It runs only on a request the core would consider (2xx, a body,
-		// a start time), after the kill switch and the no-audit-sink refusal, so a switched-off
-		// or unaudited keep-alive retains and tracks nothing for it, and a failure inside it is
-		// contained (recover).
-		var pdec predDecision
-		var pdecOK bool
-		if tracked && !keepAliveDisabled() && provider != bschemas.OpenAI && usageOK {
+	key := keepalive.Key{Tenant: tn.ID, Session: session, Thread: threadID}
+	// The step order below (ended check, mayHold, kill switch, the learned campaign, the
+	// wait-cause windows, the manual-hold opt-in, the credential id, then the Record call) is
+	// keepalive.(*Keeper).Touch, moved out of this file so a second host (Cortex) shares it
+	// rather than copying it (#1818). This host supplies only its own pieces: credential
+	// custody (MayHold, Ended), the credential id (Cred) and the Hold dispatch, and the learned
+	// campaign's own scoring (Campaign), which closes over pdec/pdecOK below for resolvePolicyWindows
+	// to read once Touch calls Resolve.
+	var pdec predDecision
+	var pdecOK bool
+	plan := k.Keeper.Touch(keepalive.TouchInput{
+		Key: key, StartedAt: startedAt, Body: body,
+		TouchAlias: touchAlias, TouchAtMs: touchAtMs, TouchSeq: touchSeq,
+		Provider: provider, Endpoint: up.base, Route: route, Status: status,
+		Usage: keepalive.Usage{FreshInput: u.FreshInput, CacheRead: u.CacheRead,
+			CacheWrite: u.CacheWrite, Output: u.Output, CacheWrite1h: u.CacheWrite1h,
+			StopReason: u.StopReason},
+		UsageOK: usageOK, ToolUseNames: u.ToolUseNames, ToolUseIncomplete: u.ToolUseIncomplete,
+		Open: open, Account: tn.Cache,
+		Identity: cl, Client: client, Preset: tn.Preset, Header: r.Header, Store: tn.Store,
+		Emitter:             tn.Pipe.Emitter(),
+		Ended:               ended,
+		MayHold:             k.mayHold(),
+		ManualHoldRequested: wantsManualHold(r),
+		Campaign: func() {
 			var arr *predictive.Arrival
 			if u.Live != nil {
 				arr = u.Live.Arrival
 			}
 			pdec, pdecOK = k.predictiveDecide(arr, !tn.Cache.KeepAlive, tn.ID, session, threadID,
 				string(provider), startedAt, reqT0, body, cl, u)
-		}
-		// The wait-cause windows, today's reading against the wide one, are keepalive.ResolveWithWindows.
-		// This host supplies the tracker, the request's usage and its own strategy, campaign and override.
-		wkey := keepalive.Key{Tenant: tn.ID, Session: session, Thread: threadID}
-		pol, applied, open = keepalive.ResolveWithWindows(keepalive.WindowsInput{
-			Account: pol, Tracked: tracked, OpenAI: provider == bschemas.OpenAI,
-			Subagent: keepalive.IsSubagentThread(threadID), Open: open, Prefix: u.CacheRead + u.CacheWrite,
-			CauseOf: func(o *keepalive.TaskCounts) string {
-				return k.Keeper.WaitingFor(wkey, cl, u.ToolUseNames, u.ToolUseIncomplete, u.StopReason, usageOK, o)
-			},
-			OneHourTier: func() bool {
-				return k.Keeper.OneHourTier(wkey, body, keepalive.Usage{FreshInput: u.FreshInput, CacheRead: u.CacheRead,
-					CacheWrite: u.CacheWrite, Output: u.Output, CacheWrite1h: u.CacheWrite1h, StopReason: u.StopReason}, usageOK, provider)
-			},
-			Resolve: func(p keepalive.Policy, ignore bool) (keepalive.Policy, string) {
-				return k.resolvePolicyWindows(tn, session, provider, p, pdec, pdecOK, ignore)
-			},
-		})
-		// The Ping button's opt-in (manualping.go): this REQUEST asked to be held for it. Set only here,
-		// on the path that already passed the no-audit-sink rule, the client-ended check and the kill
-		// switch, so the header can never widen what those refuse. It does not turn the schedule on.
-		pol.ManualHold = tracked && !keepAliveDisabled() && provider != bschemas.OpenAI && wantsManualHold(r)
-	}
-	// The credential id only matters for a hold the core may keep, so it is not computed (an
-	// HMAC over the masked auth headers) for any other request.
-	cred := ""
-	if tracked && (pol.On() || pol.ManualHold) {
-		cred = credKey(up, r.Header)
-	}
-	key := keepalive.Key{Tenant: tn.ID, Session: session, Thread: threadID}
-	// Built before `recorded` is set, so a panic evaluating any of its fields still departs.
-	rec := keepalive.Record{Key: key, StartedAt: startedAt, Body: body, TouchAlias: touchAlias, TouchAtMs: touchAtMs, TouchSeq: touchSeq,
-		Cred: cred, Client: client,
-		Provider: provider, Endpoint: up.base, Route: route, Status: status,
-		Usage: keepalive.Usage{FreshInput: u.FreshInput, CacheRead: u.CacheRead,
-			CacheWrite: u.CacheWrite, Output: u.Output, CacheWrite1h: u.CacheWrite1h,
-			StopReason: u.StopReason},
-		UsageOK: usageOK, ToolUseNames: u.ToolUseNames, ToolUseIncomplete: u.ToolUseIncomplete, OpenTasks: open, Policy: pol, Tag: applied, Identity: cl, Preset: tn.Preset,
-		Header: r.Header, Store: tn.Store, Emitter: tn.Pipe.Emitter(),
-		Hold: func() dispatch.Ref { return k.d.hold(key, up, r.Header) }}
-	plan := &keepalive.PlanInForce{}
-	rec.Plan = plan
-	recorded = true
-	k.Keeper.Record(rec)
-	if !plan.Built {
-		return nil
-	}
+		},
+		CauseOf: func(o *keepalive.TaskCounts) string {
+			return k.Keeper.WaitingFor(key, cl, u.ToolUseNames, u.ToolUseIncomplete, u.StopReason, usageOK, o)
+		},
+		OneHourTier: func() bool {
+			return k.Keeper.OneHourTier(key, body, keepalive.Usage{FreshInput: u.FreshInput, CacheRead: u.CacheRead,
+				CacheWrite: u.CacheWrite, Output: u.Output, CacheWrite1h: u.CacheWrite1h, StopReason: u.StopReason}, usageOK, provider)
+		},
+		Resolve: func(p keepalive.Policy, ignore bool) (keepalive.Policy, string) {
+			return k.resolvePolicyWindows(tn, session, provider, p, pdec, pdecOK, ignore)
+		},
+		Cred: func() string { return credKey(up, r.Header) },
+		Hold: func() dispatch.Ref { return k.d.hold(key, up, r.Header) },
+		// MarkRecording fires the instant Touch hands off to (*keepalive.Keeper).Record, the same
+		// instant `recorded` used to flip in the inline version: Record departs the thread on
+		// every one of its own return paths, so a panic evaluating a later Record field must not
+		// depart here a second time.
+		MarkRecording: func() { recorded = true },
+	})
 	return plan
 }
 

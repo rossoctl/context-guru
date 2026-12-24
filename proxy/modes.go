@@ -57,21 +57,20 @@ func (h *Handler) applyMode(r *reqInfo) ([]byte, time.Duration, apply.Trace) {
 	// service actually runs.
 	headTTL1h, headTTLMinBytes := h.keeper.resolveHeadTTL(r.tn.ID, h.keeper.clockNow(),
 		r.tn.Cache.HeadTTL1h, r.tn.Cache.HeadTTLGateBytes())
-	o := h.requestOf(r).Opts()
-	o.Bypass, o.SelfRates, o.RatesFor, o.ThreadOf = r.bypassed, r.rates, r.ratesFor, r.threadOf
-	o.HeadTTL1h, o.HeadTTLMinBytes, o.Mode = headTTL1h, headTTLMinBytes, mode
 	// The asker a component may use to put a question to the request's own model over its
 	// cached transcript. nil on a non-Anthropic route or without an incoming client; a
 	// component decides for itself what nil means. See prefixask.go.
-	o.PrefixAsk = h.prefixAskerForAPI(r.provider, r.api, r.models)
+	//
 	// Whether the sweep can ask its question at a ping of this thread, so a component that prepares
 	// something for a ping keeps nothing for a thread that will never get one. See keeper.canSweepAtPing.
-	o.CanSweepAtPing = func(session, thread string) bool {
-		return h.keeper.canSweepAtPing(r.tn, session, thread, r.provider)
-	}
+	//
 	// The 1-hour modes (#1261): 1-hour-always, and 1-hour-on-wait (fallback D: a main thread writes at 1 hour
 	// from its first cold rebuild of a big prefix; keepalive.Keeper.OneHourFirst). Only for an account that opted in.
-	o.OneHourFirst = h.oneHourFirstFor(r)
+	o := lifecycle.ModeOpts(h.requestOf(r).Opts(), r.bypassed, r.rates, r.ratesFor, r.threadOf,
+		headTTL1h, headTTLMinBytes, mode, h.prefixAskerForAPI(r.provider, r.api, r.models),
+		func(session, thread string) bool {
+			return h.keeper.canSweepAtPing(r.tn, session, thread, r.provider)
+		}, h.oneHourFirstFor(r))
 	res := apply.BodyOpts(r.ctx, r.tn.Pipe, r.tn.Store, o)
 	added := time.Since(start)
 	if res.Body == nil {

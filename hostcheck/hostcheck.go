@@ -1,6 +1,7 @@
 // Package hostcheck classifies the fields of a host input struct — apply.Opts,
-// keepalive.Options, keepalive.Record, lifecycle.Pre, lifecycle.Fin — so a host that leaves one
-// unset is told so, instead of getting a silent, degraded answer (#1796, split from #1616).
+// keepalive.Options, keepalive.Record, keepalive.TouchInput, lifecycle.Pre, lifecycle.Fin — so a
+// host that leaves one unset is told so, instead of getting a silent, degraded answer (#1796,
+// split from #1616).
 //
 // Every field of one of those types gets exactly one Class: Required (every host that wants the
 // field's feature must set it), Optional (a stated fallback applies), or ProxyOnly (only the

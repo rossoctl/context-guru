@@ -1976,7 +1976,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 		// The rounds are final here. The accountant reads them when it prices, and the deferral ledger below can ask
 		// for the figure before finish runs.
 		failOpenAccountant("noteRounds", func() { ac.noteRounds(rounds) })
-		billed := usage.FreshInput + usage.CacheRead + usage.CacheWrite
+		billed := lifecycle.BilledTokens(usage.FreshInput, usage.CacheRead, usage.CacheWrite)
 		ratioTok, ratioBytes := ac.liveRatioText(usage, usageOK) // the thread's next warm gate reads it (#1533)
 		// lifecycle.Finish runs the steps after the response in their order: the keep-alive touch, the
 		// deferral ledger, the release of a deferred cache-aware summary, the warm sweep's question,

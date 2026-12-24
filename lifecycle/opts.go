@@ -7,6 +7,7 @@ import (
 	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/modes"
+	"github.com/rossoctl/context-guru/thread"
 )
 
 // Request is what every call of the pipeline needs, however the host reaches it: the enforced
@@ -46,4 +47,25 @@ func (q Request) Opts() apply.Opts {
 		CompactionPointKind: q.CompactionPointKind,
 		Tracker:             q.Tracker,
 	}
+}
+
+// ModeOpts adds the fields applyMode's enforced path sets on top of Request.Opts: the bypass flag,
+// the rate card, ThreadOf, the resolved head-TTL pair, the operating mode, and the PrefixAsk,
+// CanSweepAtPing and OneHourFirst hooks. base is normally Request.Opts()'s result; headTTL1h and
+// headTTLMinBytes are the host's own resolution (for context-guru, keeper.resolveHeadTTL) and are
+// taken as already-resolved values because that resolution needs host state this package does not
+// have. Pure: it only assigns fields, so a second host gets the same apply.Opts for the same
+// inputs without copying the assembly by hand.
+func ModeOpts(base apply.Opts, bypass bool, selfRates components.TokenRates,
+	ratesFor func(model string) components.TokenRates, threadOf func(session string) thread.Result,
+	headTTL1h bool, headTTLMinBytes int, mode components.Mode, prefixAsk components.PrefixAsker,
+	canSweepAtPing func(session, thread string) bool,
+	oneHourFirst func(session, threadID, model string, toolsDeclared bool) bool) apply.Opts {
+	o := base
+	o.Bypass, o.SelfRates, o.RatesFor, o.ThreadOf = bypass, selfRates, ratesFor, threadOf
+	o.HeadTTL1h, o.HeadTTLMinBytes, o.Mode = headTTL1h, headTTLMinBytes, mode
+	o.PrefixAsk = prefixAsk
+	o.CanSweepAtPing = canSweepAtPing
+	o.OneHourFirst = oneHourFirst
+	return o
 }
