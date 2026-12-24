@@ -380,6 +380,38 @@ func tailOp(before, after []byte) (accountant.Operation, bool) {
 	return op, true
 }
 
+// anchorOp is the operation for the splice anchor (anchorCacheBreakpoint): a rewrite of the one
+// message whose tool_result got the mark, from its bytes in the rebuilt body to its bytes after. It is
+// placed in the forwarded space, after the pipeline's operations, as tailOp is.
+func anchorOp(before, after []byte) (accountant.Operation, bool) {
+	b, a := gjson.GetBytes(before, "messages").Array(), gjson.GetBytes(after, "messages").Array()
+	if len(b) == 0 || len(b) != len(a) {
+		return accountant.Operation{}, false
+	}
+	at := -1
+	for i := range b {
+		if b[i].Raw != a[i].Raw {
+			if at >= 0 {
+				return accountant.Operation{}, false
+			}
+			at = i
+		}
+	}
+	if at < 0 {
+		return accountant.Operation{}, false
+	}
+	op := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   accwire.Operator(accwire.OpCacheAnchor),
+		At:         accountant.Position{Section: accountant.SectionMessages, Index: at},
+		SizeBefore: accountant.Size{Bytes: len(b[at].Raw)},
+		SizeAfter:  accountant.Size{Bytes: len(a[at].Raw)},
+		ChangeID:   accwire.ContentChangeID("cg:cacheanchor:", json.RawMessage(b[at].Raw)),
+	}
+	accwire.SetFingerprint(&op, []byte(b[at].Raw), []byte(a[at].Raw))
+	return op, true
+}
+
 // spliceIndexes maps a wire index across the splice sp (nil: no splice). inIdx takes an index in the forwarded
 // space to the body the pipeline read. outIdx takes an index in the body the pipeline read to the forwarded
 // space, and gives -1 for a message that the splice removed.

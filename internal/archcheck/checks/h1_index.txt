@@ -26,6 +26,7 @@ accrec	StateVersion	3	untyped int	2
 accrec	SweepOperator	2	untyped string	"context-guru.extract_llm_sweep"
 accrec	ThinkingMaxAge	3	time.Duration	86400000000000
 accwire	OpAdjudicate	2	untyped string	"adjudicate"
+accwire	OpCacheAnchor	2	untyped string	"cacheanchor"
 accwire	OpExpand	2	untyped string	"expand"
 accwire	OpExpandRestore	2	untyped string	"expand_restore"
 accwire	OpHeadTTL	2	untyped string	"headttl"
