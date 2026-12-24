@@ -11,6 +11,7 @@ import (
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/keepalive"
+	cglifecycle "github.com/rossoctl/context-guru/lifecycle"
 )
 
 // CacheState is the SERVER's view of one session's prompt cache: what the provider last billed us
@@ -376,7 +377,7 @@ func (d *DB) CacheStateFor(f Filter) (*CacheState, error) {
 	}
 	s.TTLSeconds = billedTTL(provider, lifeModel, oneHour)
 	s.Session, s.KeepAlive, s.EndTS = f.Session, kaI == 1, endTS(s.LastTS, upMS)
-	s.PrefixTokens = fresh + s.CacheRead + s.CacheWrite
+	s.PrefixTokens = cglifecycle.BilledTokens(fresh, s.CacheRead, s.CacheWrite)
 	return &s, nil
 }
 

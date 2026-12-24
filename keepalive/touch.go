@@ -2,14 +2,21 @@ package keepalive
 
 import (
 	"net/http"
+	"sync"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
+	"github.com/rossoctl/context-guru/hostcheck"
 	"github.com/rossoctl/context-guru/store"
 )
+
+// touchWarnOnce logs TouchInput.Check() at most once per process (#1796, #1818): TouchInput is
+// rebuilt fresh for every finished request, but a host's own wiring of it does not change request
+// to request, so one WARN per process is enough to tell a host it left a Required field unset.
+var touchWarnOnce sync.Once
 
 // Tracked reports whether a finished response is one the keeper would consider for a hold: a
 // real session, a body, a known start time, and a successful status. Record applies the same
@@ -109,6 +116,7 @@ type TouchInput struct {
 // pieces that are genuinely its own: credential custody, the audit-sink rule, the client-ended
 // check, the credential id and the Hold dispatch.
 func (k *Keeper) Touch(in TouchInput) *PlanInForce {
+	touchWarnOnce.Do(func() { hostcheck.Warn("keepalive.TouchInput", in.Check()) })
 	tracked := Tracked(in.Key.Session, in.Body, in.StartedAt, in.Status)
 	pol := in.Account
 	applied := ""

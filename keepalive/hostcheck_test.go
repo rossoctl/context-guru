@@ -48,6 +48,18 @@ func TestRecordClassCoversEveryField(t *testing.T) {
 	}
 }
 
+// TestTouchInputClassCoversEveryField is the same guard for TouchInput (#1818): a new field with
+// no entry in touchInputClass would ship with no decision on whether every host must set it, the
+// exact gap #1796 added recordClass and optionsClass to close.
+func TestTouchInputClassCoversEveryField(t *testing.T) {
+	if missing := hostcheck.Unclassified(reflect.TypeOf(TouchInput{}), touchInputClass); len(missing) > 0 {
+		t.Errorf("TouchInput field(s) with no class in touchInputClass: %v", missing)
+	}
+	if stale := hostcheck.Stale(reflect.TypeOf(TouchInput{}), touchInputClass); len(stale) > 0 {
+		t.Errorf("touchInputClass names field(s) TouchInput no longer has: %v", stale)
+	}
+}
+
 func TestOptionsCheckReportsRequiredFieldsOnly(t *testing.T) {
 	zero := Options{}.Check()
 	if len(zero) != 1 || !strings.HasPrefix(zero[0], "Dispatcher unset:") {
@@ -87,6 +99,29 @@ func TestRecordCheckReportsRequiredFieldsOnly(t *testing.T) {
 	}
 	if got := wired.Check(); len(got) != 0 {
 		t.Errorf("a fully-wired Record reported %v; want none", got)
+	}
+}
+
+func TestTouchInputCheckReportsRequiredFieldsOnly(t *testing.T) {
+	zero := TouchInput{}.Check()
+	if len(zero) == 0 {
+		t.Fatal("a zero TouchInput must report its unset Required fields")
+	}
+	found := false
+	for _, line := range zero {
+		if strings.HasPrefix(line, "MayHold unset:") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Check() = %v; want a line starting %q", zero, "MayHold unset:")
+	}
+
+	k, _, _ := testKeeper(t)
+	wired := baseTouch(k, nil)
+	wired.Store = store.NewMemory(store.Options{})
+	if got := wired.Check(); len(got) != 0 {
+		t.Errorf("a fully-wired TouchInput reported %v; want none", got)
 	}
 }
 

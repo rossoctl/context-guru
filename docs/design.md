@@ -19,7 +19,7 @@ infrastructure the components sit on.
 | `accwire/` | the accountant's reader for each wire (Anthropic Messages and Chat Completions, Responses): hashed body positions, cache-mark breakpoints, envelope operations, slot path to wire position. Chosen once per body by `accwire.For` |
 | `accrec/` | the accountant's glue rules, shared by every host: the billed body of a tool deferral, entry facts and the billed-tier TTL, ping pricing, the rules for which request books no figure, `HeldFloorUSD` (the floor of a held figure), the `Recorder` (`Begin`/`End`/`Record`/`LowerTTL`/`Price`: the per-thread state and the finish-time pricing; a host calls `accountant/host/record`'s `PingStore`/`TierStore`/`SiblingStore` directly, no accrec alias), and the state-file format over `accountant/host/snapshot.Payload` (`BuildPayload`/`RestoreFrom`; the host does the file I/O through `snapshot.Save`/`Load`, `proxy/accountant_state.go`) |
 | `acadapter/` | the context-guru glue for `github.com/rossoctl/accountant/host` (accountant#150, phase 5 item 1): the injector `Owner` callback and envelope op binding for `host/wire`, the primary-thread mapping for `host/record`, a usage-struct field copy for `host/usage`, and the bifrost-provider classifier for `host/providerfacts`. `accrec` (`EnvelopeOpsFor`) and `respfacts` (usage parsing) import it (phase 5 item 2, context-guru#1599 Part 1) |
-| `hostcheck/` | classifies a host-input struct's fields (Required/Optional/ProxyOnly) and reports the unset Required ones, each with its effect: `apply.Opts.Check()`, `keepalive.Options.Check()`, `keepalive.Record.Check()`, `lifecycle.Pre.Check()`, `lifecycle.Fin.Check()`. See [Host input classification](#host-input-classification) |
+| `hostcheck/` | classifies a host-input struct's fields (Required/Optional/ProxyOnly) and reports the unset Required ones, each with its effect: `apply.Opts.Check()`, `keepalive.Options.Check()`, `keepalive.Record.Check()`, `keepalive.TouchInput.Check()`, `lifecycle.Pre.Check()`, `lifecycle.Fin.Check()`. See [Host input classification](#host-input-classification) |
 | `apply/` | the one place the pipeline meets a raw wire body: extract `messages` → run → byte-lossless splice |
 | `expand/` | reversibility: `<<cg:HASH>>` marker, the `context_guru_expand` tool def, response parsing + continuation |
 | `inband/` | the in-band loop: answers our own tool calls (expand, adjudicate, tool search), the follow-up body, the retry without deferral, and the SSE splicers that hide our call from the client. Its test helpers are in `internal/inbandtest` |
@@ -31,7 +31,7 @@ infrastructure the components sit on.
 | `agent/bob/` | IBM Bob's agent: its model route, its session id (`X-Task-Id`), its usage reading (the cache writes and their 1-hour part), where its own model calls go (`ModelTarget`: Bob's model path and `Apikey`), and its control plane (`Gateway`, `ControlPlane`): the profile's region strip and the model-info window parse |
 | `dispatch/` | the one way a core package reaches an external service: `Dispatcher` (`Do`/`Release`/`Price`), resolved by an opaque host-issued `Ref`; `dispatch/dispatchtest` is the exported host contract (`Contract`) plus a recording `Fake` and a minimal `HTTPHost` for tests |
 | `dispatchhost/` | the generic machinery a host shares to implement a `dispatch.Dispatcher`: `Send` (build the request, mask/wipe the credential via `credmask`, set `GetBody` for a transport retry) behind a `SetHeaders` hook for the headers that differ between hosts, `HeldTable[T]` (the Ref table: per Ref a host target and its masked credential; `Hold` for a ref the host releases, `Incoming` for a deduped ref with an idle TTL refreshed on both `Incoming` and `Lookup`, `Lookup` returns a clone, `Release`/`Sweep`/`ReleaseIncoming` zero what they drop), `IdleHolder` (hold a value with an idle TTL, extend on each access), and `DedupKey`. Host-free; it never names a provider, an auth slot or a server-held key. The proxy's `proxy.Dispatcher` uses it; shared with the Cortex plugin (accountant#150 Track B) |
-| `keepalive/` | the idle keep-alive, host-agnostic; sends pings through the host's `dispatch.Dispatcher` (cmd/context-guru-proxy's `proxy.Dispatcher`; the Cortex plugin's `cortexDispatcher`). `CanSweepAtPing` (input `SweepAtPingInput`) is the shared gate that decides if a host may sweep a thread at ping time: the kill switch, OpenAI, an empty session, then `CanKeepAlive` |
+| `keepalive/` | the idle keep-alive, host-agnostic; sends pings through the host's `dispatch.Dispatcher` (cmd/context-guru-proxy's `proxy.Dispatcher`; the Cortex plugin's `cortexDispatcher`). `CanSweepAtPing` (input `SweepAtPingInput`) is the shared gate that decides if a host may sweep a thread at ping time: the kill switch, OpenAI, an empty session, then `CanKeepAlive`. `Touch` (input `TouchInput`) owns the step order around a finished request's end — the client-ended gate, `MayHold`, the kill switch, a learned campaign's score, `ResolveWithWindows`, the manual-hold opt-in, the credential id, then `Record` — so a host supplies only its own credential custody, audit-sink rule and client-ended check (#1818). `Tracked` is the one formula for whether a response is one the keeper would consider |
 | `predictive/` | the learned keep-alive campaign: the feature tracker, the model and rule inference, the campaign spec types, and the plan tuner (`AutoTune`). No host code |
 | `campaign/` | the keep-alive campaign math every host shares: the closed-form replay and its calibrated constants, the fidelity model, the ship gate, the auto builder (`BuildSpec`), the live decision (`Choose`, `Apply`), the adapt report's choice (`Picker`), and the mapping of a suggest arm to a live strategy. A host reads history and files, and calls it |
 | `cheapmodel/` | Anthropic/OpenAI wire-format clients for the cheap-model call (extraction, summarization); hold a `dispatch.Dispatcher` + `dispatch.Ref`, never a credential — a host builds one over its own Dispatcher |
@@ -39,7 +39,7 @@ infrastructure the components sit on.
 | `credmask/` | the generic masking a host shares to hold a credential in memory between requests (keep-alive): `Mask`/`Zero` (XOR obfuscation at rest + wipe), `HeldHeader`, `MaskHeaders`/`ZeroHeaders`, and `ID` (a per-process HMAC id of a held credential). It never reads an auth-header name or a server-held key; which values a host masks and ids is the host's own choice (proxy: `proxy/credmask.go` `heldAuth`/`credKey`). Shared with the Cortex plugin (accountant#150 Track B) |
 | `models/` | model context windows and token prices: `Resolver`, `Chain`, `ExactWindow`. A facade over `internal/modelinfo`; the LiteLLM gateway client is in `models/litellm`. A host that needs only these imports them, not `proxyapp`, so it does not link the proxy (#1251) |
 | `modes/` | per-session cached-prefix boundary (`Tracker`) + the bounded off-path worker pool (`Pool`) |
-| `lifecycle/` | the order of the steps around one request, for every host: `Prepare` (expand repair, stray adjudication answers, anchor, pipeline, thread, keep-alive arrival, tool injection, tool deferral), `Finish` (keep-alive touch, deferral ledger, deferred summary, warm question, billed input), `CompactionGate`, `Retries` (`Next`, `After`: the order of the resends after a refusal, effort marker first, then tool deferral), `Request.Opts` (the option build shared by the request path, observe and `/compact`), `SelfRates`, `RatesFor`, `RequestRates`, `ResolveWindow`, `ResolveCompactionPoint`, `CompactionSource.For`. The host gives function values for what needs its own state |
+| `lifecycle/` | the order of the steps around one request, for every host: `Prepare` (expand repair, stray adjudication answers, anchor, pipeline, thread, keep-alive arrival, tool injection, tool deferral), `Finish` (keep-alive touch, deferral ledger, deferred summary, warm question, billed input), `CompactionGate`, `Retries` (`Next`, `After`: the order of the resends after a refusal, effort marker first, then tool deferral), `Request.Opts` (the option build shared by the request path, observe and `/compact`), `ModeOpts` (layers a request's own mode fields onto `Request.Opts`'s result: bypass, rates, thread resolver, head-TTL choice, the sweep and 1-hour-first hooks — #1818), `SelfRates`, `RatesFor`, `RequestRates`, `ResolveWindow`, `ResolveCompactionPoint`, `CompactionSource.For`, `BilledTokens` (the one sum of a response's billed input tiers, fresh + cache read + cache write — #1818). The host gives function values for what needs its own state |
 | `thread/` | tells apart the threads of one session (main agent, subagents, forks): `Tracker.Resolve` (agent header, then prefix continuity, then the session), `Key`, `AgentThread`, `ValidHeaderID`, `IsAgentCompaction`. A host sets `apply.Opts.ThreadOf` from it; see that field for the host contract |
 | `tooldefer/` | tool deferral: hold back the tool definitions a thread has not used, probe if the model accepts the shorter list, and resend the original on a refusal. `NewState` (input `StateOptions`) builds the shared state from its stores: the history, the seeded `Prober` and the started flush. A host keeps only the choice of which databases to pass (the proxy's `Handler.toolDeferLocked`, the Cortex plugin) |
 | `cachecause/` | the cache-miss verdict (issue #1398): the `Cache*`/`Cause*` buckets, `PrefixFacts`, `PrefixChangeCause`, `Attribute` and the metrics-label mapping `MissCause`/`MissCostUSD`. `dash` and `proxy` call it; `dash` keeps only the per-thread state (`Recorder.ObservePrefix`) |
@@ -59,14 +59,14 @@ infrastructure the components sit on.
 
 ## Host input classification
 
-`apply.Opts`, `keepalive.Options`, `keepalive.Record`, `lifecycle.Pre` and `lifecycle.Fin` are
-plain structs: a nil hook or a zero field is valid Go, and the library reads it as "this host does
-not support the feature" — fail open, on purpose. That also means a host that forgets to wire a
-field gets the same answer as a host that genuinely does not want the feature, with no error and
-no log line. It happened 3 times in Cortex before anyone noticed, from odd savings figures weeks
-later (#1616).
+`apply.Opts`, `keepalive.Options`, `keepalive.Record`, `keepalive.TouchInput`, `lifecycle.Pre` and
+`lifecycle.Fin` are plain structs: a nil hook or a zero field is valid Go, and the library reads it
+as "this host does not support the feature" — fail open, on purpose. That also means a host that
+forgets to wire a field gets the same answer as a host that genuinely does not want the feature,
+with no error and no log line. It happened 3 times in Cortex before anyone noticed, from odd
+savings figures weeks later (#1616).
 
-Every field of those five types has a `hostcheck.Class` (`hostcheck/hostcheck.go`):
+Every field of those six types has a `hostcheck.Class` (`hostcheck/hostcheck.go`):
 
 - **Required** — every host that wants the field's feature must set it. A zero value is a gap, not
   a choice: `Check()` reports it, with its effect, for example `"Tracker unset: no cold detection;
@@ -77,7 +77,8 @@ Every field of those five types has a `hostcheck.Class` (`hostcheck/hostcheck.go
   has a reason to set the field; every other host's zero value is fine.
 
 Each owning package keeps a `hostcheck.Registry` next to its type (`apply/opts.go`,
-`keepalive/hostcheck.go`, `lifecycle/hostcheck.go`) and a reflection test that fails when a field
+`keepalive/hostcheck.go` for both `Options` and `Record` and `TouchInput`, `lifecycle/hostcheck.go`)
+and a reflection test that fails when a field
 of the struct has no entry, or an entry names a field the struct no longer has — so a new field
 cannot ship without its author deciding its class.
 
@@ -87,6 +88,9 @@ naming every unset Required field. This library does that once per process:
 - `lifecycle.Prepare`/`lifecycle.Finish`, for `Pre`/`Fin`, guarded by a `sync.Once` (those two are
   rebuilt fresh every request, but a host's wiring of them does not change request to request).
   This one is live: a host missing a Required field of `Pre` or `Fin` sees the WARN.
+- `keepalive.Keeper.Touch`, for `TouchInput`, guarded by its own `sync.Once` (#1818, the same
+  pattern as `Pre`/`Fin`: `TouchInput` is rebuilt fresh every request, but a host's wiring of it
+  does not change request to request). This one is live too.
 - `keepalive.Keeper.Start`, for `Options`, after the `CONTEXT_GURU_KEEPALIVE` kill-switch check (no
   WARN, like no sweep, when the switch is off). **This one cannot fire in practice today:**
   `Options.Dispatcher` is the only Required field `Options` has, and `keepalive.New` already panics
@@ -96,8 +100,9 @@ naming every unset Required field. This library does that once per process:
   their own. A host that wants a *live* check of `Options` calls `Options.Check()` itself, before
   `New`, not after — `New`'s panic already forces the one Required field that exists today.
 
-`apply.Opts` and `keepalive.Record` carry no at-start hook in this library — a host calls `Check()`
-on its own wiring at a point of its choosing.
+`apply.Opts` and `keepalive.Record` carry no at-start hook in this library — a host that builds a
+`keepalive.Record` directly (not through `Keeper.Touch`) calls `Check()` on its own wiring, at a
+point of its choosing.
 
 This classifies and reports only; it changes no request-path behavior. A host-side conformance
 test that asserts `Check()` is empty on its real inputs (so a new Required field fails that host's

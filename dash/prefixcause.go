@@ -3,6 +3,7 @@ package dash
 import (
 	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/keepalive"
+	cglifecycle "github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/thread"
 )
 
@@ -13,7 +14,7 @@ func FactsOf(e *Event) cachecause.PrefixFacts {
 		SystemHash: e.SystemHash, SystemBlocks: e.SystemBlocks,
 		Effort: e.ReasoningEffort, Thinking: e.ThinkingMode, Budget: e.ThinkingBudget,
 		Bypassed: e.Bypassed, Messages: e.Messages,
-		PromptTokens: e.FreshInput + e.CacheRead + e.CacheWrite,
+		PromptTokens: cglifecycle.BilledTokens(e.FreshInput, e.CacheRead, e.CacheWrite),
 		Rewrote:      !e.Bypassed && e.TokensAfter < e.TokensBefore,
 		// The head rule (keepalive.HeadLifetimeOneHour): a mixed write (1-hour head, 5-minute tail) lives 1 hour,
 		// as the accountant books it. The seed (seedOneHourTiers) reads the same rule.
