@@ -2,11 +2,17 @@ package lifecycle
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"testing"
 
+	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/keepalive"
+	"github.com/rossoctl/context-guru/modes"
 	"github.com/rossoctl/context-guru/thread"
 )
 
@@ -68,40 +74,64 @@ func TestModeInputOptsPinsTheHeadTTLChoice(t *testing.T) {
 	}
 }
 
-// TestModeInputOptsPinsEveryField pins the whole option build for each mode: the request's fields
-// come from Request.Opts, and the mode fields come from the input, unchanged.
+// pinModel is a components.Model for the identity checks below.
+type pinModel struct{ name string }
+
+func (*pinModel) Complete(context.Context, string) (string, error) { return "", nil }
+
+// TestModeInputOptsPinsEveryField pins the whole option build, for each mode and each bypass value,
+// against an apply.Opts written out by hand. The function fields are checked by behavior and then
+// set to nil on both sides, so the struct compare covers every other field. A field added to
+// apply.Opts that opts() sets differently fails here until someone pins it.
 func TestModeInputOptsPinsEveryField(t *testing.T) {
 	rates := components.TokenRates{Input: 1, Output: 2}
 	ratesFor := func(string) components.TokenRates { return components.TokenRates{Input: 9} }
 	threadOf := func(string) thread.Result { return thread.Result{ID: "t1"} }
 	canSweep := func(session, thread string) bool { return session == "s" && thread == "th" }
 	oneHourFirst := func(session, threadID, model string, toolsDeclared bool) bool { return toolsDeclared }
+	incoming, static := &pinModel{"incoming"}, &pinModel{"static"}
+	client := agent.Client{Label: "claude-code", SDK: "anthropic", Name: "claude-code", Entrypoint: "cli",
+		SessionID: "cs", AgentID: "a1", AgentIDHeader: "x-agent", Compaction: true, ParentID: "p", Version: "2.1"}
+	models := components.ModelSpec{Incoming: incoming, Static: static}
+	tracker := modes.NewTracker(8)
+	body := []byte(`{"model":"m"}`)
 	for _, mode := range []components.Mode{"", components.ModeSync, components.ModeObserve} {
 		for _, bypass := range []bool{false, true} {
 			in := ModeInput{
-				Request: Request{Provider: "anthropic", API: "messages", Body: []byte(`{}`), Session: "s", Tenant: "acct",
-					Window: 200000, WindowExact: true, CompactionPoint: 150000, CompactionPointSource: "measured",
-					CacheMode: "auto"},
+				Request: Request{Provider: "anthropic", API: "messages", Body: body, Session: "s", Tenant: "acct",
+					Client: client, Models: models, Window: 200000, WindowExact: true,
+					CompactionPoint: 150000, CompactionPointSource: "measured",
+					CompactionPointKind: compactionpoint.KindFractional, CacheMode: "auto", Tracker: tracker},
 				Bypass: bypass, SelfRates: rates, RatesFor: ratesFor, ThreadOf: threadOf, Mode: mode,
 				Cache:          keepalive.Policy{HeadTTL1h: true, HeadTTLMinBytes: 1000},
 				PrefixAsk:      fakePrefixAsker{},
 				CanSweepAtPing: canSweep, OneHourFirst: oneHourFirst,
 			}
-			got := in.opts()
-			want := ModeOpts(in.Request.Opts(), bypass, rates, ratesFor, threadOf, true, 1000, mode,
-				fakePrefixAsker{}, canSweep, oneHourFirst)
-			if got.Provider != want.Provider || got.API != want.API || string(got.Body) != string(want.Body) ||
-				got.Session != want.Session || got.Tenant != want.Tenant || got.Window != want.Window ||
-				got.WindowExact != want.WindowExact || got.CompactionPoint != want.CompactionPoint ||
-				got.CompactionPointSource != want.CompactionPointSource || got.CacheMode != want.CacheMode ||
-				got.Bypass != bypass || got.Mode != mode || got.SelfRates != rates ||
-				!got.HeadTTL1h || got.HeadTTLMinBytes != 1000 {
-				t.Errorf("mode %q bypass %v: opts differ from ModeOpts over Request.Opts: %+v", mode, bypass, got)
+			want := apply.Opts{
+				Provider: "anthropic", Body: body, API: "messages", Session: "s", Tenant: "acct", Bypass: bypass,
+				Client: client, Models: models, Window: 200000, WindowExact: true,
+				CompactionPoint: 150000, CompactionPointSource: "measured",
+				CompactionPointKind: compactionpoint.KindFractional, CacheMode: "auto",
+				SelfRates: rates, Mode: mode, HeadTTL1h: true, HeadTTLMinBytes: 1000,
+				PrefixAsk: fakePrefixAsker{}, Tracker: tracker,
 			}
-			if got.RatesFor == nil || got.RatesFor("x").Input != 9 || got.ThreadOf == nil || got.ThreadOf("").ID != "t1" ||
-				got.PrefixAsk == nil || got.CanSweepAtPing == nil || !got.CanSweepAtPing("s", "th") ||
-				got.OneHourFirst == nil || !got.OneHourFirst("", "", "", true) {
-				t.Errorf("mode %q bypass %v: a hook was not carried", mode, bypass)
+			got := in.opts()
+			name := fmt.Sprintf("mode %q bypass %v", mode, bypass)
+			if got.RatesFor == nil || got.RatesFor("x").Input != 9 {
+				t.Errorf("%s: RatesFor not carried", name)
+			}
+			if got.ThreadOf == nil || got.ThreadOf("").ID != "t1" {
+				t.Errorf("%s: ThreadOf not carried", name)
+			}
+			if got.CanSweepAtPing == nil || !got.CanSweepAtPing("s", "th") || got.CanSweepAtPing("s", "x") {
+				t.Errorf("%s: CanSweepAtPing not carried", name)
+			}
+			if got.OneHourFirst == nil || !got.OneHourFirst("", "", "", true) || got.OneHourFirst("", "", "", false) {
+				t.Errorf("%s: OneHourFirst not carried", name)
+			}
+			got.RatesFor, got.ThreadOf, got.CanSweepAtPing, got.OneHourFirst = nil, nil, nil, nil
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: opts differ from the pinned value\n got: %+v\nwant: %+v", name, got, want)
 			}
 		}
 	}
