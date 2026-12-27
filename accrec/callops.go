@@ -20,6 +20,10 @@ import (
 // A call that billed nothing (all four tiers and the output are 0) makes no operation either: the library marks
 // a spend with no usage as unpriced.
 //
+// A host that registers a billed-elsewhere callback (components.WithBilledElsewhereCallback, #1590) must not
+// also book these operations for the same calls. The callback and CallOps are two ways to book a call that no
+// other record books. A host that uses CallOps drops the callback first.
+//
 // Each operation:
 //
 //   - has the call's own id (ModelCall.ID, from components.NewCallID) as its op id, so a call fact joins to its
