@@ -745,6 +745,21 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 		return declineButReplayStale()
 	}
 
+	// The client's own compaction request commissions nothing. It asks the model to summarize the
+	// whole conversation, the client then replaces its history with that summary, and so the next
+	// request matches no prefix of this transcript: a summary of it is never applied. Cold, the
+	// request carries no cache marks, so the call would also pay full price on ~700k tokens. One
+	// gate stops every path below: the cold deferral, the sync and async commission, the prefix-ask
+	// hold and the keep-alive candidate. A deferral an earlier turn still holds for this thread
+	// belongs to the same transcript and goes too. Reuse above stays: it costs nothing.
+	// c.ClientCompaction false (unknown, or a host with no body) keeps today's behavior.
+	if c.ClientCompaction {
+		atomic.AddInt64(&cacheAwareClientCompactionGated, 1)
+		DropDeferredCacheAwareSummary(c.Session, c.Thread)
+		rep.Gate("client_compaction")
+		return declineButReplayStale()
+	}
+
 	// THE GATES DECIDE WHETHER TO PAY FOR A FRESH SUMMARY. `sized`/`resolvable` ask "is this
 	// request big enough" on the two separate rulers Trigger.Fires itself keeps separate (see its
 	// own docstring); `phased` asks "does the configured cache_state permit firing on THIS turn's

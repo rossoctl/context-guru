@@ -76,7 +76,7 @@ var finClass = hostcheck.Registry{
 	"ObserveSession": {Kind: hostcheck.Optional, Effect: "the shadow record is skipped"},
 	"ObserveThread":  {Kind: hostcheck.Optional, Effect: "the off-path run keeps Fin.ThreadID"},
 	"Compaction": {Kind: hostcheck.Optional,
-		Effect: "this request is not treated as the client's own compaction; no observation of the client's compaction point"},
+		Effect: "this request is not treated as the client's own compaction; no observation of the client's compaction point, and a held cache-aware summary is dispatched, not dropped"},
 	"Learn":   {Kind: hostcheck.Optional, Effect: "the zero key means no observation key to learn under"},
 	"Learner": {Kind: hostcheck.Optional, Effect: "the zero Learner silently ignores the observation (documented as valid)"},
 	"Touch": {Kind: hostcheck.Required,

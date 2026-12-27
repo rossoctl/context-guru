@@ -42,7 +42,8 @@ type Fin struct {
 
 	// Compaction says the request is the client's own compaction (agent.IsClientCompaction). Learn is its
 	// key (compactionpoint.LearnKeyFor). Together they make one observation of the client's compaction point
-	// (#1629). Learner may be the zero value.
+	// (#1629). Learner may be the zero value. A true Compaction also drops a held cache-aware summary instead of
+	// dispatching it (offload.DropDeferredCacheAwareSummary).
 	Compaction bool
 	Learn      compactionpoint.LearnKey
 	Learner    compactionpoint.Learner
@@ -59,7 +60,8 @@ type Fin struct {
 // Finish runs the steps after the response, in their order:
 //
 //  1. Touch (keep-alive), then Ledger (tool deferral);
-//  2. release a cache-aware summary the turn deferred because its cache was cold;
+//  2. release a cache-aware summary the turn deferred because its cache was cold (drop it when the request
+//     is the client's own compaction);
 //  3. run the warm sweep's question, if the trigger registered one;
 //  4. Counters (the host's SSE and usage counters);
 //  5. only when usage is OK: keep the billed input for the next turn, under the session and the
@@ -78,7 +80,13 @@ func Finish(f Fin) {
 	}
 	// Harmless, and nearly free, on a session that never deferred anything. A failed forward
 	// resolves the deferral too: see offload.ResolveDeferredCacheAwareSummary.
-	failOpen("deferred summary", func() { offload.ResolveDeferredCacheAwareSummary(f.Session, f.ThreadID) })
+	// The client's own compaction replaces the transcript a held summary covers, so that summary is
+	// dropped, not dispatched: its paid call would never be applied. Unknown reads as no compaction.
+	if f.Compaction {
+		failOpen("deferred summary", func() { offload.DropDeferredCacheAwareSummary(f.Session, f.ThreadID) })
+	} else {
+		failOpen("deferred summary", func() { offload.ResolveDeferredCacheAwareSummary(f.Session, f.ThreadID) })
+	}
 	failOpen("warm question", func() { offload.ResolveWarmQuestion(f.Session, f.ThreadID, f.Forwarded, f.CacheRead) })
 	if f.Counters != nil {
 		failOpen("counters", f.Counters)

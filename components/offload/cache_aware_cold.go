@@ -336,3 +336,34 @@ func ResolveDeferredCacheAwareSummary(session, threadID string) {
 		doneDispatching(key)
 	}
 }
+
+// Counters of commissions NOT paid for because the request is the client's own compaction. gated is a
+// request that reached the commission step and stopped there. dropped is a held deferral discarded
+// instead of dispatched.
+var (
+	cacheAwareClientCompactionGated   int64
+	cacheAwareClientCompactionDropped int64
+)
+
+// CacheAwareClientCompactionStats reports the commissions the summarizer skipped on a client compaction
+// request (gated) and the held deferrals it discarded (dropped), for /stats.
+func CacheAwareClientCompactionStats() (gated, dropped int64) {
+	return atomic.LoadInt64(&cacheAwareClientCompactionGated), atomic.LoadInt64(&cacheAwareClientCompactionDropped)
+}
+
+// DropDeferredCacheAwareSummary discards a summary held for the thread, cold or warm, without
+// dispatching it. It is ResolveDeferredCacheAwareSummary for a request that is the client's own
+// compaction: the held span belongs to the transcript the client is about to replace, so the paid call
+// would read a prefix that no later request shares and its summary would never be applied. A no-op when
+// nothing is held. Fail open: with no call to this function the deferral still dispatches, as before.
+func DropDeferredCacheAwareSummary(session, threadID string) {
+	key := thread.Key(session, threadID)
+	if d := takeColdDeferral(key); d != nil {
+		atomic.AddInt64(&cacheAwareClientCompactionDropped, 1)
+		doneDispatching(key)
+	}
+	if d := takeWarmDeferral(key); d != nil {
+		atomic.AddInt64(&cacheAwareClientCompactionDropped, 1)
+		doneDispatching(key)
+	}
+}
