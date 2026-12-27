@@ -42,6 +42,9 @@ type Config struct {
 	HashKeyFile string
 	// HashKeyID names the key in HashKeyFile (§6.1).
 	HashKeyID string
+	// PrefixAtMessages turns on events.WithPrefixAtMessages (accountant#243): one keyed hash plus
+	// a cumulative byte count per message position, on the forwarded body only. Off by default.
+	PrefixAtMessages bool
 
 	// InstanceID is the persisted service.instance.id (32 hex digits). It is the SAME id the metrics
 	// push keeps (proxyapp/metricspush.MachineID): one process has one instance id, so the caller
@@ -125,7 +128,11 @@ func Start(ctx context.Context, cfg Config) (*events.Emitter, Shutdown, error) {
 	// this engine's own cg.* facts were wired in (accountant#85/#150).
 	names := cgevents.Names()
 	names.BuiltinTools = cfg.BuiltinTools
-	emitter, err := events.New(logger, hasher, producer, events.WithNames(names))
+	opts := []events.Option{events.WithNames(names)}
+	if cfg.PrefixAtMessages {
+		opts = append(opts, events.WithPrefixAtMessages())
+	}
+	emitter, err := events.New(logger, hasher, producer, opts...)
 	if err != nil {
 		// Give the exporter back before returning: it holds a goroutine and a connection.
 		_ = provider.Shutdown(ctx)
