@@ -238,6 +238,20 @@ func TestBuildTriggerInputChatCompletionsToolMessage(t *testing.T) {
 	}
 }
 
+// context-guru#1833: the same trailing-noise skip on the Chat Completions wire, where each
+// tool result is its own entry (unlike Anthropic's one shared message).
+func TestBuildTriggerInputChatCompletionsSkipsTrailingSystemNoiseEntry(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"c1","content":"ok"},
+		{"role":"system","content":"<system-reminder><total_tokens>9000 tokens left</total_tokens></system-reminder>"}
+	]}`)
+	in := BuildTriggerInput(schema.WireOpenAI, body, false, false, 0, 0, false, agent.Client{})
+	if !in.AnyToolResult || !in.AllToolResult {
+		t.Errorf("in = %+v, want a pure tool_result last substantive message", in)
+	}
+}
+
 func TestBuildTriggerInputResponsesFunctionCallOutput(t *testing.T) {
 	body := []byte(`{"input":[
 		{"type":"function_call","call_id":"c1","name":"bash","arguments":"{}"},
