@@ -25,6 +25,32 @@
       "tooltip": "accountant's structural-events wire schema -- every field this dashboard queries is defined there."
     }
   ],
+  "templating": {
+    "list": [
+      {
+        "name": "producer_id",
+        "label": "Machine (producer_id)",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "events-clickhouse"
+        },
+        "query": {
+          "rawSql": "SELECT DISTINCT producer_id FROM requests ORDER BY producer_id",
+          "format": 1
+        },
+        "refresh": 1,
+        "sort": 1,
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
   "panels": [
     {
       "id": 1,
@@ -48,12 +74,14 @@
             "type": "grafana-clickhouse-datasource",
             "uid": "events-clickhouse"
           },
-          "rawSql": "SELECT toStartOfMinute(at) AS time, count() AS requests FROM requests WHERE $__timeFilter(at) GROUP BY time ORDER BY time",
+          "rawSql": "SELECT toStartOfMinute(at) AS time, count() AS requests FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) GROUP BY time ORDER BY time",
           "format": 0
         }
       ],
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "unit": "locale"
+        },
         "overrides": []
       },
       "options": {
@@ -85,7 +113,7 @@
             "type": "grafana-clickhouse-datasource",
             "uid": "events-clickhouse"
           },
-          "rawSql": "SELECT cache_phase, count() AS requests FROM requests WHERE $__timeFilter(at) GROUP BY cache_phase",
+          "rawSql": "SELECT cache_phase, count() AS requests FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) GROUP BY cache_phase",
           "format": 1
         }
       ],
@@ -117,12 +145,14 @@
             "type": "grafana-clickhouse-datasource",
             "uid": "events-clickhouse"
           },
-          "rawSql": "SELECT trigger_kind, count() AS requests FROM requests WHERE $__timeFilter(at) GROUP BY trigger_kind ORDER BY requests DESC",
+          "rawSql": "SELECT trigger_kind, count() AS requests FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) GROUP BY trigger_kind ORDER BY requests DESC",
           "format": 1
         }
       ],
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "unit": "locale"
+        },
         "overrides": []
       },
       "options": {
@@ -158,13 +188,13 @@
             "type": "grafana-clickhouse-datasource",
             "uid": "events-clickhouse"
           },
-          "rawSql": "SELECT sum(cg_saved_unique) AS tokens_saved FROM requests WHERE $__timeFilter(at)",
+          "rawSql": "SELECT sum(cg_saved_unique) AS tokens_saved FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote})",
           "format": 1
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
           "noValue": "no data"
         },
         "overrides": []
@@ -193,7 +223,178 @@
             "type": "grafana-clickhouse-datasource",
             "uid": "events-clickhouse"
           },
-          "rawSql": "SELECT at, event_id, producer_kind, model_sent, cache_phase, trigger_kind, cg_saved_unique, cost_amount FROM requests WHERE $__timeFilter(at) ORDER BY at DESC LIMIT 100",
+          "rawSql": "SELECT at, event_id, producer_kind, model_sent, cache_phase, trigger_kind, cg_saved_unique, cost_amount FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) ORDER BY at DESC LIMIT 100",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "event_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Download this event (otel_logs, 7-day TTL)",
+                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cg_saved_unique"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Recent pings",
+      "description": "One row per keep-alive ping (events.md Sec6.1), from the pings curated view. idle_ms: time since the previous ping or the window-opening request.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT at, event_id, producer_kind, cg_ping_outcome, cg_ping_kind, cg_ping_cost, idle_ms, opening_model_sent FROM pings WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) ORDER BY at DESC LIMIT 100",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "event_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Download this event (otel_logs, 7-day TTL)",
+                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Recent signals",
+      "description": "One row per client signal (events.md Sec6.13), from the signals curated view, joined to the session's next request if any.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT at, event_id, producer_kind, signal_event, signal_kind, signal_effect, next_request_event_id FROM signals WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) ORDER BY at DESC LIMIT 100",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "event_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Download this event (otel_logs, 7-day TTL)",
+                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Recent producer stats",
+      "description": "One row per producer.stats record (events.md Sec6.11), from the stats curated view: a producer's own counters since its run_id started, every 60s and at shutdown. stats_refused/stats_export_errors above 0 means lost events.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 46,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT at, event_id, producer_kind, producer_run_id, stats_emitted, stats_refused, stats_export_errors, stats_uptime_s, stats_extra_dropped FROM stats WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) ORDER BY at DESC LIMIT 100",
           "format": 1
         }
       ],

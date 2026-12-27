@@ -97,6 +97,20 @@ whoever already holds a specific `event_id` — this row's own description of wh
 and when it leaves the machine still applies; only where it can now be READ, inside this stack,
 has grown by these two accounts.
 
+The "sessions" and "traffic mix" dashboards, and the `stats`, `machine_traffic_mix` and
+`component_mix` curated views behind them (`deploy/events-collector/grafana/`,
+`deploy/events-collector/clickhouse/006_curated_views.sql`, rossoctl/context-guru#1832): more new
+internal READ paths onto this same already-described data, not a new field leaving a client
+machine. `machine_traffic_mix` and `component_mix` aggregate `requests`/`request_events` columns
+this row already covers (`pipeline_share`, `trigger_kind`, `cache_phase`, `reliable`, `x_str`,
+`cg_components`, body-shape counts); no new field is read from `otel_logs` or a typed table to
+build them. `stats` is a new curated view over `stats_events` (the Sub-plan A shutdown snapshot
+this row already describes) — before this PR, `stats_events` had no curated view, and
+`events_researcher`/`events_grafana` had no grant on it; this PR adds that grant, so a researcher
+and the dashboard can now read a table they could not read before, but every field in it is
+already described above. The dashboard account (`grafana`, role `events_grafana`) still reaches
+only curated views, nothing more.
+
 The `cg.ping.kind` fix (rossoctl/context-guru#1785, #1790, 2026-12-21): a behavior change for one
 edge case — a ping `cache_aware_summarizer`'s own committed call substituted for used to read as
 `plain`; it now reads `summary`, the value the schema already allowed but no code path set. No new

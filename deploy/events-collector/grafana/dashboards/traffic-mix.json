@@ -1,0 +1,592 @@
+{
+  "uid": "events-collector-traffic-mix",
+  "title": "Events collector \u2014 traffic mix",
+  "description": "Per-machine traffic composition (accountant#85) alongside the pipeline's savings share, to separate 'this machine's traffic has less to save' from 'the engine saves less on this machine' -- see clickhouse/006_curated_views.sql, machine_traffic_mix.",
+  "tags": [
+    "events-collector",
+    "accountant"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "links": [
+    {
+      "title": "Event schema spec (events.md)",
+      "type": "link",
+      "url": "https://github.com/rossoctl/accountant/blob/main/docs/events/events.md",
+      "icon": "external link",
+      "targetBlank": true,
+      "tooltip": "accountant's structural-events wire schema -- every field this dashboard queries is defined there."
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "producer_id",
+        "label": "Machine (producer_id)",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "events-clickhouse"
+        },
+        "query": {
+          "rawSql": "SELECT DISTINCT producer_id FROM requests ORDER BY producer_id",
+          "format": 1
+        },
+        "refresh": 1,
+        "sort": 1,
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "xychart",
+      "title": "Tokens saved per request vs. tool-loop traffic share, by machine",
+      "description": "x: share of this machine's requests whose trigger.kind is tool_result or mixed -- traffic shape that gives the engine removable tool-result bytes to sweep or defer. Reads as 0 on Cortex-sourced traffic until context-guru#1833 lands (Cortex does not yet fill trigger.kind beyond 'other'); the x-axis stays inert until then. y: component-level engine tokens saved per request (cg_components[].saved_gross, events.md Sec6.9.2 -- not bytes), not avg_pipeline_share -- that reads 0 for Cortex-sourced traffic by design, since booked_preset is a context-guru-proxy-only extra (context-guru#1833). Point size: request volume. Hover a point for its exact x/y, or match it to the table below (sorted by requests) to see which machine it is.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "WITH agg AS (SELECT producer_id, sum(requests) AS requests, avg(avg_pipeline_share) AS avg_pipeline_share, avg(tool_loop_share) AS tool_loop_share, avg(cache_hot_share) AS cache_hot_share, avg(unreliable_rate) AS unreliable_rate, avg(fallback_rate) AS fallback_rate, avg(avg_tool_bytes) AS avg_tool_bytes, avg(avg_msg_bytes) AS avg_msg_bytes, avg(avg_msg_tokens) AS avg_msg_tokens, sum(tokens_saved_gross) AS tokens_saved_gross FROM machine_traffic_mix WHERE day >= toDate($__fromTime) AND day <= toDate($__toTime) AND producer_id IN (${producer_id:singlequote}) GROUP BY producer_id) SELECT producer_id, requests, avg_pipeline_share, tool_loop_share, cache_hot_share, unreliable_rate, fallback_rate, avg_tool_bytes, avg_msg_bytes, avg_msg_tokens, tokens_saved_gross / requests AS tokens_saved_per_request FROM agg ORDER BY requests DESC",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {},
+          "unit": "locale"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tool_loop_share"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tokens_saved_per_request"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "seriesMapping": "manual",
+        "series": [
+          {
+            "x": "tool_loop_share",
+            "y": "tokens_saved_per_request",
+            "show": "points",
+            "pointSize": {
+              "field": "requests",
+              "min": 5,
+              "max": 40
+            }
+          }
+        ],
+        "tooltip": {
+          "mode": "single"
+        },
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "xychart",
+      "title": "Tokens saved per request vs. cache-hot traffic share, by machine",
+      "description": "x: share of this machine's requests with cache.phase hot. A machine running mostly cold-cache sessions (new threads, restarts, long idle gaps) has less room for the cache-aware savings paths to apply, whatever the engine does. y: component-level engine tokens saved per request (cg_components[].saved_gross, events.md Sec6.9.2 -- not bytes) -- see the first panel's description for why this is not avg_pipeline_share.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "WITH agg AS (SELECT producer_id, sum(requests) AS requests, avg(avg_pipeline_share) AS avg_pipeline_share, avg(tool_loop_share) AS tool_loop_share, avg(cache_hot_share) AS cache_hot_share, avg(unreliable_rate) AS unreliable_rate, avg(fallback_rate) AS fallback_rate, avg(avg_tool_bytes) AS avg_tool_bytes, avg(avg_msg_bytes) AS avg_msg_bytes, avg(avg_msg_tokens) AS avg_msg_tokens, sum(tokens_saved_gross) AS tokens_saved_gross FROM machine_traffic_mix WHERE day >= toDate($__fromTime) AND day <= toDate($__toTime) AND producer_id IN (${producer_id:singlequote}) GROUP BY producer_id) SELECT producer_id, requests, avg_pipeline_share, tool_loop_share, cache_hot_share, unreliable_rate, fallback_rate, avg_tool_bytes, avg_msg_bytes, avg_msg_tokens, tokens_saved_gross / requests AS tokens_saved_per_request FROM agg ORDER BY requests DESC",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {},
+          "unit": "locale"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cache_hot_share"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tokens_saved_per_request"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "seriesMapping": "manual",
+        "series": [
+          {
+            "x": "cache_hot_share",
+            "y": "tokens_saved_per_request",
+            "show": "points",
+            "pointSize": {
+              "field": "requests",
+              "min": 5,
+              "max": 40
+            }
+          }
+        ],
+        "tooltip": {
+          "mode": "single"
+        },
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Per-machine traffic mix",
+      "description": "unreliable_rate: share of requests with a fatal failed check (requests.reliable false) -- a high rate here means this machine's true savings may be under-counted by avg_pipeline_share, not that the engine saved less. fallback_rate: share where the proxy did not accept the accountant's own measured figure (x.acc_fallback, events.md Sec6.12) -- a high rate means avg_pipeline_share is not measuring the same thing across the machines being compared. Every share column here is an unweighted average of each day's own share, not a volume-weighted one -- a 3-request day counts the same as a 30,000-request day.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "WITH agg AS (SELECT producer_id, sum(requests) AS requests, avg(avg_pipeline_share) AS avg_pipeline_share, avg(tool_loop_share) AS tool_loop_share, avg(cache_hot_share) AS cache_hot_share, avg(unreliable_rate) AS unreliable_rate, avg(fallback_rate) AS fallback_rate, avg(avg_tool_bytes) AS avg_tool_bytes, avg(avg_msg_bytes) AS avg_msg_bytes, avg(avg_msg_tokens) AS avg_msg_tokens, sum(tokens_saved_gross) AS tokens_saved_gross FROM machine_traffic_mix WHERE day >= toDate($__fromTime) AND day <= toDate($__toTime) AND producer_id IN (${producer_id:singlequote}) GROUP BY producer_id) SELECT producer_id, requests, avg_pipeline_share, tool_loop_share, cache_hot_share, unreliable_rate, fallback_rate, avg_tool_bytes, avg_msg_bytes, avg_msg_tokens, tokens_saved_gross / requests AS tokens_saved_per_request FROM agg ORDER BY requests DESC",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "requests"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_pipeline_share"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tool_loop_share"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cache_hot_share"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "unreliable_rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "fallback_rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tokens_saved_per_request"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_msg_tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_tool_bytes"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_msg_bytes"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 4,
+      "type": "barchart",
+      "title": "Engine tokens saved by component, by machine",
+      "description": "Which cg_components (events.md Sec6.9.x) account for each machine's tokens_saved_per_request, above (engine tokens, not bytes). Stacked, so a component's share of one machine's total is visible, not just its raw size next to the other machine's.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "WITH agg AS (SELECT component, producer_id, sum(n) AS seen, sumIf(n, action = 'acted') AS acted, sum(saved_gross) AS saved_gross, sum(saved_unique) AS saved_unique FROM component_mix WHERE day >= toDate($__fromTime) AND day <= toDate($__toTime) AND producer_id IN (${producer_id:singlequote}) GROUP BY component, producer_id) SELECT component, producer_id, saved_gross FROM agg ORDER BY saved_gross DESC",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "xField": "x",
+        "stacking": "normal"
+      },
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "producer_id"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "barchart",
+      "title": "Act rate by component, by machine",
+      "description": "How often each component acted rather than skipped, one group of bars per component: acted / seen, where seen also counts an error or a reverted run, not only acted and skipped (events.md Sec6.9.2's action enum). A component with a 0% bar for one machine and a real rate for the other is a structural gap in that machine's traffic, not a tuning difference -- see cache_aware_summarizer and extract_llm_sweep against cache_hot_share, two panels up.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 22,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "WITH agg AS (SELECT component, producer_id, sum(n) AS seen, sumIf(n, action = 'acted') AS acted, sum(saved_gross) AS saved_gross, sum(saved_unique) AS saved_unique FROM component_mix WHERE day >= toDate($__fromTime) AND day <= toDate($__toTime) AND producer_id IN (${producer_id:singlequote}) GROUP BY component, producer_id) SELECT component, producer_id, acted / seen AS act_rate FROM agg ORDER BY act_rate DESC",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "xField": "x",
+        "stacking": "none"
+      },
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "producer_id"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Component savings and act rate, by machine",
+      "description": "seen: times this component had a chance to run (acted, skipped, errored or reverted). acted: times it changed something. act_rate: acted / seen. saved_gross, saved_unique: cg_components[].saved_gross/.saved_unique, engine tokens, summed.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "WITH agg AS (SELECT component, producer_id, sum(n) AS seen, sumIf(n, action = 'acted') AS acted, sum(saved_gross) AS saved_gross, sum(saved_unique) AS saved_unique FROM component_mix WHERE day >= toDate($__fromTime) AND day <= toDate($__toTime) AND producer_id IN (${producer_id:singlequote}) GROUP BY component, producer_id) SELECT component, producer_id, seen, acted, acted / seen AS act_rate, saved_gross, saved_unique FROM agg ORDER BY producer_id, saved_gross DESC",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "seen"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "acted"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "act_rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "saved_gross"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "saved_unique"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ]
+}

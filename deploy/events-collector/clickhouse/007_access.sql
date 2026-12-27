@@ -74,16 +74,19 @@ GRANT SELECT ON default.threads TO events_researcher;
 GRANT SELECT ON default.signals TO events_researcher;
 GRANT SELECT ON default.gaps TO events_researcher;
 GRANT SELECT ON default.savings TO events_researcher;
+GRANT SELECT ON default.machine_traffic_mix TO events_researcher;
+GRANT SELECT ON default.component_mix TO events_researcher;
+GRANT SELECT ON default.stats TO events_researcher;
 
 -- The dashboard's own role. Same SELECT grants as events_researcher, byte for byte -- the
 -- dashboard can see nothing a researcher's own account cannot -- but a SEPARATE role, so the
--- dashboard never inherits events_researcher_quota. Confirmed live: the committed dashboard
--- refreshes every 30s across 5 panels (600 queries/hour from one open tab alone, before the
--- ClickHouse plugin's own per-query connection-check overhead), which blows through the shared
--- 200/hour researcher bucket in about 20 minutes and then starves every human researcher's own
--- query too (events_researcher_quota has no KEYED BY, so ClickHouse's default key type NONE means
--- one shared counter for every account carrying the role). events_grafana_quota below gives the
--- dashboard its own, separately-sized bucket instead.
+-- dashboard never inherits events_researcher_quota. Confirmed live: the committed overview
+-- dashboard refreshes every 30s across 8 panels (960 queries/hour from one open tab alone, before
+-- the ClickHouse plugin's own per-query connection-check overhead), which blows through the
+-- shared 200/hour researcher bucket in a few minutes and then starves every human researcher's
+-- own query too (events_researcher_quota has no KEYED BY, so ClickHouse's default key type NONE
+-- means one shared counter for every account carrying the role). events_grafana_quota below gives
+-- the dashboard its own, separately-sized bucket instead.
 CREATE ROLE IF NOT EXISTS events_grafana;
 
 GRANT SELECT ON default.requests TO events_grafana;
@@ -101,12 +104,30 @@ GRANT SELECT ON default.threads TO events_grafana;
 GRANT SELECT ON default.signals TO events_grafana;
 GRANT SELECT ON default.gaps TO events_grafana;
 GRANT SELECT ON default.savings TO events_grafana;
+GRANT SELECT ON default.machine_traffic_mix TO events_grafana;
+GRANT SELECT ON default.component_mix TO events_grafana;
+GRANT SELECT ON default.stats TO events_grafana;
 
--- Sized for the dashboard's own traffic, not derived from a measured figure: 5 panels x 120
--- refreshes/hour (30s refresh) = 600/hour from one open tab, times a margin for the ClickHouse
--- plugin's per-query connection-check overhead and more than one tab open at once.
+-- Sized for all three dashboards' own traffic, not derived from a measured figure: the overview
+-- dashboard's 8 panels x 120 refreshes/hour (30s refresh) = 960/hour, the sessions dashboard's 10
+-- panels x 60 refreshes/hour (1m refresh) = 600/hour, and the traffic-mix dashboard's 6 panels x
+-- 12 refreshes/hour (5m refresh) = 72/hour, is 1632/hour from one tab of each open at once, times
+-- a margin for the ClickHouse plugin's per-query connection-check overhead and more than one tab
+-- of each open at once.
+--
+-- CREATE QUOTA IF NOT EXISTS is a no-op once the quota exists -- an upgrade that changes the
+-- MAX queries literal here (as this PR did, 3000 to 6000) would otherwise leave every already-
+-- installed deployment at the old limit forever, silently disagreeing with this file and with
+-- README.md. The unconditional ALTER QUOTA below re-applies the current limit on every re-run of
+-- this file (install.sh's apply_ddl does that on every install, not only a fresh one), the same
+-- way install.sh's own account-password rotation uses ALTER QUOTA, not CREATE QUOTA, to change an
+-- existing one.
 CREATE QUOTA IF NOT EXISTS events_grafana_quota
-    FOR INTERVAL 1 HOUR MAX queries = 3000
+    FOR INTERVAL 1 HOUR MAX queries = 6000
+    TO events_grafana;
+
+ALTER QUOTA events_grafana_quota
+    FOR INTERVAL 1 HOUR MAX queries = 6000
     TO events_grafana;
 
 -- The download service's own profile and quota. Unlike events_researcher_profile/
