@@ -173,6 +173,35 @@ func TestBuildTriggerInputAnthropicToolResultOnly(t *testing.T) {
 	}
 }
 
+// context-guru#1833: a trailing bare role:"system" entry (the Claude Agent SDK's own
+// remaining-budget reminder, appended after every turn) must not make a real tool_result read as
+// a user_prompt.
+func TestBuildTriggerInputSkipsTrailingSystemNoiseEntry(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"ok"}]},
+		{"role":"system","content":"<system-reminder><total_tokens>9000 tokens left</total_tokens></system-reminder>"}
+	]}`)
+	in := BuildTriggerInput(schema.WireAnthropic, body, false, false, 0, 0, false, agent.Client{})
+	if !in.AnyToolResult || !in.AllToolResult || in.AnyTextOrMedia {
+		t.Errorf("in = %+v, want AnyToolResult=true AllToolResult=true AnyTextOrMedia=false", in)
+	}
+	if in.MsgCount != 3 {
+		t.Errorf("MsgCount = %d, want 3 (the noise entry still counts)", in.MsgCount)
+	}
+}
+
+// Every entry is noise: BuildTriggerInput must not guess a shape from the system entry itself.
+func TestBuildTriggerInputAllSystemNoiseGivesZeroShape(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"system","content":"<system-reminder><total_tokens>9000 tokens left</total_tokens></system-reminder>"}
+	]}`)
+	in := BuildTriggerInput(schema.WireAnthropic, body, false, false, 0, 0, false, agent.Client{})
+	if in.AnyToolResult || in.AnyTextOrMedia || in.LastEntryIsAssistant {
+		t.Errorf("in = %+v, want every shape field false", in)
+	}
+}
+
 func TestBuildTriggerInputAnthropicMixed(t *testing.T) {
 	body := []byte(`{"messages":[
 		{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{}}]},
@@ -206,6 +235,20 @@ func TestBuildTriggerInputChatCompletionsToolMessage(t *testing.T) {
 	in := BuildTriggerInput(schema.WireOpenAI, body, false, false, 0, 0, false, agent.Client{})
 	if !in.AnyToolResult || !in.AllToolResult {
 		t.Errorf("in = %+v, want a pure tool_result last message", in)
+	}
+}
+
+// context-guru#1833: the same trailing-noise skip on the Chat Completions wire, where each
+// tool result is its own entry (unlike Anthropic's one shared message).
+func TestBuildTriggerInputChatCompletionsSkipsTrailingSystemNoiseEntry(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"c1","content":"ok"},
+		{"role":"system","content":"<system-reminder><total_tokens>9000 tokens left</total_tokens></system-reminder>"}
+	]}`)
+	in := BuildTriggerInput(schema.WireOpenAI, body, false, false, 0, 0, false, agent.Client{})
+	if !in.AnyToolResult || !in.AllToolResult {
+		t.Errorf("in = %+v, want a pure tool_result last substantive message", in)
 	}
 }
 
