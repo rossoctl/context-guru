@@ -72,8 +72,10 @@ func ClassifyProviderError(status int, body []byte) ProviderError {
 var plainIdent = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 var (
-	// A number with commas is read up to 15 characters. A limit of 16 or more characters (10^15 tokens or
-	// more) does not match, so it gives only the type. No real provider message has one.
+	// A number is read up to 15 characters, commas included. A digits-only limit of 16 or more characters does
+	// not match, so the result has only the type. A comma-grouped one matches in part, its first 15 characters
+	// (the comma after them satisfies the end of the pattern), so the limit reads truncated. No real provider
+	// message has either.
 	// prompt is too long: 203,705 > 200,000   |   prompt is too long: 203,705 tokens > 200,000 maximum
 	reTooLongPair = regexp.MustCompile(`prompt is too long: ([0-9][0-9,]{0,14}) (?:tokens )?> ([0-9][0-9,]{0,14})(?:[^0-9]|$)`)
 	// prompt is too long: this model's maximum context length is L tokens, but the prompt contains N tokens
