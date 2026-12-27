@@ -189,7 +189,7 @@ var optsClass = hostcheck.Registry{
 		Effect: "every session key is unnamespaced; fine for a single-tenant host, a cross-tenant collision risk for a multi-tenant one"},
 	"Bypass": {Kind: hostcheck.Optional, Effect: "no request bypasses the pipeline by default"},
 	"Client": {Kind: hostcheck.Optional,
-		Effect: "every request gets the generic client fallback rules (agent/rules.go)"},
+		Effect: "every request gets the generic client fallback rules (agent/rules.go); Ctx.ClientCompaction falls back to the prompt match only, so a header-marked compaction is missed"},
 	"Models": {Kind: hostcheck.Required, Effect: "the pipeline has no model spec to size or price against"},
 	"Window": {Kind: hostcheck.Optional,
 		Effect: "reads as unknown (0); a component deciding how full the context is gets no answer"},

@@ -14,6 +14,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/skills"
 	"github.com/rossoctl/context-guru/schema"
@@ -601,7 +602,7 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 	// chat.Input cannot change it.
 	rawInput := append([]bschemas.ChatMessage(nil), norm...)
 	c := &components.Ctx{Ctx: ctx, Session: res.Session, Thread: res.Thread.ID, ThreadParent: threadParent, ThreadInherits: threadInherits,
-		DeclaresTools: gjson.GetBytes(o.Body, "tools.#").Int() > 0, Store: st, Model: o.Models,
+		DeclaresTools: gjson.GetBytes(o.Body, "tools.#").Int() > 0, ClientCompaction: agent.IsClientCompaction(o.Client, o.Body), Store: st, Model: o.Models,
 		RawInput: rawInput,
 		// No explicit breakpoint on this route, and no anchor write (#730).
 		NoCacheBreakpoint: !explicitBreakpointProvider(bschemas.OpenAI),

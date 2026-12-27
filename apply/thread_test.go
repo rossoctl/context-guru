@@ -115,3 +115,33 @@ func TestCtxCarriesTheParentThreadOnBothEnvelopes(t *testing.T) {
 		})
 	}
 }
+
+// Ctx.ClientCompaction is set from the body and Opts.Client, on both wire envelopes: true for the
+// client's own compaction request (the prompt match), false for an ordinary request. A host needs no
+// wiring of its own.
+func TestCtxCarriesClientCompactionOnBothEnvelopes(t *testing.T) {
+	const prompt = "Your task is to create a detailed summary of the conversation so far."
+	for _, tc := range []struct {
+		name, api, field, model string
+	}{
+		{"messages", "", "messages", "claude-sonnet-5"},
+		{"responses", "responses", "input", "gpt-5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, c := range []struct {
+				text string
+				want bool
+			}{{"fix it", false}, {prompt, true}} {
+				var seen []components.Ctx
+				pipe := components.NewPipeline([]components.Component{parentSpy{&seen}}, nil)
+				body := `{"model":"` + tc.model + `","` + tc.field + `":[{"role":"user","content":"earlier"},{"role":"user","content":"` + c.text + `"}]}`
+				BodyOpts(context.Background(), pipe, store.NewMemory(store.Options{}),
+					Opts{Provider: bschemas.Anthropic, API: tc.api, Body: []byte(body), Session: "s"})
+				if len(seen) != 1 || seen[0].ClientCompaction != c.want {
+					t.Errorf("body ending %q: pipeline ran %d times, ClientCompaction = %v, want %v",
+						c.text, len(seen), len(seen) == 1 && seen[0].ClientCompaction, c.want)
+				}
+			}
+		})
+	}
+}

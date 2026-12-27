@@ -897,6 +897,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 		ThreadParent:      threadParent,
 		ThreadInherits:    threadInherits,
 		DeclaresTools:     gjson.GetBytes(body, "tools.#").Int() > 0,
+		ClientCompaction:  agent.IsClientCompaction(o.Client, o.Body),
 		Store:             st,
 		RawInput:          rawInput,
 		WireGroup:         wireGroups(slots),

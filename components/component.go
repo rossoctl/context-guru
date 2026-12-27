@@ -538,7 +538,15 @@ type Ctx struct {
 	// end-of-turn note). cache_aware_summarizer and summarize use it to decide whether a new
 	// inheriting thread keeps a copy of its parent's checkpoint (see offload.adoptParentCheckpoint).
 	DeclaresTools bool
-	Store         store.Store
+	// ClientCompaction says this request is the client's own compaction request (agent.IsClientCompaction:
+	// the client's mark, then the prompt match). The request asks the model for a summary of the whole
+	// conversation, and the client then replaces its history with that summary, so the next request
+	// shares no prefix with this one. A component that would pay for work on this transcript (a summary
+	// call, a keep-alive candidate) has no use for the result. apply sets it, from the request body and
+	// the Client in apply.Opts, so every host that calls apply gets it. false is "not a compaction, or
+	// unknown": the component keeps today's behavior (a host with no body, such as the bifrost adapter).
+	ClientCompaction bool
+	Store            store.Store
 	// DisallowCountChange prevents transcript-restructuring components from
 	// running when a host cannot safely write their output back to its wire shape.
 	DisallowCountChange bool

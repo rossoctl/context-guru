@@ -745,6 +745,22 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 		return declineButReplayStale()
 	}
 
+	// The client's own compaction request pays for nothing. It asks the model to summarize the whole
+	// conversation, the client then replaces its history with that summary, and so the next request
+	// matches no prefix of this transcript: a summary of it is never applied. Cold, the request
+	// carries no cache marks, so a call would also pay full price on ~700k tokens. Only the PAID
+	// steps below are skipped (the cold deferral, the prefix-ask hold, the async commission and the
+	// keep-alive candidate). Every gate and every decline keeps its result, so the body this request
+	// forwards is exactly what it was before: a cold request untouched, a warm one with the stale
+	// replay. A deferral an earlier turn still holds belongs to the same transcript and goes too.
+	// Reuse above stays: it costs nothing. c.ClientCompaction false (unknown, or a host with no
+	// body) keeps today's behavior.
+	if c.ClientCompaction {
+		atomic.AddInt64(&cacheAwareClientCompactionGated, 1)
+		DropDeferredCacheAwareSummary(c.Session, c.Thread)
+		rep.Gate("client_compaction")
+	}
+
 	// THE GATES DECIDE WHETHER TO PAY FOR A FRESH SUMMARY. `sized`/`resolvable` ask "is this
 	// request big enough" on the two separate rulers Trigger.Fires itself keeps separate (see its
 	// own docstring); `phased` asks "does the configured cache_state permit firing on THIS turn's
@@ -969,7 +985,9 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// incoming client). Only then may its answer's headers reach the user's ping row (#1016). An
 	// answer from the operator's configured model carries the OPERATOR's limit headers.
 	ownCredential := usePrefixAsk || usedSource == "incoming"
-	s.registerKeepAliveCandidate(c, call, path, span, end-start, ownCredential)
+	if !c.ClientCompaction {
+		s.registerKeepAliveCandidate(c, call, path, span, end-start, ownCredential)
+	}
 
 	// Don't pay for a summary the store cannot keep: a full marker promises the span is
 	// restorable, so check the room before the call rather than discovering it after.
@@ -1011,8 +1029,11 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// double-rewrite to avoid guarding against; Warm and PreExpiry mean the prefix the forwarded
 	// request is about to send is itself still live, so the side call already reads it.
 	if phase == components.CachePhaseCold {
-		s.deferSummary(c, call, path, "cold_deferred", false, false, span, end-start)
-		rep.Event("cold_commission_deferred")
+		// A compaction request holds nothing, but keeps the old result: the request goes untouched.
+		if !c.ClientCompaction {
+			s.deferSummary(c, call, path, "cold_deferred", false, false, span, end-start)
+			rep.Event("cold_commission_deferred")
+		}
 		rep.Skipped = true
 		return nil, nil
 	}
@@ -1033,8 +1054,10 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// every time. So it is held in the deferral registry the cold path uses, and the host's hook
 	// dispatches it after that put. This turn still replays any stale summary, below.
 	if path == "prefix_ask" {
-		s.deferSummary(c, call, path, "turn", reserved, true, span, end-start)
-		rep.Event(EventSummaryDeferredToStash)
+		if !c.ClientCompaction {
+			s.deferSummary(c, call, path, "turn", reserved, true, span, end-start)
+			rep.Event(EventSummaryDeferredToStash)
+		}
 		return declineButReplayStale()
 	}
 
@@ -1042,6 +1065,9 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// running it inline would stall the triggering turn by minutes — billed against the agent's own
 	// timeout. summarize_async.go exists for exactly this reason. So this turn forwards UNTOUCHED
 	// and the next eligible turn finds the checkpoint and splices; see cache_aware_async.go.
+	if c.ClientCompaction {
+		return declineButReplayStale() // the same return as below, with no call
+	}
 	if gate := s.startAsyncSummary(c, call, path, "turn", reserved, span, end-start); gate != "" {
 		rep.Gate(gate)
 	} else {
