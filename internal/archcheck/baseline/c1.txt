@@ -11,4 +11,4 @@ internal/deferred/deferred.go 1
 internal/skills/skills.go 1
 proxy/clientsignal.go 1
 tooldefer/tooldefer.go 8
-waitcause/waitcause.go 6
+waitcause/waitcause.go 4

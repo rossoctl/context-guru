@@ -75,7 +75,7 @@ The table lists every check. `make archcheck-docs` writes it from the check regi
 | --- | --- | --- | --- | --- | --- |
 | `a2` | report | a cost formula or a price-like literal outside the accountant | `internal/archcheck/checks/a2.go` | 15 / 28 | none |
 | `a3` | block | a token estimate by a fixed divisor, or a use of BilledDeltaFactor; use the accountant's live request ratio | `internal/archcheck/checks/a3.go` | 5 / 6 | none |
-| `c1` | block | a string that one client sends (a header, tool name, marker or prompt phrase) is outside the agent packages | `internal/archcheck/checks/c1.go` | 12 / 29 | `internal/archcheck/checks/c1_signals.txt` |
+| `c1` | block | a string that one client sends (a header, tool name, marker or prompt phrase) is outside the agent packages | `internal/archcheck/checks/c1.go` | 12 / 27 | `internal/archcheck/checks/c1_signals.txt` |
 | `c2` | block | library code reads User-Agent or a vendor header; take agent.Client from the host instead | `internal/archcheck/checks/c2.go` | 2 / 2 | none |
 | `c3` | report | a client is chosen by the route path; find it with agent.Identify from headers | `internal/archcheck/checks/c3.go` | 0 / 0 | none |
 | `h1` | block | a constant in a host package copies the value, or the name, of a library constant | `internal/archcheck/checks/h1.go` | 13 / 20 | `internal/archcheck/checks/h1_index.txt` |
