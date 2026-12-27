@@ -20,17 +20,17 @@ import (
 //
 // self is the path of the vettool binary. root is the module root.
 func Update(root, self string) error {
-	return update(root, self, RaiseAllowed(os.Getenv(AllowRaiseEnv)), committedBaseline, os.Stdout, os.Stderr)
+	return update(root, self, Checks(), RaiseAllowed(os.Getenv(AllowRaiseEnv)), committedBaseline, os.Stdout, os.Stderr)
 }
 
-func update(root, self string, allow bool, committed func(root, id string) (Baseline, error), stdout, stderr io.Writer) error {
+func update(root, self string, checks []Check, allow bool, committed func(root, id string) (Baseline, error), stdout, stderr io.Writer) error {
 	tmp, err := os.MkdirTemp("", "archcheck-counts-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
 	args := []string{"vet", "-vettool=" + self}
-	for _, c := range Checks() {
+	for _, c := range checks {
 		args = append(args, fmt.Sprintf("-%s.counts=%s", c.ID, filepath.Join(tmp, c.ID)))
 	}
 	args = append(args, "./...")
@@ -41,7 +41,6 @@ func update(root, self string, allow bool, committed func(root, id string) (Base
 		return fmt.Errorf("go vet: %w", err)
 	}
 	// Read every count and find every raise first. Nothing is written until the raises are judged.
-	checks := Checks()
 	merged := make([]Baseline, len(checks))
 	var raises []Raise
 	for i, c := range checks {

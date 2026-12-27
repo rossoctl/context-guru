@@ -98,6 +98,7 @@ archcheck-report: archcheck-build ## Print every finding of the report-mode arch
 	$(ARCHCHECK) report
 
 # The index files that archcheck-update rewrites. A refused update puts them back (from bin/archcheck-index-snap).
+# A new index tool must be added to this list. If it is not, a refused update leaves its index rewritten.
 ARCHCHECK_INDEXES := $(addprefix internal/archcheck/checks/,c1_signals.txt h1_index.txt h3_fields.txt h6_index.txt m1_rows.txt)
 ARCHCHECK_SNAP := bin/archcheck-index-snap
 

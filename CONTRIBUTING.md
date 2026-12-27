@@ -93,7 +93,7 @@ The table lists every check. `make archcheck-docs` writes it from the check regi
 
 Some rules are not archcheck checks. Each one has its own guard:
 
-- **R1**: `scripts/dev/pr-hygiene.sh`, run by the workflow `pr-hygiene.yaml`. It fails a PR that pins a pseudo-version in `go.mod`, adds a binary or LFS file, or has a bad commit trailer.
+- **R1**: `scripts/dev/pr-hygiene.sh`, run by the workflow `pr-hygiene.yaml`. It fails a PR that pins a pseudo-version in `go.mod`, adds a binary or LFS file, has a bad commit trailer, or raises an archcheck baseline line without a `Baseline raise:` line in the PR body.
 - **A1**: the vocabulary guard in `rossoctl/accountant`. It keeps context-guru words out of the accountant.
 - `internal/boundary`: a test. A core package must not create an HTTP client, send a request, or read an API key. It builds a `dispatch.Request` for the host.
 - `internal/timingguard`: a test. It fails when a test file gains a fixed wait. See "Waiting in tests".

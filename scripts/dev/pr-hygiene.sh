@@ -125,7 +125,12 @@ has_raise_reason() {
   while IFS= read -r l || [ -n "$l" ]; do
     l=${l%$'\r'}
     l=${l#"${l%%[![:space:]]*}"}  # leading blanks
-    l=${l#[-*] }                  # a list marker
+    l=${l#[-*] }                  # a bullet marker
+    l=${l#[0-9]. }                # a numbered marker ("1. ")
+    l=${l#[0-9][0-9]. }           # a numbered marker ("12. ")
+    l=${l#"**"}                   # bold
+    l=${l%"${l##*[![:space:]]}"}  # trailing blanks
+    l=${l%"**"}
     case $l in
       "$want"*) r=${l#"$want"}; r=${r//[[:space:]]/}; [ -n "$r" ] && return 0 ;;
     esac
@@ -137,7 +142,7 @@ if [ -n "${raises:-}" ]; then
     if [ -z "$body" ]; then
       no "baseline raise $id $file $old -> $new: pass --body-file so the PR body can be checked"
     elif ! has_raise_reason "$id" "$file"; then
-      no "baseline raise $id $file $old -> $new: the PR body needs a line \"Baseline raise: $id $file: <reason>\" with a reason"
+      no "baseline raise $id $file $old -> $new: the PR body needs a line \"Baseline raise: $id $file: <reason>\" with a reason (the line may start with a bullet, a number such as \"1. \", or bold)"
     fi
   done <<<"$raises"
 fi

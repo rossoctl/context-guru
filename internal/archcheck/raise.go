@@ -28,7 +28,7 @@ func (r Raise) String() string {
 	return fmt.Sprintf("%s %s %d -> %d", r.ID, r.File, r.Old, r.New)
 }
 
-// Raises lists the lines of cur that are above the same line of old, sorted by file. A new line
+// Raises lists the lines of cur that are above the same line of old, sorted by check id, then file. A new line
 // counts as a raise from 0. A line that is lower, equal or gone is never a raise.
 func Raises(id string, old, cur Baseline) []Raise {
 	var out []Raise

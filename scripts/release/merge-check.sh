@@ -53,7 +53,10 @@ git show "origin/$base:scripts/ci/affected-packages.sh" > "$tmp/affected-package
 chmod +x "$tmp/pr-hygiene.sh" "$tmp/affected-packages.sh"
 
 # The PR body is an input: a baseline raise needs a "Baseline raise:" line in it.
-gh pr view "$pr" --repo "$repo" --json body --jq .body > "$tmp/pr-body.md" || { echo "ERROR: gh pr view failed" >&2; exit 2; }
+body=$(gh pr view "$pr" --repo "$repo" --json body --jq .body) || { echo "ERROR: gh pr view failed" >&2; exit 2; }
+# An empty body is "null" in the JSON. The script must see an empty file, not the word.
+[ "$body" = null ] && body=
+printf '%s\n' "$body" > "$tmp/pr-body.md"
 if (cd "$wt" && "$tmp/pr-hygiene.sh" "origin/$base" --body-file "$tmp/pr-body.md") >"$tmp/hygiene.log" 2>&1; then echo "hygiene: clean (no go.mod pseudo-version, no binary or LFS file, no baseline raise without a reason)"
 else echo "hygiene: FAIL"; cat "$tmp/hygiene.log"; fail_step hygiene "$tmp/hygiene.log"; fi
 
