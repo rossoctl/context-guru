@@ -6,7 +6,7 @@
 #   2. `git merge-tree --write-tree` says whether the merge has a conflict. A conflict ends the run: CONFLICT;
 #   3. make a detached worktree, merge the PR into it, and remove it on any exit;
 #   4. run scripts/dev/pr-hygiene.sh (main's copy): a pseudo-version on a go.mod line the PR adds,
-#      and a binary or LFS file in the diff;
+#      a binary or LFS file in the diff, and a baseline raise with no "Baseline raise:" line in the PR body;
 #   5. run `go build ./...`, `go vet ./...` and `go test` (no -race) on the packages that
 #      scripts/ci/affected-packages.sh (main's copy) prints. When it prints none, no Go-relevant
 #      file changed, and the Go steps are skipped.
@@ -52,7 +52,9 @@ git show "origin/$base:scripts/dev/pr-hygiene.sh" > "$tmp/pr-hygiene.sh"
 git show "origin/$base:scripts/ci/affected-packages.sh" > "$tmp/affected-packages.sh"
 chmod +x "$tmp/pr-hygiene.sh" "$tmp/affected-packages.sh"
 
-if (cd "$wt" && "$tmp/pr-hygiene.sh" "origin/$base") >"$tmp/hygiene.log" 2>&1; then echo "hygiene: clean (no go.mod pseudo-version, no binary or LFS file)"
+# The PR body is an input: a baseline raise needs a "Baseline raise:" line in it.
+gh pr view "$pr" --repo "$repo" --json body --jq .body > "$tmp/pr-body.md" || { echo "ERROR: gh pr view failed" >&2; exit 2; }
+if (cd "$wt" && "$tmp/pr-hygiene.sh" "origin/$base" --body-file "$tmp/pr-body.md") >"$tmp/hygiene.log" 2>&1; then echo "hygiene: clean (no go.mod pseudo-version, no binary or LFS file, no baseline raise without a reason)"
 else echo "hygiene: FAIL"; cat "$tmp/hygiene.log"; fail_step hygiene "$tmp/hygiene.log"; fi
 
 pkgs=$(cd "$wt" && env -u GOFLAGS "$tmp/affected-packages.sh" "origin/$base")

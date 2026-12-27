@@ -2,9 +2,11 @@ name: PR hygiene
 
 # No path filter on purpose: a docs-only PR can add a binary or a pseudo-version too. The job is
 # fast (git, plus go for the script tests; the runner image has it). It needs the full history for the merge base. Item 4 (the PR body) runs in
-# scripts/release/check-ready.sh.
+# scripts/release/check-ready.sh too. The job gets the PR body for item 5 (a baseline raise needs a
+# "Baseline raise:" line in the body), so it runs again when the PR body is edited.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -21,7 +23,11 @@ jobs:
         with:
           fetch-depth: 0
       - name: PR hygiene
-        run: scripts/dev/pr-hygiene.sh "origin/${{ github.base_ref }}"
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          scripts/dev/pr-hygiene.sh "origin/${{ github.base_ref }}" --body-file "$RUNNER_TEMP/pr-body.md"
       - name: Tests of the hygiene scripts
         run: |
           scripts/dev/pr-hygiene_test.sh

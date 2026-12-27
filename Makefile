@@ -97,15 +97,23 @@ archcheck: archcheck-build ## Run the architecture checks (go vet with the inter
 archcheck-report: archcheck-build ## Print every finding of the report-mode architecture checks over the whole tree (no cache, never fails on a finding)
 	$(ARCHCHECK) report
 
+# The index files that archcheck-update rewrites. A refused update puts them back (from bin/archcheck-index-snap).
+ARCHCHECK_INDEXES := $(addprefix internal/archcheck/checks/,c1_signals.txt h1_index.txt h3_fields.txt h6_index.txt m1_rows.txt)
+ARCHCHECK_SNAP := bin/archcheck-index-snap
+
 .PHONY: archcheck-update
-archcheck-update: ## Rewrite the c1, h1, h3, h6 and m1 indexes and the archcheck baselines from the current tree (the baselines may only shrink)
-	go run ./internal/archcheck/cmd/c1index
-	go run ./internal/archcheck/cmd/h1index
-	go run ./internal/archcheck/cmd/h3index
-	go run ./internal/archcheck/cmd/h6index
-	go run ./internal/archcheck/cmd/m1index
-	$(MAKE) archcheck-build
-	$(ARCHCHECK) update
+archcheck-update: ## Rewrite the c1, h1, h3, h6 and m1 indexes and the archcheck baselines from the current tree. It refuses a baseline raise unless ALLOW_BASELINE_RAISE=1
+	@# The checks need the new indexes to count. A refused update puts the old indexes back, so it writes nothing.
+	mkdir -p $(ARCHCHECK_SNAP) && \
+	for f in $(ARCHCHECK_INDEXES); do cp $$f $(ARCHCHECK_SNAP)/$${f##*/}; done && \
+	if { go run ./internal/archcheck/cmd/c1index && \
+	     go run ./internal/archcheck/cmd/h1index && \
+	     go run ./internal/archcheck/cmd/h3index && \
+	     go run ./internal/archcheck/cmd/h6index && \
+	     go run ./internal/archcheck/cmd/m1index && \
+	     $(MAKE) archcheck-build && \
+	     $(ARCHCHECK) update; }; then :; \
+	else rc=$$?; for f in $(ARCHCHECK_INDEXES); do cp $(ARCHCHECK_SNAP)/$${f##*/} $$f; done; exit $$rc; fi
 	$(MAKE) archcheck-docs
 
 .PHONY: archcheck-docs

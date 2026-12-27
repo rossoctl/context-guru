@@ -15,8 +15,12 @@
 #      scripts/release/check-ready.sh apply (a "Signed-off-by: " line anywhere in the message).
 #   4. Only with --body-file: the PR body has no close keyword in a negation ("does not close #N").
 #      GitHub closes the issue anyway. Write "Refs #N".
+#   5. Baseline raises: for each line of internal/archcheck/baseline/<id>.txt that the PR raises (the
+#      count goes up, or the line is new), the PR body must have a line
+#      "Baseline raise: <id> <file>: <reason>" with a reason. A raise with no --body-file fails too.
+#      The "--body-only" form skips this item, because it has no git.
 #
-# Items 1 to 3 read git only. Exit 0: clean. Exit 1: a finding (each one is printed). Exit 2: bad input
+# Items 1 to 3 and the diff of item 5 read git only. Exit 0: clean. Exit 1: a finding (each one is printed). Exit 2: bad input
 # (the reason goes to stderr).
 #
 # Known limits: a doc or a test fixture that adds a line with the LFS pointer header
@@ -86,6 +90,20 @@ for c in $(git rev-list --no-merges "$mb..HEAD"); do
   grep -qiE '^[^[:alnum:]]*generated with' <<<"$msg" && no "commit $s has a \"Generated with\" line"
 done
 
+# 5. Baseline raises. The raised lines go to $raises as "<id> <file> <old> -> <new>"; the body check
+# comes after the body is known (below).
+raises=
+while IFS= read -r p; do
+  id=$(basename "$p" .txt)
+  # The first awk input is the baseline at the merge base (empty when the file is new). The "echo"
+  # keeps it from being an empty file, which would break the NR==FNR test.
+  raises+=$(awk -v id="$id" '
+    FNR == NR { if ($0 !~ /^[[:space:]]*#/ && NF == 2) old[$1] = $2 + 0; next }
+    $0 !~ /^[[:space:]]*#/ && NF == 2 { o = ($1 in old) ? old[$1] : 0; if ($2 + 0 > o) print id, $1, o, "->", $2 }
+  ' <(git show "$mb:$p" 2>/dev/null; echo) <(git show "HEAD:$p"))$'\n'
+done < <(git diff --name-only --no-renames --diff-filter=AM "$mb" HEAD -- 'internal/archcheck/baseline/*.txt')
+raises=$(grep . <<<"$raises" || true)
+
 fi
 
 # 4. Close keyword in a negation in the PR body.
@@ -98,6 +116,30 @@ if [ -n "$body" ]; then
   if [ -n "$hits" ]; then
     while IFS= read -r h; do no "PR body, line ${h%%:*}: close keyword in a negation: ${h#*:} (write \"Refs #N\")"; done <<<"$hits"
   fi
+fi
+
+# 5. (continued) Each raised baseline line needs a "Baseline raise: <id> <file>: <reason>" line in the body.
+# has_raise_reason <id> <file>: true when the body has the line, with a non-empty reason.
+has_raise_reason() {
+  local want="Baseline raise: $1 $2:" l r
+  while IFS= read -r l || [ -n "$l" ]; do
+    l=${l%$'\r'}
+    l=${l#"${l%%[![:space:]]*}"}  # leading blanks
+    l=${l#[-*] }                  # a list marker
+    case $l in
+      "$want"*) r=${l#"$want"}; r=${r//[[:space:]]/}; [ -n "$r" ] && return 0 ;;
+    esac
+  done <"$body"
+  return 1
+}
+if [ -n "${raises:-}" ]; then
+  while IFS=' ' read -r id file old arrow new; do
+    if [ -z "$body" ]; then
+      no "baseline raise $id $file $old -> $new: pass --body-file so the PR body can be checked"
+    elif ! has_raise_reason "$id" "$file"; then
+      no "baseline raise $id $file $old -> $new: the PR body needs a line \"Baseline raise: $id $file: <reason>\" with a reason"
+    fi
+  done <<<"$raises"
 fi
 
 [ "$fail" = 0 ] && echo "pr-hygiene: ok"

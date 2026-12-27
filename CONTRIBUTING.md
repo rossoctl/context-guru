@@ -120,6 +120,10 @@ Each check has:
 Lower or regenerate a baseline after you fix findings: `make archcheck-update`. Read the diff of the
 baseline files. Every number must go down or stay.
 
+`make archcheck-update` refuses a raise. A raise is a baseline line that goes up, or a new line. It writes nothing and prints each raised line as `<id> <file> <old> -> <new>`.
+To allow a deliberate raise, run `ALLOW_BASELINE_RAISE=1 make archcheck-update`. Then put one line in the PR body for each raised line: `Baseline raise: <id> <file>: <reason>`.
+PR hygiene (`scripts/dev/pr-hygiene.sh`) fails a PR that raises a baseline line with no such line, or with an empty reason.
+
 Add a check: add **one file** in `internal/archcheck/checks/` that calls `archcheck.Register` in
 `init` (see `h5.go`), and tests (see `h5_test.go` and `testdata/`). A check with no baseline file
 has an empty baseline. Create `internal/archcheck/baseline/<id>.txt` with `make archcheck-update`. Start a new check
