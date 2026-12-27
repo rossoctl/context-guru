@@ -187,6 +187,8 @@ var optsClass = hostcheck.Registry{
 		Effect: "selects Chat Completions/Messages, the default wire shape"},
 	"Session": {Kind: hostcheck.Optional,
 		Effect: "falls back to a content hash of the system prompt and the first user message; two tenants running the same agent on the same repository collide without Tenant set"},
+	"RequestID": {Kind: hostcheck.Optional,
+		Effect: "each model call a component makes has no parent request id, so a call that ends after its request cannot be joined to it"},
 	"ThreadOf": {Kind: hostcheck.Optional,
 		Effect: "every request stays on the primary thread; no thread-aware splitting"},
 	"Tenant": {Kind: hostcheck.Optional,

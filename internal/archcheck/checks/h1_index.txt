@@ -6,6 +6,8 @@ accrec	BaseTTL	3	time.Duration	300000000000
 accrec	ComputePanicked	2	untyped string	"compute_panicked"
 accrec	DeferralUnplaced	2	untyped string	"deferral_unplaced"
 accrec	EndedChangeComponent	2	untyped string	"ended_change"
+accrec	ErrClassMaxTokensTooLarge	2	untyped string	"max_tokens_too_large"
+accrec	ErrClassPromptTooLong	2	untyped string	"prompt_too_long"
 accrec	GateActedWithoutFigure	2	untyped string	"acted_without_figure"
 accrec	GateCheckOther	2	untyped string	"check_other"
 accrec	GateCheckSpans	2	untyped string	"check_spans"
@@ -151,6 +153,14 @@ components	FieldStrings	2	untyped string	"strings"
 components	MaxRateTiers	3	untyped int	3
 components	ModeObserve	2	github.com/rossoctl/context-guru/components.Mode	"observe"
 components	ModeSync	2	github.com/rossoctl/context-guru/components.Mode	"sync"
+components	PurposeExtract	2	untyped string	"extract"
+components	PurposeOther	2	untyped string	"other"
+components	PurposeSummary	2	untyped string	"summary"
+components	PurposeSweepQuestion	2	untyped string	"sweep_question"
+components	ReasonDeferred	2	untyped string	"deferred"
+components	ReasonInline	2	untyped string	"inline"
+components	ReasonRetryAfterError	2	untyped string	"retry_after_error"
+components	ReasonSubstitute	2	untyped string	"substitute"
 components/dsl	LossNone	3	github.com/rossoctl/context-guru/components/dsl.Lossiness	0
 components/dsl	LossTail	3	github.com/rossoctl/context-guru/components/dsl.Lossiness	1
 components/dsl	LossWhole	3	github.com/rossoctl/context-guru/components/dsl.Lossiness	2
