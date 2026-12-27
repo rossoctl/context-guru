@@ -75,6 +75,7 @@ GRANT SELECT ON default.signals TO events_researcher;
 GRANT SELECT ON default.gaps TO events_researcher;
 GRANT SELECT ON default.savings TO events_researcher;
 GRANT SELECT ON default.machine_traffic_mix TO events_researcher;
+GRANT SELECT ON default.component_mix TO events_researcher;
 GRANT SELECT ON default.stats TO events_researcher;
 
 -- The dashboard's own role. Same SELECT grants as events_researcher, byte for byte -- the
@@ -104,6 +105,7 @@ GRANT SELECT ON default.signals TO events_grafana;
 GRANT SELECT ON default.gaps TO events_grafana;
 GRANT SELECT ON default.savings TO events_grafana;
 GRANT SELECT ON default.machine_traffic_mix TO events_grafana;
+GRANT SELECT ON default.component_mix TO events_grafana;
 GRANT SELECT ON default.stats TO events_grafana;
 
 -- Sized for both dashboards' own traffic, not derived from a measured figure: the overview

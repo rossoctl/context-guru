@@ -387,6 +387,18 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "sessions"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "avg_cost_per_session"
             },
             "properties": [

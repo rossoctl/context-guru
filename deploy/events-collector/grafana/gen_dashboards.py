@@ -142,7 +142,9 @@ def barchart(pid: int, title: str, sql: str, x: int, y: int, w: int = 24, h: int
 
 def xychart(pid: int, title: str, sql: str, x: int, y: int, w: int = 24, h: int = 12, desc: str = "",
             x_field: str = "x", y_field: str = "y",
-            size_field: str | None = None, y_unit: str = NUMBER_UNIT) -> dict:
+            size_field: str | None = None, y_unit: str = NUMBER_UNIT, x_unit: str = NUMBER_UNIT,
+            x_min: float | None = None, x_max: float | None = None,
+            y_min: float | None = None, y_max: float | None = None) -> dict:
     """A scatter plot, one point per row the query returns (here, one point per machine): manual
     series mapping, since auto/table mode plots every other numeric column as its own y-series
     rather than the one x/y pair this needs.
@@ -165,21 +167,66 @@ def xychart(pid: int, title: str, sql: str, x: int, y: int, w: int = 24, h: int 
     whatever's already in `options`. No per-point text label is written (`XYChartTooltip.tsx`
     only ever reads `x`/`y`/`size`/`color` field values, never an arbitrary extra column), so a
     reader finds which point is which machine by hovering (x/y show in the tooltip) or by
-    cross-referencing the table below it, sorted the same way."""
+    cross-referencing the table below it, sorted the same way.
+
+    `x_min`/`x_max`/`y_min`/`y_max` pin an axis's domain instead of leaving it to
+    auto-range. When every row has the same value on an axis (for example, a share that is
+    0% for every machine in today's traffic), Grafana's auto-range picks a fallback domain
+    that a `percentunit`-formatted axis then displays multiplied by 100 again (a fallback
+    "100" reads as "10000%") -- pin the real domain (0 to 1 for a share) to avoid that."""
     series: dict = {"x": x_field, "y": y_field, "show": "points"}
     if size_field:
         series["pointSize"] = {"field": size_field, "min": 5, "max": 40}
     else:
         series["pointSize"] = {"fixed": 8}
+
+    def axis_props(unit: str, lo: float | None, hi: float | None) -> list:
+        props = [{"id": "unit", "value": unit}]
+        if lo is not None:
+            props.append({"id": "min", "value": lo})
+        if hi is not None:
+            props.append({"id": "max", "value": hi})
+        return props
+
     return panel(pid, title, "xychart", x, y, w, h, [target("A", sql, 1)], desc, extra={
         "fieldConfig": {"defaults": {"custom": {}, "unit": NUMBER_UNIT},
-                         "overrides": [{"matcher": {"id": "byName", "options": y_field},
-                                        "properties": [{"id": "unit", "value": y_unit}]}]},
+                         "overrides": [
+                             {"matcher": {"id": "byName", "options": x_field},
+                              "properties": axis_props(x_unit, x_min, x_max)},
+                             {"matcher": {"id": "byName", "options": y_field},
+                              "properties": axis_props(y_unit, y_min, y_max)},
+                         ]},
         "options": {
             "seriesMapping": "manual",
             "series": [series],
             "tooltip": {"mode": "single"},
             "legend": {"showLegend": False},
+        },
+    })
+
+
+def category_barchart(pid: int, title: str, sql: str, x: int, y: int, w: int = 24, h: int = 10,
+                       desc: str = "", x_field: str = "x", y_field: str = "y",
+                       split_field: str = "producer_id", unit: str = NUMBER_UNIT,
+                       stacking: str = "none") -> dict:
+    """One bar group per `x_field` value (here, one per component), split into one bar per
+    `split_field` value (here, one per machine) -- unlike `barchart()`, `x_field` is a plain
+    category, not a time bucket, so the ClickHouse "time series" long-to-wide pivot does not
+    apply. The `partitionByValues` core transformation does the same long-to-wide pivot Grafana's
+    own UI "Partition by values" does: one output field per distinct `split_field` value, each
+    named after it. `stacking`: "none" for a grouped bar (compare machines side by side) or
+    "normal" for a stacked bar (compare each machine's share of the total)."""
+    return panel(pid, title, "barchart", x, y, w, h, [target("A", sql, 1)], desc, extra={
+        "fieldConfig": {"defaults": {"unit": unit}},
+        "transformations": [{
+            "id": "partitionByValues",
+            "options": {"fields": [split_field], "keepFields": False,
+                        "naming": {"asLabels": True}},
+        }],
+        "options": {
+            "legend": {"displayMode": "table", "placement": "bottom"},
+            "xField": x_field,
+            "stacking": stacking,
         },
     })
 
@@ -424,6 +471,12 @@ def sessions() -> dict:
 DAY_FILTER = "day >= toDate($__fromTime) AND day <= toDate($__toTime)"
 
 MACHINE_TRAFFIC_SQL = (
+    # A CTE, not one flat GROUP BY: ClickHouse resolves a bare column name in a second
+    # aggregate as the first aggregate's own output alias when both share a name (here,
+    # "requests"), so `sum(bytes_saved_gross) / sum(requests)` in the same SELECT as
+    # `sum(requests) AS requests` nests sum() inside sum() and fails ILLEGAL_AGGREGATION.
+    # Aggregating in the CTE and dividing in the outer SELECT keeps the two steps apart.
+    "WITH agg AS ("
     "SELECT producer_id, "
     "sum(requests) AS requests, "
     "avg(avg_pipeline_share) AS avg_pipeline_share, "
@@ -433,36 +486,79 @@ MACHINE_TRAFFIC_SQL = (
     "avg(fallback_rate) AS fallback_rate, "
     "avg(avg_tool_bytes) AS avg_tool_bytes, "
     "avg(avg_msg_bytes) AS avg_msg_bytes, "
-    "avg(avg_msg_tokens) AS avg_msg_tokens "
+    "avg(avg_msg_tokens) AS avg_msg_tokens, "
+    "sum(bytes_saved_gross) AS bytes_saved_gross "
     "FROM machine_traffic_mix "
     f"WHERE {DAY_FILTER} AND {PRODUCER_FILTER} "
-    "GROUP BY producer_id ORDER BY requests DESC"
+    "GROUP BY producer_id) "
+    "SELECT producer_id, requests, avg_pipeline_share, tool_loop_share, cache_hot_share, "
+    "unreliable_rate, fallback_rate, avg_tool_bytes, avg_msg_bytes, avg_msg_tokens, "
+    "bytes_saved_gross / requests AS bytes_saved_per_request "
+    "FROM agg ORDER BY requests DESC"
+)
+
+# component_mix (006_curated_views.sql) is one row per producer_id/day/component/action. The CTE
+# collapses day and folds "acted" vs. "skipped" into one row per producer_id/component, since
+# that's the breakdown that showed which component explains a savings-rate difference, not the
+# daily trend.
+_COMPONENT_AGG_CTE = (
+    "WITH agg AS ("
+    "SELECT component, producer_id, "
+    "sum(n) AS seen, "
+    "sumIf(n, action = 'acted') AS acted, "
+    "sum(saved_gross) AS saved_gross, "
+    "sum(saved_unique) AS saved_unique "
+    "FROM component_mix "
+    f"WHERE {DAY_FILTER} AND {PRODUCER_FILTER} "
+    "GROUP BY component, producer_id) "
+)
+
+COMPONENT_SAVED_SQL = (
+    _COMPONENT_AGG_CTE +
+    "SELECT component, producer_id, saved_gross FROM agg ORDER BY saved_gross DESC"
+)
+
+COMPONENT_ACT_RATE_SQL = (
+    _COMPONENT_AGG_CTE +
+    "SELECT component, producer_id, acted / seen AS act_rate FROM agg ORDER BY act_rate DESC"
+)
+
+COMPONENT_MIX_TABLE_SQL = (
+    _COMPONENT_AGG_CTE +
+    "SELECT component, producer_id, seen, acted, acted / seen AS act_rate, saved_gross, "
+    "saved_unique FROM agg ORDER BY producer_id, saved_gross DESC"
 )
 
 
 def traffic_mix() -> dict:
     panels = [
         xychart(
-            1, "Savings share vs. tool-loop traffic share, by machine", MACHINE_TRAFFIC_SQL,
+            1, "Bytes saved per request vs. tool-loop traffic share, by machine", MACHINE_TRAFFIC_SQL,
             0, 0, w=12, h=12,
-            x_field="tool_loop_share", y_field="avg_pipeline_share",
-            size_field="requests", y_unit="percentunit",
+            x_field="tool_loop_share", y_field="bytes_saved_per_request",
+            size_field="requests", x_unit="percentunit", y_unit="bytes",
+            x_min=0, x_max=1,
             desc="x: share of this machine's requests whose trigger.kind is tool_result or mixed "
                  "-- traffic shape that gives the engine removable tool-result bytes to sweep or "
-                 "defer. y: the pipeline's average savings share. Point size: request volume. A "
-                 "lower-left machine's traffic structurally has less for the engine to remove, "
-                 "independent of how well the engine runs there. Hover a point for its exact "
-                 "x/y, or match it to the table below (sorted by requests) to see which machine "
-                 "it is.",
+                 "defer. Reads as 0 on Cortex-sourced traffic until context-guru#1833 lands (Cortex "
+                 "does not yet fill trigger.kind beyond 'other'); the x-axis stays inert until "
+                 "then. y: component-level bytes saved per request (cg_components[].saved_gross), "
+                 "not avg_pipeline_share -- that reads 0 for Cortex-sourced traffic by design, "
+                 "since booked_preset is a context-guru-proxy-only extra (context-guru#1833). "
+                 "Point size: request volume. Hover a point for its exact x/y, or match it to the "
+                 "table below (sorted by requests) to see which machine it is.",
         ),
         xychart(
-            2, "Savings share vs. cache-hot traffic share, by machine", MACHINE_TRAFFIC_SQL,
+            2, "Bytes saved per request vs. cache-hot traffic share, by machine", MACHINE_TRAFFIC_SQL,
             12, 0, w=12, h=12,
-            x_field="cache_hot_share", y_field="avg_pipeline_share",
-            size_field="requests", y_unit="percentunit",
+            x_field="cache_hot_share", y_field="bytes_saved_per_request",
+            size_field="requests", x_unit="percentunit", y_unit="bytes",
+            x_min=0, x_max=1,
             desc="x: share of this machine's requests with cache.phase hot. A machine running "
                  "mostly cold-cache sessions (new threads, restarts, long idle gaps) has less room "
-                 "for the cache-aware savings paths to apply, whatever the engine does.",
+                 "for the cache-aware savings paths to apply, whatever the engine does. y: "
+                 "component-level bytes saved per request (cg_components[].saved_gross) -- see "
+                 "the first panel's description for why this is not avg_pipeline_share.",
         ),
         table(
             3, "Per-machine traffic mix", MACHINE_TRAFFIC_SQL,
@@ -478,8 +574,38 @@ def traffic_mix() -> dict:
                 *number_columns("requests"),
                 *number_columns("avg_pipeline_share", "tool_loop_share", "cache_hot_share",
                                  "unreliable_rate", "fallback_rate", unit="percentunit"),
-                *number_columns("avg_tool_bytes", "avg_msg_bytes", unit="bytes"),
+                *number_columns("bytes_saved_per_request", "avg_tool_bytes", "avg_msg_bytes",
+                                 unit="bytes"),
                 *number_columns("avg_msg_tokens"),
+            ],
+        ),
+        category_barchart(
+            4, "Bytes saved by component, by machine", COMPONENT_SAVED_SQL,
+            0, 22, w=12, h=10, unit="bytes", stacking="normal",
+            desc="Which cg_components (events.md Sec6.9.x) account for each machine's "
+                 "bytes_saved_per_request, above. Stacked, so a component's share of one "
+                 "machine's total is visible, not just its raw size next to the other "
+                 "machine's.",
+        ),
+        category_barchart(
+            5, "Act rate by component, by machine", COMPONENT_ACT_RATE_SQL,
+            12, 22, w=12, h=10, unit="percentunit", stacking="none",
+            desc="How often each component acted rather than skipped (acted / (acted + "
+                 "skipped)), one group of bars per component. A component with a 0% bar for "
+                 "one machine and a real rate for the other is a structural gap in that "
+                 "machine's traffic, not a tuning difference -- see cache_aware_summarizer "
+                 "and extract_llm_sweep against cache_hot_share, two panels up.",
+        ),
+        table(
+            6, "Component savings and act rate, by machine", COMPONENT_MIX_TABLE_SQL,
+            0, 32, w=24, h=10,
+            desc="seen: times this component had a chance to run. acted: times it changed "
+                 "something. act_rate: acted / seen. saved_gross, saved_unique: "
+                 "cg_components[].saved_gross/.saved_unique, summed.",
+            overrides=[
+                *number_columns("seen", "acted"),
+                *number_columns("act_rate", unit="percentunit"),
+                *number_columns("saved_gross", "saved_unique", unit="bytes"),
             ],
         ),
     ]
