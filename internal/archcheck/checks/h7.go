@@ -61,6 +61,15 @@ import (
 // a.b.c = A(); B(a.b.c)), which links no steps; and a function literal that reads a variable
 // assigned later in the function. The literal is read at its source position, so that link is lost.
 //
+// The rule for a call that builds a function value (below) has 3 more limits:
+//   - An option constructor inside a composite literal argument still counts as a step, for
+//     example lib.New([]lib.Option{lib.WithA(x)}). Only a call that stands directly in the argument
+//     list is a value. A closure inside a composite literal keeps the old rule.
+//   - A function-returning call in an argument list that also acts now is no step. Examples:
+//     lib.Register(lib.MakeHandler(db)), and the arguments of a defer or go call.
+//   - A step made in the body of an earlier sibling closure counts as a host value for a later
+//     closure argument.
+//
 // False hits to expect:
 //   - A host that fills a record field by field (snap.A = lib.A(); snap.B = lib.B()) and then
 //     passes the record to a library function links all those steps through the record. The handler
@@ -313,6 +322,9 @@ func (w *h7Walker) call(c *ast.CallExpr) []int {
 
 // evalArg returns the steps that reach the value of one argument of a call. A call that builds a
 // function value is no step there, and a function literal does not give its returns to the call.
+//
+// The rule assumes that building a function value does nothing. The limits are in the doc of the
+// check, in the paragraph on a call that builds a function value.
 func (w *h7Walker) evalArg(a ast.Expr) []int {
 	switch x := ast.Unparen(a).(type) {
 	case *ast.FuncLit:
