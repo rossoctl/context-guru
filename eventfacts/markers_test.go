@@ -1,4 +1,4 @@
-package waitcause
+package eventfacts
 
 import (
 	"testing"
@@ -7,9 +7,10 @@ import (
 )
 
 // These cover the two exported, text-only readers trigger.kind (accountant/events, events.md
-// §6.5.1) uses, which classifyWake itself reads off the same text via the same regexes: see
-// classifyWake's own switch and TestClassifyWake* in waitcause_test.go for the behavior these
-// two functions factor out.
+// §6.5.1) uses: self-contained copies of the same two checks waitcause.classifyWake makes over
+// its own regexes (waitcause/waitcause.go's own doc comment on why they are copies, not a shared
+// call) -- see classifyWake's own switch and TestClassifyWake* in waitcause/waitcause_test.go for
+// the behavior these two functions factor out there.
 
 func TestTeammateMarkerOnTeammateMessage(t *testing.T) {
 	if !TeammateMarker(agent.Client{}, `<teammate-message from="peer">hi</teammate-message>`) {

@@ -1051,18 +1051,10 @@ func classifyWake(entries []bschemas.ChatMessage, cl agent.Client) string {
 	}
 }
 
-// TeammateMarker and BackgroundFinishMarker are the two textual markers classifyWake itself reads
-// off a text block (teammateMarkerRE / cl.Injected().IsTeammate, and taskNotifMarkerRE /
-// agentMessageFromRE), exported for a caller outside this package that needs exactly these two
-// structural reads and nothing else this package computes — accountant/events' trigger.kind
-// (events.md §6.5.1) separates "a teammate's message" and "a background task's own finish signal"
-// from classifyWake's own, coarser WakeTeammate/WakeBackground classification, which also folds in
-// its own notion of "the last substantive entry" and a tool_result/plain-text priority order that
-// trigger.kind's own rule table does not share. Both are pure text matches; no state, no lock.
-func TeammateMarker(cl agent.Client, text string) bool {
-	return teammateMarkerRE.MatchString(text) || cl.Injected().IsTeammate(text)
-}
-
-func BackgroundFinishMarker(text string) bool {
-	return taskNotifMarkerRE.MatchString(text) || agentMessageFromRE.MatchString(text)
-}
+// accountant/events' trigger.kind (events.md §6.5.1) used to call this package's own
+// TeammateMarker/BackgroundFinishMarker for its own, narrower "a teammate's message"/"a background
+// task's own finish signal" reads. Those two are now eventfacts.TeammateMarker/
+// BackgroundFinishMarker, self-contained copies of the same two checks (eventfacts/trigger.go's
+// own doc comment on why): that package cannot import this one (its own dependency-light boundary
+// test forbids the apply dependency this package carries for its own, unrelated reasons), so the
+// two live on there instead of being exported from here.

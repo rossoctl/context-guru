@@ -1,4 +1,4 @@
-package accrec
+package eventfacts
 
 import (
 	"testing"
