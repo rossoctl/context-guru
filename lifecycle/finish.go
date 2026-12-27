@@ -85,7 +85,7 @@ func Finish(f Fin) {
 	if f.Compaction {
 		failOpen("deferred summary", func() { offload.DropDeferredCacheAwareSummary(f.Session, f.ThreadID) })
 	} else {
-		failOpen("deferred summary", func() { offload.ResolveDeferredCacheAwareSummary(f.Session, f.ThreadID) })
+		failOpen("deferred summary", func() { offload.ResolveDeferredCacheAwareSummaryAfter(f.Session, f.ThreadID, !f.Forwarded) })
 	}
 	failOpen("warm question", func() { offload.ResolveWarmQuestion(f.Session, f.ThreadID, f.Forwarded, f.CacheRead) })
 	if f.Counters != nil {

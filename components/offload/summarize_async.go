@@ -261,6 +261,7 @@ func (s *Summarize) startAsyncSummary(c *components.Ctx, model components.Model,
 	// race; the race detector trips on it, and it is exactly the shape where the NEXT field write
 	// becomes a silent production race. A review found it.
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
+	origin := originOf(c)
 	// Snapshotting st's erase state HERE too, for the same reason: commitAsyncSummary and
 	// deferUsage both check it right before they write, and a snapshot read from inside the
 	// goroutine would be the store's state at COMMIT time, not at commission time, so it could
@@ -311,7 +312,7 @@ func (s *Summarize) startAsyncSummary(c *components.Ctx, model components.Model,
 		// erase check commitAsyncSummary uses below: a write refused because the session was
 		// erased must not leave a usage row behind either (#1801 review, finding 3).
 		if eraseStillSafe(st, before, hasGen) {
-			deferUsage(st, session, "summarize", "", "turn", callMs, callSink)
+			deferUsage(origin, st, session, "summarize", "", "turn", callMs, callSink)
 		}
 		if err != nil {
 			// Classified here rather than swallowed: with nothing on the hot path waiting for
@@ -462,6 +463,62 @@ type deferredCall struct {
 	// dashboard's component-cost query (dash/query.go) leaves such rows out of the gateway
 	// cost-share split and adds their own cost back afterwards.
 	BilledElsewhere bool `json:"billed_elsewhere,omitempty"`
+	// CacheWrite1h is the part of CacheWrite billed at the one-hour rate (a subset).
+	CacheWrite1h int `json:"cache_write_1h,omitempty"`
+	// ID is the call's op id (components.NewCallID). ParentRequestID and ParentThread name the request that
+	// started the call. Reason is why it ran (components.Reason*). They let a late call be joined to its
+	// parent: the call ends after the parent's own record is written.
+	ID              string `json:"id,omitempty"`
+	ParentRequestID string `json:"parent_request_id,omitempty"`
+	ParentThread    string `json:"parent_thread,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+}
+
+// callOrigin is what a detached call records of the request that started it. It is read on the request's
+// goroutine, before the call starts (originOf), because a detached goroutine must not read the live Ctx.
+type callOrigin struct {
+	RequestID, Thread string
+	// AfterError says the parent request got no 2xx answer, so a call dispatched when it ended is a retry
+	// after that error (components.ReasonRetryAfterError).
+	AfterError bool
+}
+
+// afterErrorKey marks a context as the one of a call dispatched after its parent request failed.
+type afterErrorKey struct{}
+
+// originOf reads the origin of a call from c: the request id and thread, and whether the host dispatched the
+// call because the request failed (markAfterError). Nil-safe.
+func originOf(c *components.Ctx) callOrigin {
+	if c == nil {
+		return callOrigin{}
+	}
+	o := callOrigin{RequestID: c.RequestID, Thread: c.Thread}
+	if c.Ctx != nil {
+		o.AfterError, _ = c.Ctx.Value(afterErrorKey{}).(bool)
+	}
+	return o
+}
+
+// markAfterError returns a Ctx like c whose originOf says the call follows a failed parent request.
+func markAfterError(c *components.Ctx) *components.Ctx {
+	if c == nil || c.Ctx == nil {
+		return c
+	}
+	cc := *c
+	cc.Ctx = context.WithValue(c.Ctx, afterErrorKey{}, true)
+	return &cc
+}
+
+// reasonOf says why a detached call ran, from its trigger and its origin. A call sent in place of a keep-alive
+// ping is a substitute. Any other detached call is deferred, or a retry when the parent request failed.
+func reasonOf(trigger string, o callOrigin) string {
+	switch {
+	case strings.HasPrefix(trigger, "keepalive_substitute") || trigger == "keepalive_ping":
+		return components.ReasonSubstitute
+	case o.AfterError:
+		return components.ReasonRetryAfterError
+	}
+	return components.ReasonDeferred
 }
 
 // maxDeferredCallDetails bounds the per-call detail list — see deferredUsage's own comment on
@@ -488,17 +545,17 @@ const maxDeferredCallDetails = 4
 // from the other side. store.Store offers no atomic read-and-clear, so the mutex is the mechanism.
 var deferredUsageMu sync.Mutex
 
-func deferUsage(st store.Store, session, component, path, trigger string, latencyMs float64, sink *cheapmodel.Sink) {
-	deferUsageAs(st, session, component, path, trigger, latencyMs, sink, false)
+func deferUsage(origin callOrigin, st store.Store, session, component, path, trigger string, latencyMs float64, sink *cheapmodel.Sink) {
+	deferUsageAs(origin, st, session, component, path, trigger, latencyMs, sink, false)
 }
 
 // deferDetailOnly records a call's detail row for the next real turn WITHOUT adding its tokens to
 // the deferred ledger — for a call another record already bills (see deferredCall.BilledElsewhere).
-func deferDetailOnly(st store.Store, session, component, path, trigger string, latencyMs float64, sink *cheapmodel.Sink) {
-	deferUsageAs(st, session, component, path, trigger, latencyMs, sink, true)
+func deferDetailOnly(origin callOrigin, st store.Store, session, component, path, trigger string, latencyMs float64, sink *cheapmodel.Sink) {
+	deferUsageAs(origin, st, session, component, path, trigger, latencyMs, sink, true)
 }
 
-func deferUsageAs(st store.Store, session, component, path, trigger string, latencyMs float64,
+func deferUsageAs(origin callOrigin, st store.Store, session, component, path, trigger string, latencyMs float64,
 	sink *cheapmodel.Sink, billedElsewhere bool) {
 	if st == nil || session == "" || sink == nil {
 		return
@@ -511,7 +568,9 @@ func deferUsageAs(st store.Store, session, component, path, trigger string, late
 		return
 	}
 	detail := deferredCall{Model: sink.Model(), In: int(in), Out: int(out), CacheWrite: int(cw), CacheRead: int(cr),
-		Component: component, Path: path, Trigger: trigger, LatencyMs: latencyMs, BilledElsewhere: billedElsewhere}
+		Component: component, Path: path, Trigger: trigger, LatencyMs: latencyMs, BilledElsewhere: billedElsewhere,
+		CacheWrite1h: int(sink.CacheWrite1h()), ID: components.NewCallID(origin.RequestID, component),
+		ParentRequestID: origin.RequestID, ParentThread: origin.Thread, Reason: reasonOf(trigger, origin)}
 	u := deferredUsage{Model: sink.Model()}
 	if !billedElsewhere {
 		u.In, u.Out, u.CacheWrite, u.CacheRead = int(in), int(out), int(cw), int(cr)
@@ -605,9 +664,11 @@ func takeDeferredUsage(c *components.Ctx, rep *components.Report) {
 			CompletionTokens: int64(dc.Out),
 			CacheRead:        int64(dc.CacheRead),
 			CacheWrite:       int64(dc.CacheWrite),
-			CostUSD:          rates.Cost(int64(dc.In), int64(dc.Out), int64(dc.CacheWrite), int64(dc.CacheRead)),
-			LatencyMs:        dc.LatencyMs,
-			Accepted:         true,
+			CacheWrite1h:     int64(dc.CacheWrite1h),
+			ID:               dc.ID, ParentRequestID: dc.ParentRequestID, ParentThread: dc.ParentThread, Reason: dc.Reason,
+			CostUSD:   rates.Cost(int64(dc.In), int64(dc.Out), int64(dc.CacheWrite), int64(dc.CacheRead)),
+			LatencyMs: dc.LatencyMs,
+			Accepted:  true,
 		})
 	}
 }

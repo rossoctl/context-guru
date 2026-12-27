@@ -802,14 +802,14 @@ func (cand *sweepPingCandidate) deferBilling(sink *cheapmodel.Sink, ms float64, 
 	c := cand.ctx
 	if cand.warm {
 		// No ping row stands in for this call, so its whole usage goes onto the next real request.
-		deferUsage(c.Store, c.Session, "extract_llm_sweep", "prefix_ask", "warm_question", ms, sink)
+		deferUsage(originOf(c), c.Store, c.Session, "extract_llm_sweep", "prefix_ask", "warm_question", ms, sink)
 		return
 	}
 	if substituted {
-		deferDetailOnly(c.Store, c.Session, "extract_llm_sweep", "prefix_ask", "keepalive_substitute_billed", ms, sink)
+		deferDetailOnly(originOf(c), c.Store, c.Session, "extract_llm_sweep", "prefix_ask", "keepalive_substitute_billed", ms, sink)
 		return
 	}
-	deferUsage(c.Store, c.Session, "extract_llm_sweep", "prefix_ask", "keepalive_ping", ms, sink)
+	deferUsage(originOf(c), c.Store, c.Session, "extract_llm_sweep", "prefix_ask", "keepalive_ping", ms, sink)
 }
 
 // carriesRealMarker is the ONE rule for "this output already carries one of our markers", used by the

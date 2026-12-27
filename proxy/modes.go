@@ -95,9 +95,11 @@ type reqInfo struct {
 	api      string
 	body     []byte
 	session  string
-	bypassed bool
-	models   components.ModelSpec
-	window   int
+	// requestID is the id of the request's accountant record (Ctx.RequestID); "" when none.
+	requestID string
+	bypassed  bool
+	models    components.ModelSpec
+	window    int
 	// windowExact says window is published for THIS model rather than a family guess —
 	// carried alongside it so a component deciding "how full is the context" can decline
 	// rather than act on a figure the substring table of last resort got 5x wrong.
@@ -203,7 +205,7 @@ func (h *Handler) observe(r *reqInfo) {
 // requestOf is the part of apply.Opts the enforced path, the observation and /compact share.
 func (h *Handler) requestOf(r *reqInfo) lifecycle.Request {
 	return lifecycle.Request{
-		Provider: r.provider, API: r.api, Body: r.body, Session: r.session, Tenant: r.tn.ID, Client: r.client,
+		Provider: r.provider, API: r.api, Body: r.body, Session: r.session, RequestID: r.requestID, Tenant: r.tn.ID, Client: r.client,
 		Models: r.models, Window: r.window, WindowExact: r.windowExact, CacheMode: h.opts.CacheMode,
 		CompactionPoint: r.compactionPoint, CompactionPointSource: r.compactionPointSource,
 		CompactionPointKind: r.compactionPointKind,

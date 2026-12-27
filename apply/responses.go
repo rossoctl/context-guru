@@ -601,7 +601,7 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 	// exactly as on the Messages route in BodyOpts: a separate slice, so a component's rewrite of
 	// chat.Input cannot change it.
 	rawInput := append([]bschemas.ChatMessage(nil), norm...)
-	c := &components.Ctx{Ctx: ctx, Session: res.Session, Thread: res.Thread.ID, ThreadParent: threadParent, ThreadInherits: threadInherits,
+	c := &components.Ctx{Ctx: ctx, Session: res.Session, RequestID: o.RequestID, Thread: res.Thread.ID, ThreadParent: threadParent, ThreadInherits: threadInherits,
 		DeclaresTools: gjson.GetBytes(o.Body, "tools.#").Int() > 0, ClientCompaction: agent.IsClientCompaction(o.Client, o.Body), Store: st, Model: o.Models,
 		RawInput: rawInput,
 		// No explicit breakpoint on this route, and no anchor write (#730).

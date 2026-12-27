@@ -26,9 +26,9 @@ func TestDeferDetailOnlyListsTheCallButDoesNotBillItAgain(t *testing.T) {
 			callCtx, callSink := cheapmodel.WithDetachedSink(context.Background())
 			cheapmodel.ReplayUsage(callCtx, "claude-sonnet-5", 281, 683, 0, 43400)
 			if tc.detailOnly {
-				deferDetailOnly(st, "s1", "cache_aware_summarizer", "prefix_ask", "keepalive_substitute", 12, callSink)
+				deferDetailOnly(callOrigin{}, st, "s1", "cache_aware_summarizer", "prefix_ask", "keepalive_substitute", 12, callSink)
 			} else {
-				deferUsage(st, "s1", "cache_aware_summarizer", "prefix_ask", "keepalive_substitute", 12, callSink)
+				deferUsage(callOrigin{}, st, "s1", "cache_aware_summarizer", "prefix_ask", "keepalive_substitute", 12, callSink)
 			}
 
 			turnSink := &cheapmodel.Sink{}

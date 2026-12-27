@@ -1383,6 +1383,11 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 		// panic anywhere here must forward the PRISTINE inbound body, never 500 the client.
 		// apply.BodyFull has its own recover; this backstops expand.Inject and anything else.
 		orig := body
+		// The request's id for the accountant's RequestMeta, minted before the pipeline so each model call a
+		// component starts can name its parent request (Ctx.RequestID). A call that ends after the request
+		// still carries it. An id unused by a request that never opens a record is harmless: ids only need
+		// to be unique.
+		accRequestID := "r" + strconv.FormatUint(h.accSeq.Add(1), 10)
 		// The thread of a session, read off `orig`, the request as the agent sent it. apply calls it
 		// once the session id is known, and serve resolves the observe-mode thread with it.
 		// Tool deferral's facts for this request (#485), nil when it did not change the request.
@@ -1444,6 +1449,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 					threadOf:              threadOf,
 					endpoint:              up.base,
 					route:                 up.path,
+					requestID:             accRequestID,
 				})
 			},
 			Applied: func(tr apply.Trace, added time.Duration) {
@@ -1492,7 +1498,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				} else if ac != nil && ac.savings != nil && tr.Session != "" {
 					accWindow, accPoint := tr.Limits.ForAccountant()
 					ac.accBegin(accountant.RequestMeta{
-						RequestID: "r" + strconv.FormatUint(h.accSeq.Add(1), 10),
+						RequestID: accRequestID,
 						Session:   tr.Session,
 						Model:     gjson.GetBytes(orig, "model").String(),
 						At:        ac.start,

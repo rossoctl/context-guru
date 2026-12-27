@@ -893,6 +893,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	c := &components.Ctx{
 		Ctx:               ctx,
 		Session:           sessionID,
+		RequestID:         o.RequestID,
 		Thread:            tr.Thread.ID,
 		ThreadParent:      threadParent,
 		ThreadInherits:    threadInherits,

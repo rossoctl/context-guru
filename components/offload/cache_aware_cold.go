@@ -111,7 +111,7 @@ func (s *CacheAwareSummarizer) deferSummary(c *components.Ctx, call summaryCalle
 	// goroutine it starts). c.Ctx is a value-holder past the request's lifetime — WithoutCancel
 	// detaches it from cancellation anyway, inside startAsyncSummary — so holding onto it here is
 	// safe even though the request itself has long since returned by the time this resolves.
-	lite := &components.Ctx{Session: c.Session, Thread: c.Thread, Store: c.Store, Ctx: c.Ctx}
+	lite := &components.Ctx{Session: c.Session, RequestID: c.RequestID, Thread: c.Thread, Store: c.Store, Ctx: c.Ctx}
 	conv := convKey(c)
 	d := &coldDeferral{s: s, ctx: lite, call: call, path: path, trigger: trigger, reserved: reserved,
 		span: spanCopy, coveredCount: coveredCount}
@@ -321,9 +321,21 @@ func (s *CacheAwareSummarizer) resolveFallback(conv string) {
 // so a subagent's forwarded request resolves only the subagent's own deferral, never the main
 // thread's, whose cache that request did not rewrite.
 func ResolveDeferredCacheAwareSummary(session, threadID string) {
+	ResolveDeferredCacheAwareSummaryAfter(session, threadID, false)
+}
+
+// ResolveDeferredCacheAwareSummaryAfter is ResolveDeferredCacheAwareSummary with the outcome of the request:
+// afterError is true when the upstream gave no 2xx answer (an error status, or a transport failure). The
+// deferral is dispatched either way. The call it starts records components.ReasonRetryAfterError instead of
+// components.ReasonDeferred, so a cost review can tell a call made after a failed request from an ordinary one.
+// The flag changes the call's record only: no decision depends on it.
+func ResolveDeferredCacheAwareSummaryAfter(session, threadID string, afterError bool) {
 	key := thread.Key(session, threadID)
 	if d := takeColdDeferral(key); d != nil {
 		atomic.AddInt64(&cacheAwareColdDeferredResolved, 1)
+		if afterError {
+			d.ctx = markAfterError(d.ctx)
+		}
 		d.s.startAsyncSummary(d.ctx, d.call, d.path, d.trigger, d.reserved, d.span, d.coveredCount)
 		doneDispatching(key)
 	}
@@ -331,6 +343,9 @@ func ResolveDeferredCacheAwareSummary(session, threadID string) {
 		atomic.AddInt64(&cacheAwareWarmDeferredResolved, 1)
 		if betweenTakeAndStartForTest != nil {
 			betweenTakeAndStartForTest()
+		}
+		if afterError {
+			d.ctx = markAfterError(d.ctx)
 		}
 		dispatchDeferred(d, &cacheAwareWarmDeferredRefused)
 		doneDispatching(key)
