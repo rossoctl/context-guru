@@ -666,9 +666,10 @@ func takeDeferredUsage(c *components.Ctx, rep *components.Report) {
 			CacheWrite:       int64(dc.CacheWrite),
 			CacheWrite1h:     int64(dc.CacheWrite1h),
 			ID:               dc.ID, ParentRequestID: dc.ParentRequestID, ParentThread: dc.ParentThread, Reason: dc.Reason,
-			CostUSD:   rates.Cost(int64(dc.In), int64(dc.Out), int64(dc.CacheWrite), int64(dc.CacheRead)),
-			LatencyMs: dc.LatencyMs,
-			Accepted:  true,
+			BilledElsewhere: dc.BilledElsewhere,
+			CostUSD:         rates.Cost(int64(dc.In), int64(dc.Out), int64(dc.CacheWrite), int64(dc.CacheRead)),
+			LatencyMs:       dc.LatencyMs,
+			Accepted:        true,
 		})
 	}
 }

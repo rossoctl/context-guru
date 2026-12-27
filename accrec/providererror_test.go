@@ -72,6 +72,18 @@ func TestClassifyProviderError(t *testing.T) {
 			want: ProviderError{},
 		},
 		{
+			// A limit of 16 or more digits is not read as its first 15 digits.
+			name: "huge limit", status: 400,
+			body: `{"error":{"type":"invalid_request_error","message":"prompt is too long: 5 > 12345678901234567890123"}}`,
+			want: ProviderError{Type: "invalid_request_error"},
+		},
+		{
+			// The limit may end a sentence.
+			name: "limit before a full stop", status: 400,
+			body: `{"error":{"type":"invalid_request_error","message":"prompt is too long: 203,705 > 200,000."}}`,
+			want: ProviderError{Type: "invalid_request_error", Class: ErrClassPromptTooLong, PromptTokens: 203705, Limit: 200000},
+		},
+		{
 			// Numbers too long to be a token count do not match.
 			name: "huge number", status: 400,
 			body: `{"error":{"type":"invalid_request_error","message":"prompt is too long: 99999999999999999999999 > 5"}}`,

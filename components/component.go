@@ -1132,6 +1132,10 @@ type ModelCall struct {
 	ParentThread    string
 	// Reason is why the call started: one of the Reason* constants, "" when unknown.
 	Reason string
+	// BilledElsewhere says another record already books this call's spend: the keeper books a committed
+	// keep-alive substitute on the ping it replaced (accrec.KeepAliveEntries). A host that books spend operations
+	// must not book this call again (accrec.CallOps skips it). The call's tokens and cost still show in a report.
+	BilledElsewhere bool
 	// GateReason is what the economic gate concluded, including when it was overridden — the
 	// counterfactual an operator needs to see after choosing to override it.
 	GateReason string

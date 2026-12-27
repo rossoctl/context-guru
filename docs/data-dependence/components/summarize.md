@@ -10,3 +10,5 @@ order: 220
 ---
 
 It replaces old turns with a model-written summary, and the words differ each time. It must keep the summary to send the same bytes next turn.
+
+The record of its own model call, which waits in the store for the next request, now also holds the call's id, the parent request id and thread, and the reason the call ran (#1844). They are ids and a fixed class. They are not content. See the feature row for the report of each own model call.

@@ -18,7 +18,7 @@ func TestCallOpsBooksASpendWithCostLatencyAndPurpose(t *testing.T) {
 			ParentRequestID: "r7", Reason: components.ReasonInline},
 		{ID: "call:r7:summarize:x-3", Component: "summarize", Model: "aws/claude-sonnet-5"}, // billed nothing
 	}
-	ops, facts := CallOps(calls, costTable(t), time.Now())
+	ops, facts, _ := CallOps(calls, costTable(t), time.Now())
 	if len(ops) != 2 {
 		t.Fatalf("got %d ops, want 2 (the call that billed nothing makes none): %+v", len(ops), ops)
 	}
@@ -58,7 +58,7 @@ func TestCallOpsBooksASpendWithCostLatencyAndPurpose(t *testing.T) {
 
 func TestCallOpsUnpricedModelHasNoCostAndMintsAMissingID(t *testing.T) {
 	calls := []components.ModelCall{{Component: "mystery", Model: "no-such-model", PromptTokens: 5, ParentRequestID: "r9"}}
-	ops, facts := CallOps(calls, costTable(t), time.Time{})
+	ops, facts, parents := CallOps(calls, costTable(t), time.Time{})
 	if len(ops) != 1 || ops[0].ID == "" {
 		t.Fatalf("ops = %+v, want one op with an id", ops)
 	}
@@ -69,17 +69,39 @@ func TestCallOpsUnpricedModelHasNoCostAndMintsAMissingID(t *testing.T) {
 	if cf.Purpose != "other" {
 		t.Errorf("purpose = %q, want other", cf.Purpose)
 	}
-	if ops2, _ := CallOps(nil, nil, time.Time{}); len(ops2) != 0 {
+	// CallOps and its parents map agree on the id set, also for a minted id.
+	if p, ok := parents[ops[0].ID]; !ok || p.RequestID != "r9" {
+		t.Errorf("parents = %+v, want an entry for the minted id %s", parents, ops[0].ID)
+	}
+	if ops2, _, _ := CallOps(nil, nil, time.Time{}); len(ops2) != 0 {
 		t.Errorf("no calls gave %d ops", len(ops2))
 	}
 }
 
-func TestParentOfCarriesRequestThreadAndReason(t *testing.T) {
-	m := ParentOf([]components.ModelCall{
-		{ID: "a", ParentRequestID: "r1", ParentThread: "t", Reason: components.ReasonRetryAfterError},
-		{ParentRequestID: "r2"}, // no id: no entry
-	})
-	if len(m) != 1 || m["a"] != (CallParent{RequestID: "r1", Thread: "t", Reason: "retry_after_error"}) {
-		t.Errorf("got %+v", m)
+// A spend is booked once. A committed keep-alive substitute is booked on the ping row it replaced, so CallOps
+// makes no operation for it, and no facts. Its id stays in parents.
+func TestCallOpsSkipsACallAnotherRecordBills(t *testing.T) {
+	calls := []components.ModelCall{
+		{ID: "billed", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 1000, CacheRead: 5000,
+			ParentRequestID: "r1", ParentThread: "t", Reason: components.ReasonSubstitute, BilledElsewhere: true},
+		{ID: "own", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 1000, CacheRead: 5000,
+			ParentRequestID: "r1", Reason: components.ReasonSubstitute}, // a substitute that was not committed: booked nowhere else
+	}
+	ops, facts, parents := CallOps(calls, costTable(t), time.Now())
+	if len(ops) != 1 || ops[0].ID != "own" {
+		t.Fatalf("ops = %+v, want only the call nobody else bills", ops)
+	}
+	if _, ok := facts.Calls["billed"]; ok || len(facts.Calls) != 1 {
+		t.Errorf("facts = %+v, want facts for the booked call only", facts.Calls)
+	}
+	if p := parents["billed"]; p != (CallParent{RequestID: "r1", Thread: "t", Reason: "substitute"}) {
+		t.Errorf("parents[billed] = %+v", p)
+	}
+}
+
+func TestCallOpsLeavesLatencyOutWhenZero(t *testing.T) {
+	_, facts, _ := CallOps([]components.ModelCall{{ID: "a", Component: "summarize", Model: "aws/claude-sonnet-5", PromptTokens: 5}}, costTable(t), time.Now())
+	if facts.Calls["a"].LatencyMs != nil {
+		t.Errorf("latency = %d, want absent for 0 (unknown)", *facts.Calls["a"].LatencyMs)
 	}
 }

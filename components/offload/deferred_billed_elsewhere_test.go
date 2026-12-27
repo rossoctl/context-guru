@@ -39,6 +39,10 @@ func TestDeferDetailOnlyListsTheCallButDoesNotBillItAgain(t *testing.T) {
 				rep.Calls[0].CacheRead != 43400 {
 				t.Fatalf("want one detail row for the call, got %+v", rep.Calls)
 			}
+			if rep.Calls[0].BilledElsewhere != tc.detailOnly {
+				t.Fatalf("the reported call has BilledElsewhere = %v, want %v: a host that books spend operations would book it twice",
+					rep.Calls[0].BilledElsewhere, tc.detailOnly)
+			}
 			if calls, _, _ := turnSink.Totals(); calls != tc.wantCalls {
 				t.Fatalf("next turn's ledger saw %d calls, want %d", calls, tc.wantCalls)
 			}

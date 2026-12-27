@@ -73,7 +73,7 @@ var plainIdent = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 var (
 	// prompt is too long: 203,705 > 200,000   |   prompt is too long: 203,705 tokens > 200,000 maximum
-	reTooLongPair = regexp.MustCompile(`prompt is too long: ([0-9][0-9,]{0,14}) (?:tokens )?> ([0-9][0-9,]{0,14})`)
+	reTooLongPair = regexp.MustCompile(`prompt is too long: ([0-9][0-9,]{0,14}) (?:tokens )?> ([0-9][0-9,]{0,14})(?:[^0-9]|$)`)
 	// prompt is too long: this model's maximum context length is L tokens, but the prompt contains N tokens
 	// ... and the prompt contains N tokens, which leaves no room for output
 	reTooLongCtx = regexp.MustCompile(`^prompt is too long: this model's maximum context length is ([0-9]{1,12}) tokens(?:, but| and) the prompt contains ([0-9]{1,12}) tokens`)

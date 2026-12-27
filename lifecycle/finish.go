@@ -13,6 +13,9 @@ import (
 	"github.com/rossoctl/context-guru/thread"
 )
 
+// resolveDeferredSummary releases a held cache-aware summary. A test replaces it to see the outcome flag.
+var resolveDeferredSummary = offload.ResolveDeferredCacheAwareSummaryAfter
+
 // finWarnOnce logs Fin.Check() at most once per process (#1796): see preWarnOnce in prepare.go
 // for why the first call stands in for "at host start" here too.
 var finWarnOnce sync.Once
@@ -85,7 +88,7 @@ func Finish(f Fin) {
 	if f.Compaction {
 		failOpen("deferred summary", func() { offload.DropDeferredCacheAwareSummary(f.Session, f.ThreadID) })
 	} else {
-		failOpen("deferred summary", func() { offload.ResolveDeferredCacheAwareSummaryAfter(f.Session, f.ThreadID, !f.Forwarded) })
+		failOpen("deferred summary", func() { resolveDeferredSummary(f.Session, f.ThreadID, !f.Forwarded) })
 	}
 	failOpen("warm question", func() { offload.ResolveWarmQuestion(f.Session, f.ThreadID, f.Forwarded, f.CacheRead) })
 	if f.Counters != nil {

@@ -10,3 +10,5 @@ order: 210
 ---
 
 It asks the agent's model which old outputs are spent, at the keep-alive ping, and keeps the answer until a cold request. The answer is ids, hashes, counts and verdicts, so it is metadata. The question needs the exact text from last turn, and the recheck needs the conversation the answer was given for, so it keeps copies of the conversation in memory.
+
+The record of the sweep question's own model call, which waits in the store for the next request, now also holds the call's id, the parent request id and thread, and the reason the call ran (#1844). They are ids and a fixed class. They are not content. See the feature row for the report of each own model call.

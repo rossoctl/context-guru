@@ -1,6 +1,8 @@
 package components
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -11,11 +13,17 @@ import (
 // request that caused it, not which component made it or which client sent the request.
 //
 //   - ReasonInline: the call ran during its parent request, and the request waited for it.
-//   - ReasonDeferred: the call ran after its parent request was forwarded (held until the response, or in the
+//   - ReasonDeferred: the call ran detached from its parent request (held until the response, or in the
 //     background), so its record is late.
-//   - ReasonRetryAfterError: as ReasonDeferred, but the parent request got no 2xx answer. The call ran
-//     after an error response, or after a transport failure.
-//   - ReasonSubstitute: the call went out in place of a keep-alive ping.
+//   - ReasonRetryAfterError: as ReasonDeferred, but the host said the parent request got no 2xx answer. The call
+//     ran after an error response, or after a transport failure. Only a call that the host's end-of-request step
+//     dispatches can have it: the held cache-aware summary. Three calls keep ReasonDeferred for a stated reason:
+//     the warm sweep question never runs after a failed request (ResolveWarmQuestion drops it); a plain summarize
+//     call starts inside its request, not at the end of it; and the fallback timer fires when the host never said
+//     how the request ended.
+//   - ReasonSubstitute: the call went out at the time of a keep-alive ping, to replace it. A call that did not
+//     in the end replace the ping (it was not committed, or it did not touch the cache) keeps this reason, and
+//     is not BilledElsewhere.
 //
 // An empty Reason means the component did not say.
 const (
@@ -50,13 +58,25 @@ func PurposeOf(component string) string {
 
 var (
 	callIDSeq atomic.Uint64
-	// callIDEpoch tells this process's ids from those of an earlier run: the counter restarts at 0.
-	callIDEpoch = strconv.FormatInt(time.Now().Unix(), 36)
+	// callIDEpoch tells this process's ids from those of an earlier run or of another process: the counter
+	// restarts at 0 in each. It is the start time in nanoseconds and 3 random bytes, so two processes that start
+	// at the same instant still differ (unless the random source fails and they start in the same nanosecond).
+	callIDEpoch = newCallIDEpoch()
 )
 
-// NewCallID returns a new op id for one model call: unique in this process, and unique across runs
-// inside one parent request id. parentRequestID may be "" (a host with no request id). The id
-// holds no content: only the parent id, the component name, a run tag and a counter.
+func newCallIDEpoch() string {
+	t := strconv.FormatInt(time.Now().UnixNano(), 36)
+	var b [3]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return t
+	}
+	return t + hex.EncodeToString(b[:])
+}
+
+// NewCallID returns a new op id for one model call. It is unique in this process. Another process, or an
+// earlier run, has another run tag, so its ids differ even for the same parent request id. parentRequestID
+// may be "" (a host with no request id). The id holds no content: only the parent id, the component name, a run
+// tag and a counter.
 func NewCallID(parentRequestID, component string) string {
 	n := strconv.FormatUint(callIDSeq.Add(1), 10)
 	var b strings.Builder

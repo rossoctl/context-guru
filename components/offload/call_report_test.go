@@ -132,3 +132,32 @@ func TestSummaryCallIsReportedWithItsParentAndReason(t *testing.T) {
 		})
 	}
 }
+
+// The sweep question: only the one that replaced the ping is billed elsewhere (the keeper books it on the ping
+// row). One that did not touch the cache goes out as an ordinary ping, so nothing else books it (#1844).
+func TestSweepQuestionIsBilledElsewhereOnlyWhenItReplacedThePing(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		substituted bool
+		warm        bool
+		wantBilled  bool
+		wantReason  string
+	}{
+		{"replaced the ping", true, false, true, components.ReasonSubstitute},
+		{"did not touch the cache", false, false, false, components.ReasonSubstitute},
+		{"warm question", false, true, false, components.ReasonDeferred},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := store.NewMemory(store.Options{MaxEntries: 50})
+			callCtx, callSink := cheapmodel.WithDetachedSink(context.Background())
+			cheapmodel.ReplayUsage(callCtx, "claude-sonnet-5", 100, 50, 0, 4000)
+			cand := &sweepPingCandidate{ctx: &components.Ctx{Ctx: context.Background(), Session: "s1", RequestID: "r3", Store: st}, warm: tc.warm}
+			cand.deferBilling(callSink, 5, tc.substituted)
+			var rep components.Report
+			takeDeferredUsage(&components.Ctx{Ctx: context.Background(), Session: "s1", Store: st}, &rep)
+			if len(rep.Calls) != 1 || rep.Calls[0].BilledElsewhere != tc.wantBilled || rep.Calls[0].Reason != tc.wantReason {
+				t.Fatalf("calls = %+v, want BilledElsewhere %v, reason %s", rep.Calls, tc.wantBilled, tc.wantReason)
+			}
+		})
+	}
+}

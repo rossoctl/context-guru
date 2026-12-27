@@ -287,7 +287,9 @@ func takeColdDeferral(conv string) *coldDeferral {
 	return d
 }
 
-// resolveFallback is the deferral's own safety-net exit — see coldDeferralFallback.
+// resolveFallback is the deferral's own safety-net exit — see coldDeferralFallback. It never marks the call as
+// after an error: the timer fires because the host did not say how the request ended, so the record stays
+// components.ReasonDeferred.
 func (s *CacheAwareSummarizer) resolveFallback(conv string) {
 	d := takeColdDeferral(conv)
 	if d == nil {
