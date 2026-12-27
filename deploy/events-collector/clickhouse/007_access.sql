@@ -120,8 +120,8 @@ GRANT SELECT ON default.stats TO events_grafana;
 -- installed deployment at the old limit forever, silently disagreeing with this file and with
 -- README.md. The unconditional ALTER QUOTA below re-applies the current limit on every re-run of
 -- this file (install.sh's apply_ddl does that on every install, not only a fresh one), the same
--- way install.sh's own account-password rotation uses ALTER QUOTA, not CREATE QUOTA, to change an
--- existing one.
+-- way install.sh:339 uses ALTER QUOTA, not CREATE QUOTA, to attach the download quota to an
+-- existing download account.
 CREATE QUOTA IF NOT EXISTS events_grafana_quota
     FOR INTERVAL 1 HOUR MAX queries = 6000
     TO events_grafana;
