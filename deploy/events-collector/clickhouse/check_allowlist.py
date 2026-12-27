@@ -44,7 +44,9 @@ _BODY_MSG_SHAPE = (
     r"|tool_result\.(?:bytes|max_bytes)"
     r"|opaque_bytes)"
 )
-_BODY_CACHE_STRUCT = r"(?:breakpoints|prefix_at_breakpoints|common_prefix\.(?:section|index|bytes))"
+_BODY_CACHE_STRUCT = (
+    r"(?:breakpoints|prefix_at_breakpoints|prefix_at_messages|common_prefix\.(?:section|index|bytes))"
+)
 SENDER_LOG_KEY_RE = re.compile(
     rf"^body\.(?:in|out)\.(?:{_BODY_SECTION}|tokens_basis|{_BODY_MSG_SHAPE}|{_BODY_CACHE_STRUCT})$"
     r"|^cache\.(?:boundary|shared_warm)\.(?:section|index)$"

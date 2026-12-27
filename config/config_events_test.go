@@ -79,3 +79,27 @@ func TestEventsEnabledValid(t *testing.T) {
 		t.Fatalf("events fields did not round-trip: %+v", e)
 	}
 }
+
+// TestEventsPrefixAtMessagesDisabledByDefault: a config with no events.prefix_at_messages key
+// loads with the flag off, matching the accountant option's own default (accountant#243).
+func TestEventsPrefixAtMessagesDisabledByDefault(t *testing.T) {
+	c, err := LoadBytes([]byte("preset: off\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c.Events.PrefixAtMessages {
+		t.Fatalf("events.prefix_at_messages should be off by default")
+	}
+}
+
+// TestEventsPrefixAtMessagesRoundTrips: setting events.prefix_at_messages true round-trips, the
+// same way the other events.* fields do.
+func TestEventsPrefixAtMessagesRoundTrips(t *testing.T) {
+	c, err := LoadBytes([]byte("events:\n  enabled: true\n  endpoint: https://c.example:4318\n  hash_key_file: /etc/cg/hash.key\n  hash_key_id: prod-1\n  prefix_at_messages: true\n"))
+	if err != nil {
+		t.Fatalf("valid events block should load: %v", err)
+	}
+	if !c.Events.PrefixAtMessages {
+		t.Fatalf("events.prefix_at_messages did not round-trip")
+	}
+}
