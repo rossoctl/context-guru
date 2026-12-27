@@ -189,6 +189,41 @@ func TestStartEnabledBuildsEmitterAndExports(t *testing.T) {
 	}
 }
 
+// TestStartPrefixAtMessagesBuildsEmitter: with PrefixAtMessages true, Start still builds a valid
+// Emitter (events.WithPrefixAtMessages, accountant#243). The Option's own wire-level effect on a
+// real request/response is accountant's to test; this only checks the Option is passed and Start
+// does not fail because of it.
+func TestStartPrefixAtMessagesBuildsEmitter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	keyFile := filepath.Join(t.TempDir(), "hash.key")
+	if err := os.WriteFile(keyFile, []byte(strings.Repeat("x", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emitter, shutdown, err := Start(context.Background(), Config{
+		Enabled:          true,
+		Endpoint:         srv.URL,
+		HashKeyFile:      keyFile,
+		HashKeyID:        "k1",
+		InstanceID:       "0123456789abcdef0123456789abcdef",
+		Kind:             "context-guru",
+		Version:          "1.2.3",
+		PrefixAtMessages: true,
+	})
+	if err != nil {
+		t.Fatalf("valid Start: %v", err)
+	}
+	if emitter == nil {
+		t.Fatalf("valid config must build an Emitter")
+	}
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown failed: %v", err)
+	}
+}
+
 // TestRedactURL drops the path and query so a log line carries no secret.
 func TestRedactURL(t *testing.T) {
 	if got := redactURL("https://c.example:4318/v1/logs?token=abc"); got != "https://c.example:4318" {

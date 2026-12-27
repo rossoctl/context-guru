@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS request_events
     -- cache structure: breakpoints / prefix-at-breakpoints / common_prefix
     breakpoints            Array(Tuple(section LowCardinality(String), index UInt32, ttl LowCardinality(String))),
     prefix_at_breakpoints  Array(String),
+    prefix_at_messages     Array(Tuple(hash String, bytes UInt32)),
     common_prefix_section   LowCardinality(Nullable(String)),
     common_prefix_index     Nullable(UInt32),
     common_prefix_bytes     Nullable(UInt32),
@@ -449,6 +450,9 @@ SELECT
     -- cache.shared_warm below, not like breakpoints (round-5 review findings 1 and 2).
     JSONExtract(LogAttributes['body.in.breakpoints'], 'Array(Tuple(section String, index UInt32, ttl String))')             AS breakpoints,
     JSONExtract(LogAttributes['body.in.prefix_at_breakpoints'], 'Array(String)')                                             AS prefix_at_breakpoints,
+    -- prefix_at_messages is sent on body.out only (never body.in): it is off by default
+    -- (events.prefix_at_messages) and describes the forwarded body, not the one received.
+    JSONExtract(LogAttributes['body.out.prefix_at_messages'], 'Array(Tuple(hash String, bytes UInt32))')                      AS prefix_at_messages,
     nullIf(LogAttributes['body.in.common_prefix.section'], '')                                                                AS common_prefix_section,
     toUInt32OrNull(LogAttributes['body.in.common_prefix.index'])                                                               AS common_prefix_index,
     toUInt32OrNull(LogAttributes['body.in.common_prefix.bytes'])                                                                AS common_prefix_bytes,

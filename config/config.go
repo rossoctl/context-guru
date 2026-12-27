@@ -533,6 +533,11 @@ type EventsConfig struct {
 	// HashKeyID names the key in HashKeyFile (§6.1). A key rotation uses a new id, so hashes made
 	// with different keys never join. It must match ^[a-z0-9][a-z0-9_.-]{0,31}$.
 	HashKeyID string `yaml:"hash_key_id"`
+	// PrefixAtMessages turns on accountant/events' WithPrefixAtMessages option (accountant#243):
+	// one keyed hash plus a cumulative byte count per message position, on the forwarded body
+	// only (body.out), never on a denied response. Off by default, matching the option's own
+	// default.
+	PrefixAtMessages bool `yaml:"prefix_at_messages"`
 }
 
 // eventsHashKeyIDPattern is the hash_key_id format of accountant/events (docs/events/events.md §6.1).

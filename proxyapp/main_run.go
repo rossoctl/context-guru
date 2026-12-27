@@ -772,14 +772,15 @@ func Main(hooks Hooks) {
 		eventsInstanceIDValue = eventsInstanceID(*dashDB)
 	}
 	eventsEmitter, stopEvents, err := eventsexport.Start(context.Background(), eventsexport.Config{
-		Enabled:     cfg.Events.Enabled,
-		Endpoint:    cfg.Events.Endpoint,
-		Token:       cfg.Events.Token,
-		HashKeyFile: cfg.Events.HashKeyFile,
-		HashKeyID:   cfg.Events.HashKeyID,
-		InstanceID:  eventsInstanceIDValue,
-		Kind:        "context-guru",
-		Version:     buildinfo.Version,
+		Enabled:          cfg.Events.Enabled,
+		Endpoint:         cfg.Events.Endpoint,
+		Token:            cfg.Events.Token,
+		HashKeyFile:      cfg.Events.HashKeyFile,
+		HashKeyID:        cfg.Events.HashKeyID,
+		PrefixAtMessages: cfg.Events.PrefixAtMessages,
+		InstanceID:       eventsInstanceIDValue,
+		Kind:             "context-guru",
+		Version:          buildinfo.Version,
 		// The Emitter's own Names.BuiltinTools (Sub-plan C6d): decides whether tools.decl[].name
 		// may leave in clear at all. accrec.BuildToolDecls's separate Kind="builtin" check reads
 		// the same underlying list through agent.Client.IsBuiltinTool (agent/rules.go), not this
