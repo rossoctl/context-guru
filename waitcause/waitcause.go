@@ -635,7 +635,6 @@ func blocksOf(m bschemas.ChatMessage) []block {
 // from= address, and the idle notice and its from id: those come from a real Claude Code lead
 // transcript (no version known), not from that script.
 var (
-	teammateMarkerRE   = regexp.MustCompile(`<teammate-message|<cross-session-message`)
 	teammateIDFinishRE = regexp.MustCompile(`<teammate-message\b[^>]*\bteammate_id="([^"]+)"`)
 	crossSessionNameRE = regexp.MustCompile(`<cross-session-message\b[^>]*\bfrom-name="([^"]+)"`)
 	// crossSessionFromRE reads the sender's address ("uds:/tmp/cc-socks/N.sock"). A SendMessage can name a peer by that address, and
@@ -647,12 +646,10 @@ var (
 	// the same way. The two fields match in either order (idleNoticeRE, idleNoticeRevRE).
 	idleNoticeRE       = regexp.MustCompile(`"type"\s*:\s*"idle_notification"\s*,\s*"from"\s*:\s*"([^"]+)"`)
 	idleNoticeRevRE    = regexp.MustCompile(`"from"\s*:\s*"([^"]+)"\s*,\s*"type"\s*:\s*"idle_notification"`)
-	taskNotifMarkerRE  = regexp.MustCompile(`<task-notification>`)
 	taskNotifBlockRE   = regexp.MustCompile(`(?s)<task-notification>(.*?)</task-notification>`)
 	taskIDInBlockRE    = regexp.MustCompile(`<task-id>([^<]+)</task-id>`)
 	monitorEventRE     = regexp.MustCompile(`<summary>Monitor event:`)
 	monitorExpiredRE   = regexp.MustCompile(`Monitor expired`)
-	agentMessageFromRE = regexp.MustCompile(`<agent-message\s+from="([^"]+)"`)
 	bgBashStartRE      = regexp.MustCompile(`running in background with ID:\s*(\S+?)\.`)
 	monitorStartRE     = regexp.MustCompile(`Monitor started \(task\s+(\S+?),\s*([^)]*)\)`)
 	monitorExpiresInRE = regexp.MustCompile(`expires in\s+([^;]+?);`)
@@ -838,7 +835,7 @@ func scanOpenState(ts *threadState, entries []bschemas.ChatMessage, now time.Tim
 				for _, m := range idleNoticeRevRE.FindAllStringSubmatch(text, -1) {
 					closeTeammate(m[1])
 				}
-				for _, m := range agentMessageFromRE.FindAllStringSubmatch(text, -1) {
+				for _, m := range agent.AgentMessageFromRE.FindAllStringSubmatch(text, -1) {
 					// A SendMessage to a background agent's id opens a teammate wait under that id. The
 					// agent's answer closes it. The background task closes the same way as before.
 					closeTeammate(m[1])
@@ -1014,7 +1011,7 @@ func classifyWake(entries []bschemas.ChatMessage, cl agent.Client) string {
 			hasToolResult = true
 		case kindText:
 			switch {
-			case teammateMarkerRE.MatchString(b.text), cl.Injected().IsTeammate(b.text):
+			case agent.TeammateMarker(cl, b.text):
 				hasTeammate = true
 			// <task-notification> (a backgrounded Bash/Monitor finishing) and
 			// <agent-message from="X"> (an async agent or a background Skill finishing —
@@ -1023,7 +1020,7 @@ func classifyWake(entries []bschemas.ChatMessage, cl agent.Client) string {
 			// live: a backgrounded Agent's own hand-back wakes the thread with exactly
 			// this tag and nothing else, and reading it as hasPlainText (no recognized
 			// marker) misclassified it as WakeHuman instead of WakeBackground.
-			case taskNotifMarkerRE.MatchString(b.text), agentMessageFromRE.MatchString(b.text):
+			case agent.BackgroundFinishMarker(b.text):
 				hasTaskNotif = true
 			case isInjectedText(cl, b.text):
 				hasSystem = true
@@ -1051,10 +1048,9 @@ func classifyWake(entries []bschemas.ChatMessage, cl agent.Client) string {
 	}
 }
 
-// accountant/events' trigger.kind (events.md §6.5.1) used to call this package's own
-// TeammateMarker/BackgroundFinishMarker for its own, narrower "a teammate's message"/"a background
-// task's own finish signal" reads. Those two are now eventfacts.TeammateMarker/
-// BackgroundFinishMarker, self-contained copies of the same two checks (eventfacts/trigger.go's
-// own doc comment on why): that package cannot import this one (its own dependency-light boundary
-// test forbids the apply dependency this package carries for its own, unrelated reasons), so the
-// two live on there instead of being exported from here.
+// classifyWake's own "a teammate's message"/"a background task's own finish signal" reads, and
+// accountant/events' trigger.kind (events.md §6.5.1), both now read agent.TeammateMarker/
+// BackgroundFinishMarker (agent/markers.go) -- moved there from this package, which used to export
+// them for exactly this, because eventfacts (trigger.kind's own package) cannot import this one:
+// its own dependency-light boundary test forbids the apply dependency this package carries for its
+// own, unrelated reasons. agent is the one leaf both packages already import.

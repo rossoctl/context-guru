@@ -169,13 +169,14 @@ below but not started):
       `retry`/`subagent_start`/`compaction` reuse host-known facts with zero new parsing
       (`c.hasInherit`, `c.accMeta.Compaction`, and `accountant.Body.Pos`'s own last cumulative hash,
       already built by C6a's `Record` call — no new hash). `background`/`teammate` reuse
-      `waitcause`'s own marker regexes, exported as `waitcause.TeammateMarker`/
-      `BackgroundFinishMarker` rather than duplicated: `classifyWake`'s own coarser
+      `agent.TeammateMarker`/`BackgroundFinishMarker` (`agent/markers.go`; context-guru#1834 moved
+      trigger-building itself into `eventfacts`, and these two along with it, so `waitcause` and
+      `eventfacts` share one copy instead of each keeping its own): `classifyWake`'s own coarser
       WakeTeammate/WakeBackground classification folds in a "last substantive entry" and a
       tool_result/text priority order trigger.kind's own table does not share, so this reads only
       the two pure text matches, not classifyWake's own verdict. `tool_result`/`user_prompt`/
       `mixed`/`side_call`/`continuation`'s prefill clause are read straight off the raw body
-      (`accrec.BuildTriggerInput`'s own `lastEntryShape`, reusing C6b's per-dialect block
+      (`eventfacts.BuildTriggerInput`'s own `lastEntryShape`, reusing C6b's per-dialect block
       functions against a throwaway `MessageShape` for one entry instead of the whole transcript).
       `side_call`'s "a thread that had tools" clause and `continuation`'s "previous response
       stopped with pause_turn/max_tokens" clause need the small per-thread history C6c adds:

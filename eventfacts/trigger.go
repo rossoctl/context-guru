@@ -1,7 +1,6 @@
 package eventfacts
 
 import (
-	"regexp"
 	"sync"
 	"time"
 
@@ -15,7 +14,7 @@ import (
 // Every field is H: the host derives trigger.kind from the structure of the client body and the
 // previous request of the thread, and reads no text itself (the two marker checks it does make --
 // a teammate's message, a background task's own finish signal -- are pure structural/text matches,
-// TeammateMarker/BackgroundFinishMarker below). trigger.tool_results_by/.tool_errors/
+// agent.TeammateMarker/BackgroundFinishMarker). trigger.tool_results_by/.tool_errors/
 // .tool_result_bytes/.parallel need a tool KEY (events.md §6.5.2: the allowlisted name, else
 // id_hash of the full declaration), which needs tools.decl -- a later sub-plan (C6d) fills those
 // four fields; this one fills only trigger.kind and trigger.basis.
@@ -24,11 +23,11 @@ import (
 // the same one BuildMessageShape made before it, eventshape.go/shape.go): so a host other than
 // this one's own proxy -- Cortex, today -- can call the same real trigger-classification code
 // without importing accrec's Recorder-coupled stuff, which eventfacts' own boundary test
-// (imports_test.go) forbids. TeammateMarker/BackgroundFinishMarker below are their own, pure-text
-// copies of waitcause's identically-named exported functions, not a call into that package:
-// waitcause itself imports apply for other, unrelated reasons, and importing it here -- even for
-// just these two functions -- would drag apply behind them and break that same boundary test. Both
-// copies read the same three literal patterns; see those two functions' own doc comment.
+// (imports_test.go) forbids. The two marker checks above are agent.TeammateMarker/
+// BackgroundFinishMarker (agent/markers.go), not waitcause's identically-named functions: this file
+// cannot import waitcause (it imports apply for other, unrelated reasons, which eventfacts' own
+// boundary test forbids too), so the two checks live in the agent package instead, the one leaf
+// both this file and waitcause already import.
 
 const (
 	triggerMaxThreads = 20000
@@ -104,8 +103,8 @@ func (t *TriggerState) RecordStopReason(key, stopReason string) {
 
 // TriggerInput is what Classify needs from one request to classify it, beyond the thread's own
 // stored history. All of it is pure structure: no text is read here (the two marker fields are
-// read by the caller, via BuildTriggerInput's own TeammateMarker/BackgroundFinishMarker calls,
-// over whatever text its own last-entry read finds).
+// read by the caller, via BuildTriggerInput's own agent.TeammateMarker/BackgroundFinishMarker
+// calls, over whatever text its own last-entry read finds).
 type TriggerInput struct {
 	// HasParent is proxy's own c.hasInherit: thread.Result.Inherits's signal that this is the
 	// first request of a thread whose message content is mostly an existing thread's.
@@ -224,8 +223,8 @@ func (t *TriggerState) Classify(key string, in TriggerInput) events.TriggerFacts
 // BuildTriggerInput derives everything Classify needs from one request's own client body, plus the
 // few facts the host already tracks elsewhere and hands in directly (hasParent, compaction,
 // retryCount, bodyHash). It reads no text beyond the last transcript entry's own text blocks, and
-// only to run this file's own two marker checks over them -- the same structural reads waitcause's
-// classifyWake makes for its own, coarser purpose (see TeammateMarker/BackgroundFinishMarker).
+// only to run agent.TeammateMarker/BackgroundFinishMarker over them -- the same structural reads
+// waitcause's own classifyWake makes for its own, coarser purpose.
 //
 // raw with no transcript array gives MsgCount 0 and every other field its zero value: Classify's
 // own rule table still runs (retry/compaction/subagent_start/side_call can all still match on
@@ -249,10 +248,10 @@ func BuildTriggerInput(wire string, raw []byte, hasParent, compaction bool, retr
 	var texts []string
 	in.LastEntryIsAssistant, in.AnyToolResult, in.AllToolResult, in.AnyTextOrMedia, texts = lastEntryShape(wire, last)
 	for _, text := range texts {
-		if TeammateMarker(cl, text) {
+		if agent.TeammateMarker(cl, text) {
 			in.Teammate = true
 		}
-		if BackgroundFinishMarker(text) {
+		if agent.BackgroundFinishMarker(text) {
 			in.BackgroundFinished = true
 		}
 	}
@@ -441,31 +440,4 @@ func lastEntryShape(wire string, last gjson.Result) (isAssistant, anyToolResult,
 	anyToolResult = s.ToolResultBlocks > 0
 	allToolResult = anyToolResult && !anyTextOrMedia
 	return false, anyToolResult, allToolResult, anyTextOrMedia, texts
-}
-
-// The three marker patterns TeammateMarker/BackgroundFinishMarker read. Copies of waitcause's own
-// identically-named unexported vars (waitcause.go): this file's own doc comment explains why they
-// are copies, not a shared var -- importing waitcause here for them would drag in its apply
-// dependency, which eventfacts' own boundary test forbids. Keep the three patterns in sync with
-// waitcause.go by hand if either ever changes; a test drifting one out of step from the other would
-// show up as this package and waitcause disagreeing on the same real request, which is the
-// standard this file already has to meet since it is Cortex's own classification of a request
-// waitcause's keep-alive logic also sees.
-var (
-	eventTeammateMarkerRE   = regexp.MustCompile(`<teammate-message|<cross-session-message`)
-	eventTaskNotifMarkerRE  = regexp.MustCompile(`<task-notification>`)
-	eventAgentMessageFromRE = regexp.MustCompile(`<agent-message\s+from="([^"]+)"`)
-)
-
-// TeammateMarker and BackgroundFinishMarker are the two textual markers trigger.kind's own rule
-// table needs off the last transcript entry's text (events.md §6.5.1: "a teammate's message", "a
-// background task's own finish signal"). Both are pure text matches; no state, no lock. See this
-// file's own doc comment for why they are copies of waitcause's identically-named functions rather
-// than a call into that package.
-func TeammateMarker(cl agent.Client, text string) bool {
-	return eventTeammateMarkerRE.MatchString(text) || cl.Injected().IsTeammate(text)
-}
-
-func BackgroundFinishMarker(text string) bool {
-	return eventTaskNotifMarkerRE.MatchString(text) || eventAgentMessageFromRE.MatchString(text)
 }

@@ -6,11 +6,11 @@ import (
 	"github.com/rossoctl/context-guru/waitcause"
 )
 
-// TriggerState/TriggerInput/NewTriggerState/BuildTriggerInput are eventfacts.BuildTriggerInput and
-// its own types (accountant#85/#150's shared-implementation move, github.com/rossoctl/
-// context-guru/eventfacts/trigger.go), moved out of this package for the same reason
-// BuildMessageShape was before them (eventshape.go): so Cortex can call the same, real
-// implementation this host's own proxy uses for §6.5.1 Trigger, instead of a second,
+// TriggerState/TriggerInput/NewTriggerState/BuildTriggerInput are eventfacts.BuildTriggerInput
+// and its own types (accountant#85/#150's shared-implementation move,
+// github.com/rossoctl/context-guru/eventfacts/trigger.go), moved out of this package for the
+// same reason BuildMessageShape was before them (eventshape.go): so Cortex can call the same,
+// real implementation this host's own proxy uses for §6.5.1 Trigger, instead of a second,
 // independently maintained copy -- or, before this move, no copy at all (context-guru#1833).
 //
 // ThreadTriggerKey stays here, not in eventfacts: it is exactly waitcause.Key's own
