@@ -1,6 +1,8 @@
 package offload
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +39,7 @@ func TestCacheAwareClientCompactionCommissionsNothing(t *testing.T) {
 		{"warm", true, false, false},
 		{"unknown", true, false, false},
 		{"cold", false, true, true}, // control: today's behavior
+		{"warm", false, false, true},
 		{"unknown", false, false, true},
 	}
 	for _, tc := range cases {
@@ -143,4 +146,67 @@ func TestDropDeferredCacheAwareSummaryDiscardsWithoutACall(t *testing.T) {
 	}
 	// A drop with nothing held is a no-op.
 	DropDeferredCacheAwareSummary(ctx.Session, ctx.Thread)
+}
+
+// The compaction request forwards exactly the body it forwarded before the gate existed. Only the paid
+// steps go. With a stale checkpoint on the thread (its tail grew past resummarize_tokens):
+//   - cold: the old path deferred a commission and forwarded the request UNTOUCHED, so it still does;
+//   - warm: the old path started a call and forwarded the stale REPLAY, so it still does.
+//
+// The reference is the same request with ClientCompaction false, which runs the unchanged old code.
+func TestCacheAwareClientCompactionKeepsTheForwardedBodyWithAStaleCheckpoint(t *testing.T) {
+	const cfg = "keep_last_turns: 2\nmin_tokens: 10\nresummarize_tokens: 50\n" +
+		"trigger:\n  min_messages: 4\n  min_request_tokens: 10\n  min_request_frac: 0\n  cache_state: any\n" +
+		"instruction_role: user\n"
+	for _, tc := range []struct {
+		phase      string
+		wantReplay bool // the old result: a shorter body (replay) rather than the full transcript
+	}{{"cold", false}, {"warm", true}} {
+		t.Run(tc.phase, func(t *testing.T) {
+			forwarded := func(compaction bool) ([]bschemas.ChatMessage, int64) {
+				session := "ca-compaction-stale-" + tc.phase + map[bool]string{true: "-c", false: "-n"}[compaction]
+				s := newCacheAware(t, cfg)
+				model := &capturingModel{out: "<summary>explored the handler.</summary>"}
+				s.modelClient = model
+				st := store.NewMemory(store.Options{MaxEntries: 400})
+
+				in := caFixture()
+				// Turn 1 (phase unknown) commissions the checkpoint.
+				if t1, _ := caTurn(t, s, caGatedCtx(session, st, "unknown", 0, false, 0), in); len(t1.Input) != len(in) {
+					t.Fatal("turn 1 must forward untouched")
+				}
+				if !WaitForSummaryForTest(session, 5*time.Second) {
+					t.Fatal("the checkpoint never landed")
+				}
+				// Turn 2: a big new tool exchange, so the checkpoint is stale.
+				in2 := append(append([]bschemas.ChatMessage(nil), in...), caToolPair("running the suite", "bash", `{"c":"go test"}`, "call_9",
+					strings.Repeat("go test ./... output line with a failure in pkg/x\n", 60))...)
+				in2 = append(in2, caMsg(bschemas.ChatMessageRoleUser, "and now?"))
+				c2 := caGatedCtx(session, st, tc.phase, 0, false, 0)
+				c2.ClientCompaction = compaction
+				callsBefore := model.calls
+				t2, _ := caTurn(t, s, c2, in2)
+				// Let the host hook and any detached call finish, then count the calls turn 2 caused.
+				ResolveDeferredCacheAwareSummary(session, c2.Thread)
+				WaitForSummaryForTest(session, 5*time.Second)
+				return t2.Input, model.calls - callsBefore
+			}
+			normal, normalCalls := forwarded(false)
+			compaction, compactionCalls := forwarded(true)
+
+			if !reflect.DeepEqual(normal, compaction) {
+				t.Errorf("the compaction request forwards %d messages, the old code forwarded %d: the body must not change",
+					len(compaction), len(normal))
+			}
+			if full := len(caFixture()) + 3; (len(compaction) < full) != tc.wantReplay {
+				t.Errorf("forwarded %d of %d messages; a stale replay is expected = %v", len(compaction), full, tc.wantReplay)
+			}
+			if normalCalls != 1 {
+				t.Errorf("control: the ordinary request caused %d calls, want 1", normalCalls)
+			}
+			if compactionCalls != 0 {
+				t.Errorf("the compaction request caused %d calls, want 0", compactionCalls)
+			}
+		})
+	}
 }

@@ -337,16 +337,17 @@ func ResolveDeferredCacheAwareSummary(session, threadID string) {
 	}
 }
 
-// Counters of commissions NOT paid for because the request is the client's own compaction. gated is a
-// request that reached the commission step and stopped there. dropped is a held deferral discarded
-// instead of dispatched.
+// Counters for the client's own compaction request. gated counts every compaction request that got past
+// reuse and the side-request gate into the summarizer's decision, whatever that decision then was (it may
+// decline below the trigger, forward untouched, or replay a stale summary): each skipped the paid steps.
+// dropped counts held deferrals discarded instead of dispatched.
 var (
 	cacheAwareClientCompactionGated   int64
 	cacheAwareClientCompactionDropped int64
 )
 
-// CacheAwareClientCompactionStats reports the commissions the summarizer skipped on a client compaction
-// request (gated) and the held deferrals it discarded (dropped), for /stats.
+// CacheAwareClientCompactionStats reports gated and dropped (see above). No host reads it yet: it is for a
+// test and a future /stats entry.
 func CacheAwareClientCompactionStats() (gated, dropped int64) {
 	return atomic.LoadInt64(&cacheAwareClientCompactionGated), atomic.LoadInt64(&cacheAwareClientCompactionDropped)
 }
