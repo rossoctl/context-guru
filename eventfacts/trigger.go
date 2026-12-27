@@ -222,14 +222,16 @@ func (t *TriggerState) Classify(key string, in TriggerInput) events.TriggerFacts
 
 // BuildTriggerInput derives everything Classify needs from one request's own client body, plus the
 // few facts the host already tracks elsewhere and hands in directly (hasParent, compaction,
-// retryCount, bodyHash). It reads no text beyond the last transcript entry's own text blocks, and
-// only to run agent.TeammateMarker/BackgroundFinishMarker over them -- the same structural reads
-// waitcause's own classifyWake makes for its own, coarser purpose.
+// retryCount, bodyHash). It reads no text beyond the last SUBSTANTIVE transcript entry's own text
+// blocks (see isNoiseEntry/lastSubstantiveIndex below), and only to run
+// agent.TeammateMarker/BackgroundFinishMarker over them -- the same structural reads waitcause's
+// own classifyWake makes for its own, coarser purpose.
 //
-// raw with no transcript array gives MsgCount 0 and every other field its zero value: Classify's
-// own rule table still runs (retry/compaction/subagent_start/side_call can all still match on
-// thread history or host-known facts alone), falling through to "other" only when none of those
-// do either -- never a guess at a last message this function could not find.
+// raw with no transcript array, or one with no substantive entry at all (every entry is noise),
+// gives MsgCount 0 or that count with every shape field left at its zero value: Classify's own
+// rule table still runs (retry/compaction/subagent_start/side_call can all still match on thread
+// history or host-known facts alone), falling through to "other" only when none of those do
+// either -- never a guess at a last message this function could not find.
 func BuildTriggerInput(wire string, raw []byte, hasParent, compaction bool, retryCount int, bodyHash uint64, hasBodyHash bool, cl agent.Client) TriggerInput {
 	in := TriggerInput{
 		HasParent: hasParent, Compaction: compaction, RetryCount: retryCount,
@@ -241,10 +243,11 @@ func BuildTriggerInput(wire string, raw []byte, hasParent, compaction bool, retr
 	transcript := gjson.GetBytes(raw, schema.TranscriptField(wire))
 	arr := transcript.Array()
 	in.MsgCount = len(arr)
-	if in.MsgCount == 0 {
+	idx := lastSubstantiveIndex(arr)
+	if idx < 0 {
 		return in
 	}
-	last := arr[in.MsgCount-1]
+	last := arr[idx]
 	var texts []string
 	in.LastEntryIsAssistant, in.AnyToolResult, in.AllToolResult, in.AnyTextOrMedia, texts = lastEntryShape(wire, last)
 	for _, text := range texts {
@@ -256,7 +259,7 @@ func BuildTriggerInput(wire string, raw []byte, hasParent, compaction bool, retr
 		}
 	}
 	if in.AnyToolResult {
-		buildToolResultTrigger(&in, wire, raw, in.MsgCount-1)
+		buildToolResultTrigger(&in, wire, raw, idx)
 	}
 	return in
 }
@@ -363,9 +366,36 @@ func resultBytes(wire string, raw gjson.Result) int {
 	return len(content.Raw)
 }
 
-// lastEntryShape classifies ONE transcript entry -- the literal last one, not "last substantive":
-// trigger.kind's own wording wants the last message, and waitcause's own noise-skipping is a
-// different package's different purpose. It reuses this package's own per-dialect block functions
+// isNoiseEntry reports whether a transcript entry is structurally never the thing that triggered
+// this request: a bare `role: "system"` entry in the transcript array itself (not the top-level
+// `system` field -- that one is a request's own metadata, never read here at all). Seen live, on
+// real traffic, injected after both a human prompt and a tool_result alike -- the Claude Agent
+// SDK appends a fresh system-role entry on every turn carrying its remaining-budget reminder
+// (`<system-reminder><total_tokens>N tokens left</total_tokens>`) -- which is why BuildTriggerInput
+// reads the last SUBSTANTIVE entry, not the literal last one (context-guru#1833: trigger.kind read
+// that reminder as the request's own user_prompt on every single turn it was present). The same
+// structural read, and the same reason, as waitcause's own isNoiseEntry (waitcause.go), over
+// bschemas.ChatMessage there and a raw gjson.Result here: eventfacts cannot import waitcause (its
+// own doc comment on why), so this is its own copy, not a shared call.
+func isNoiseEntry(m gjson.Result) bool {
+	return m.Get("role").Str == "system"
+}
+
+// lastSubstantiveIndex returns the index of the last entry of arr that is not isNoiseEntry, or -1
+// if arr holds nothing else (every entry is noise, or arr is empty).
+func lastSubstantiveIndex(arr []gjson.Result) int {
+	for i := len(arr) - 1; i >= 0; i-- {
+		if !isNoiseEntry(arr[i]) {
+			return i
+		}
+	}
+	return -1
+}
+
+// lastEntryShape classifies ONE transcript entry -- the caller's own last SUBSTANTIVE one
+// (BuildTriggerInput's lastSubstantiveIndex), not necessarily the literal last: trigger.kind's own
+// wording wants the last message a human or a tool actually produced, not a harness's own
+// remaining-budget reminder. It reuses this package's own per-dialect block functions
 // (ShapeAnthropicBlock, ShapeChatPart, ShapeResponsesPart) against a throwaway events.MessageShape,
 // so one entry's block types are read the same way BuildMessageShape reads every entry's -- no
 // second block vocabulary for this file to drift from that one.
