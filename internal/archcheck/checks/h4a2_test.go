@@ -24,8 +24,7 @@ func costCheck(t *testing.T, id string) archcheck.Check {
 	return archcheck.Check{}
 }
 
-// blocking returns the check in Block mode. A Report check prints to stderr, and analysistest
-// reads only diagnostics.
+// blocking returns the check in Block mode. This keeps the test independent of the shipped mode.
 func blocking(c archcheck.Check) archcheck.Check {
 	c.Mode = archcheck.Block
 	return c

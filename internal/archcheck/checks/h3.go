@@ -25,7 +25,7 @@ import (
 // the proxy": reading a provider wire format for meaning (usage, cache tokens, stop reasons, tool
 // calls, cache marks, server-held history) is business logic, and it lives in a library package.
 //
-// This is a rule of thumb, so the check runs in block mode. It finds, in a host package
+// H3 is a rule of thumb. It runs in block mode since the traffic test on #1712 found no new finding. It finds, in a host package
 // (archcheck.HostDirs), non-test files:
 //
 //  1. a string literal that equals a wire field name: `case "tool_use":`, `b.Type != "tool_use"`,

@@ -26,7 +26,7 @@ import (
 // or content). The "Kind" cell is what the component KEEPS at the "Everything" level. Text that
 // one request holds while it runs is not kept (docs/data-dependence.md, "Terms").
 //
-// This is a rule of thumb, so the check runs in block mode. It never edits a row: a change of a
+// M1 is a rule of thumb. It runs in block mode since the traffic test on #1712 found no new finding. It never edits a row: a change of a
 // row needs the person in the row's "Decided by" cell. It finds, in the non-test files of a package
 // below components/ that registers components:
 //
