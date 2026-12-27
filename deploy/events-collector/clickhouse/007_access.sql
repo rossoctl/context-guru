@@ -74,6 +74,8 @@ GRANT SELECT ON default.threads TO events_researcher;
 GRANT SELECT ON default.signals TO events_researcher;
 GRANT SELECT ON default.gaps TO events_researcher;
 GRANT SELECT ON default.savings TO events_researcher;
+GRANT SELECT ON default.machine_traffic_mix TO events_researcher;
+GRANT SELECT ON default.stats TO events_researcher;
 
 -- The dashboard's own role. Same SELECT grants as events_researcher, byte for byte -- the
 -- dashboard can see nothing a researcher's own account cannot -- but a SEPARATE role, so the
@@ -101,12 +103,16 @@ GRANT SELECT ON default.threads TO events_grafana;
 GRANT SELECT ON default.signals TO events_grafana;
 GRANT SELECT ON default.gaps TO events_grafana;
 GRANT SELECT ON default.savings TO events_grafana;
+GRANT SELECT ON default.machine_traffic_mix TO events_grafana;
+GRANT SELECT ON default.stats TO events_grafana;
 
--- Sized for the dashboard's own traffic, not derived from a measured figure: 5 panels x 120
--- refreshes/hour (30s refresh) = 600/hour from one open tab, times a margin for the ClickHouse
--- plugin's per-query connection-check overhead and more than one tab open at once.
+-- Sized for both dashboards' own traffic, not derived from a measured figure: the overview
+-- dashboard's 8 panels x 120 refreshes/hour (30s refresh) = 960/hour, plus the sessions
+-- dashboard's 10 panels x 60 refreshes/hour (1m refresh) = 600/hour, is 1560/hour from one tab of
+-- each open at once, times a margin for the ClickHouse plugin's per-query connection-check
+-- overhead and more than one tab of each open at once.
 CREATE QUOTA IF NOT EXISTS events_grafana_quota
-    FOR INTERVAL 1 HOUR MAX queries = 3000
+    FOR INTERVAL 1 HOUR MAX queries = 6000
     TO events_grafana;
 
 -- The download service's own profile and quota. Unlike events_researcher_profile/

@@ -259,6 +259,13 @@ SELECT
     (SELECT minOrNull(r.at) FROM request_events r WHERE r.session_hash = s.session_hash AND r.at > s.at) AS next_request_at
 FROM signal_events s;
 
+-- stats: one row per producer.stats record (events.md Sec6.11) -- a producer's own counters since
+-- its run_id started, emitted every 60s and at shutdown. No session_hash/thread_id to exclude
+-- here (unlike requests/pings/signals): a stats record isn't scoped to one session or thread.
+CREATE OR REPLACE VIEW stats DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT t.* EXCEPT (hash_key_id)
+FROM stats_events t;
+
 -- gaps: one row per gap in producer.seq, per producer run.
 CREATE OR REPLACE VIEW gaps DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH ordered AS (
@@ -301,3 +308,39 @@ SELECT
     sum(x_num['booked_defer']) AS saving_defer
 FROM request_events
 GROUP BY producer_id, day, currency;
+
+-- machine_traffic_mix: per producer_id/day, the share saved and the traffic-shape variables that
+-- plausibly explain a savings-rate difference between two machines, so a researcher does not have
+-- to rebuild this join by hand each time (accountant#85, Grafana "traffic mix" dashboard). Built
+-- on `requests`, not `request_events`, so `pipeline_share` and `reliable` are read from their one
+-- real definition (that view) rather than recomputed here with a chance to drift from it.
+CREATE OR REPLACE VIEW machine_traffic_mix DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT
+    producer_id,
+    toDate(at) AS day,
+    count() AS requests,
+    -- The pipeline's savings share, averaged over the day. avg() skips NULL rows on its own, so a
+    -- request with no `cost.amount` (no Pricer, or billing_mode != api) drops out rather than
+    -- reading as a 0.
+    avg(pipeline_share) AS avg_pipeline_share,
+    -- tool_loop_share: share of requests whose trigger gives the engine removable tool-result
+    -- bytes to sweep or defer (tool_result, mixed) -- a structural ceiling on savings%, not an
+    -- engine-quality signal.
+    countIf(trigger_kind IN ('tool_result', 'mixed')) / count() AS tool_loop_share,
+    -- cache_hot_share: a cold-cache request has no warm prefix for the cache-aware savings paths
+    -- to use.
+    countIf(cache_phase = 'hot') / count() AS cache_hot_share,
+    -- unreliable_rate: requests.reliable false means a fatal failed check, so this request's
+    -- figures are excluded from a `reliable`-filtered saving study -- a high rate here means a
+    -- machine's true savings may be under-counted, not that the engine saved less.
+    countIf(NOT reliable) / count() AS unreliable_rate,
+    -- fallback_rate: share of requests where the context-guru proxy did not accept the
+    -- accountant's own measured figure and booked its own estimate instead (x.acc_fallback,
+    -- §6.12) -- a high rate means avg_pipeline_share is not measuring the same thing across
+    -- machines being compared.
+    countIf(mapContains(x_str, 'acc_fallback')) / count() AS fallback_rate,
+    avg(tools_in_bytes) AS avg_tool_bytes,
+    avg(messages_in_bytes) AS avg_msg_bytes,
+    avg(messages_in_tokens) AS avg_msg_tokens
+FROM requests
+GROUP BY producer_id, day;

@@ -44,7 +44,7 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `nginx.example.conf`, `events-proxy.inc` | The TLS front end: the OTLP ingest path, `/events/download`. |
 | `dev-collector-account.sql` | Dev-only: creates the collector's write-only ClickHouse account with a fixed, published password, for `compose.yaml`. Production generates a real one at install time (`install.sh`). |
 | `dev-grafana-account.sql`, `dev-download-account.sql` | Dev-only: same idiom as `dev-collector-account.sql`, for the dashboard's and the download service's own ClickHouse accounts. |
-| `grafana/gen_dashboards.py`, `grafana/dashboards/events-overview.json` | Generates (and checks) the committed dashboard. Never hand-edit the JSON. |
+| `grafana/gen_dashboards.py`, `grafana/dashboards/*.json` | Generates (and checks) the committed dashboards. Never hand-edit the JSON. |
 | `grafana/provisioning/` | Grafana's datasource (ClickHouse) and dashboard-provider config, auto-loaded on startup. |
 | `download-event.py`, `download-event_test.py` | Small stdlib-only HTTP server: the dashboard's "download this event" link, and its functional tests. See "Dashboard and event download". |
 
@@ -171,28 +171,32 @@ on the curated views).** Without it every panel and `download-event.py` query fa
 `ACCESS_DENIED`, because the `grafana`/`events_download` accounts have no direct table grants --
 only the curated views do, and only once they run as their definer.
 
-A Grafana dashboard ("Events collector -- overview") is committed here: request volume, cache
-phase, trigger kind, net tokens saved, and a table of recent requests. Dev: `http://localhost:3002`
-(`compose.yaml`'s `GRAFANA_PORT`). Production: behind the TLS front end, the same way a researcher
-reaches ClickHouse (ssh tunnel or your own VPN/SSO) -- `install.sh install` starts Grafana on
-`$BIND:$GRAFANA_PORT` (loopback by default), it is not put behind `nginx.example.conf` by this
-repo.
+Two Grafana dashboards are committed here, in the `events-collector` folder. "Events collector --
+overview": request volume, cache phase, trigger kind, net tokens saved, and a table of recent
+requests. "Events collector -- sessions": sessions, messages, tokens and spend per machine, per
+day, filterable by machine (`$producer_id`), plus a scatter plot of session count vs. average
+session cost per machine -- a point low-right runs many cheap sessions, one high-left runs few
+expensive ones. Dev: `http://localhost:3002` (`compose.yaml`'s `GRAFANA_PORT`). Production: behind
+the TLS front end, the same way a researcher reaches ClickHouse (ssh tunnel or your own VPN/SSO) --
+`install.sh install` starts Grafana on `$BIND:$GRAFANA_PORT` (loopback by default), it is not put
+behind `nginx.example.conf` by this repo.
 
-The dashboard JSON is generated (`grafana/gen_dashboards.py`), never hand-edited, the same reason
+Both dashboards' JSON is generated (`grafana/gen_dashboards.py`, one function and one output file
+per dashboard in its `DASHBOARDS` dict), never hand-edited, the same reason
 `deploy/central/grafana/gen_dashboards.py` is: a wrong query looks exactly like a right one in raw
 JSON. `grafana/provisioning/dashboards/events.yml` sets `allowUiUpdates: false` -- a dashboard
 edited in Grafana's own UI is overwritten on the next deploy; the files are the source of truth.
 
-Every panel queries the `requests` curated view, through the dashboard's OWN ClickHouse account
-(`grafana`, created automatically at install time). That account carries `events_grafana`
+Every panel queries a curated view (mostly `requests`), through both dashboards' OWN ClickHouse
+account (`grafana`, created automatically at install time). That account carries `events_grafana`
 (`clickhouse/007_access.sql`): the exact same `SELECT` grants `events_researcher` has, byte for
-byte, so the dashboard can see nothing a researcher's own account cannot -- but a SEPARATE role,
-not `events_researcher` itself, with its own quota (`events_grafana_quota`, 3000 queries/hour).
+byte, so the dashboards can see nothing a researcher's own account cannot -- but a SEPARATE role,
+not `events_researcher` itself, with its own quota (`events_grafana_quota`, 6000 queries/hour).
 Reusing `events_researcher`'s shared, role-wide `events_researcher_quota` (200/hour, no `KEYED BY`
 -- ClickHouse's default key type `NONE` means one counter shared by every account carrying the
-role) was tried first and confirmed live to fail: the dashboard's own `30s` refresh across 5
-panels is 600 queries/hour from one open browser tab alone, which burns the shared 200/hour
-bucket in about 20 minutes and then starves every human researcher's own query too. The account
+role) was tried first and confirmed live to fail: the overview dashboard's own `30s` refresh
+across 8 panels alone is 960 queries/hour from one open browser tab, which burns the shared
+200/hour bucket in a few minutes and then starves every human researcher's own query too. The account
 also carries a DIFFERENT settings profile, `events_grafana_profile`: confirmed live that the
 Grafana ClickHouse plugin sends a per-query `max_execution_time` setting on every connection
 check, and `events_researcher_profile`'s `readonly = 1` refuses ANY settings change in a query,
