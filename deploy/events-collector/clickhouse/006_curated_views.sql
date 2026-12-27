@@ -339,12 +339,13 @@ SELECT
     -- §6.12) -- a high rate means avg_pipeline_share is not measuring the same thing across
     -- machines being compared.
     countIf(mapContains(x_str, 'acc_fallback')) / count() AS fallback_rate,
-    -- bytes_saved_gross: the engine's own component-level saving (cg_components[].saved_gross),
+    -- tokens_saved_gross: the engine's own component-level saving, in engine tokens
+    -- (cg_components[].saved_gross, events.md Sec6.9.2 -- TokensBefore - TokensAfter, not bytes),
     -- summed over the day. Unlike avg_pipeline_share, this does not depend on the context-guru
     -- proxy's x.* extras (§6.12) -- it comes straight from cg_components, which Cortex fills too
     -- when the context-guru engine runs through its plugin (events.md §12, open question 6). A
     -- real, non-zero signal on Cortex-sourced traffic, where avg_pipeline_share reads 0 (#1833).
-    sum(arraySum(arrayMap(c -> coalesce(c.saved_gross, 0), cg_components))) AS bytes_saved_gross,
+    sum(arraySum(arrayMap(c -> coalesce(c.saved_gross, 0), cg_components))) AS tokens_saved_gross,
     avg(tools_in_bytes) AS avg_tool_bytes,
     avg(messages_in_bytes) AS avg_msg_bytes,
     avg(messages_in_tokens) AS avg_msg_tokens
@@ -352,10 +353,10 @@ FROM requests
 GROUP BY producer_id, day;
 
 -- component_mix: per producer_id/day/component/action, how often each cg_components entry fired
--- and what it saved -- machine_traffic_mix's aggregate bytes_saved_gross hides which component
--- did the work; this is the breakdown that found it (accountant#85, Grafana "traffic mix"
--- dashboard). Built on request_events directly, like the `components` view, since that view
--- drops producer_id.
+-- and what it saved, in engine tokens (events.md Sec6.9.2) -- machine_traffic_mix's aggregate
+-- tokens_saved_gross hides which component did the work; this is the breakdown that found it
+-- (accountant#85, Grafana "traffic mix" dashboard). Built on request_events directly, like the
+-- `components` view, since that view drops producer_id.
 CREATE OR REPLACE VIEW component_mix DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     producer_id,

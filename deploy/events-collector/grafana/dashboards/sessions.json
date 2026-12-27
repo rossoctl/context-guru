@@ -56,7 +56,7 @@
       "id": 1,
       "type": "stat",
       "title": "Sessions",
-      "description": "",
+      "description": "Distinct session_hash across every selected machine. If one session_hash sent requests under two machines (a user who moved laptops mid-session), this tile counts it once; the per-machine summary table below counts it once per machine, so the two totals can disagree.",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "events-clickhouse"

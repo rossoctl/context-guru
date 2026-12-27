@@ -389,7 +389,11 @@ MACHINE_SESSION_STATS_SQL = (
 def sessions() -> dict:
     panels = [
         stat(1, "Sessions", f"SELECT uniqExact(session_hash) AS sessions FROM requests "
-                            f"WHERE {TIME_FILTER} AND {PRODUCER_FILTER}", 0, 0, w=6, h=6),
+                            f"WHERE {TIME_FILTER} AND {PRODUCER_FILTER}", 0, 0, w=6, h=6,
+             desc="Distinct session_hash across every selected machine. If one session_hash "
+                  "sent requests under two machines (a user who moved laptops mid-session), "
+                  "this tile counts it once; the per-machine summary table below counts it "
+                  "once per machine, so the two totals can disagree."),
         stat(2, "Messages", f"SELECT sum({MESSAGES_EXPR}) AS messages FROM requests "
                             f"WHERE {TIME_FILTER} AND {PRODUCER_FILTER}", 6, 0, w=6, h=6),
         stat(3, "Tokens", f"SELECT sum({TOKENS_EXPR}) AS tokens FROM requests "
@@ -473,7 +477,7 @@ DAY_FILTER = "day >= toDate($__fromTime) AND day <= toDate($__toTime)"
 MACHINE_TRAFFIC_SQL = (
     # A CTE, not one flat GROUP BY: ClickHouse resolves a bare column name in a second
     # aggregate as the first aggregate's own output alias when both share a name (here,
-    # "requests"), so `sum(bytes_saved_gross) / sum(requests)` in the same SELECT as
+    # "requests"), so `sum(tokens_saved_gross) / sum(requests)` in the same SELECT as
     # `sum(requests) AS requests` nests sum() inside sum() and fails ILLEGAL_AGGREGATION.
     # Aggregating in the CTE and dividing in the outer SELECT keeps the two steps apart.
     "WITH agg AS ("
@@ -487,13 +491,13 @@ MACHINE_TRAFFIC_SQL = (
     "avg(avg_tool_bytes) AS avg_tool_bytes, "
     "avg(avg_msg_bytes) AS avg_msg_bytes, "
     "avg(avg_msg_tokens) AS avg_msg_tokens, "
-    "sum(bytes_saved_gross) AS bytes_saved_gross "
+    "sum(tokens_saved_gross) AS tokens_saved_gross "
     "FROM machine_traffic_mix "
     f"WHERE {DAY_FILTER} AND {PRODUCER_FILTER} "
     "GROUP BY producer_id) "
     "SELECT producer_id, requests, avg_pipeline_share, tool_loop_share, cache_hot_share, "
     "unreliable_rate, fallback_rate, avg_tool_bytes, avg_msg_bytes, avg_msg_tokens, "
-    "bytes_saved_gross / requests AS bytes_saved_per_request "
+    "tokens_saved_gross / requests AS tokens_saved_per_request "
     "FROM agg ORDER BY requests DESC"
 )
 
@@ -533,32 +537,34 @@ COMPONENT_MIX_TABLE_SQL = (
 def traffic_mix() -> dict:
     panels = [
         xychart(
-            1, "Bytes saved per request vs. tool-loop traffic share, by machine", MACHINE_TRAFFIC_SQL,
+            1, "Tokens saved per request vs. tool-loop traffic share, by machine", MACHINE_TRAFFIC_SQL,
             0, 0, w=12, h=12,
-            x_field="tool_loop_share", y_field="bytes_saved_per_request",
-            size_field="requests", x_unit="percentunit", y_unit="bytes",
+            x_field="tool_loop_share", y_field="tokens_saved_per_request",
+            size_field="requests", x_unit="percentunit", y_unit=NUMBER_UNIT,
             x_min=0, x_max=1,
             desc="x: share of this machine's requests whose trigger.kind is tool_result or mixed "
                  "-- traffic shape that gives the engine removable tool-result bytes to sweep or "
                  "defer. Reads as 0 on Cortex-sourced traffic until context-guru#1833 lands (Cortex "
                  "does not yet fill trigger.kind beyond 'other'); the x-axis stays inert until "
-                 "then. y: component-level bytes saved per request (cg_components[].saved_gross), "
-                 "not avg_pipeline_share -- that reads 0 for Cortex-sourced traffic by design, "
-                 "since booked_preset is a context-guru-proxy-only extra (context-guru#1833). "
-                 "Point size: request volume. Hover a point for its exact x/y, or match it to the "
-                 "table below (sorted by requests) to see which machine it is.",
+                 "then. y: component-level engine tokens saved per request "
+                 "(cg_components[].saved_gross, events.md Sec6.9.2 -- not bytes), not "
+                 "avg_pipeline_share -- that reads 0 for Cortex-sourced traffic by design, since "
+                 "booked_preset is a context-guru-proxy-only extra (context-guru#1833). Point "
+                 "size: request volume. Hover a point for its exact x/y, or match it to the table "
+                 "below (sorted by requests) to see which machine it is.",
         ),
         xychart(
-            2, "Bytes saved per request vs. cache-hot traffic share, by machine", MACHINE_TRAFFIC_SQL,
+            2, "Tokens saved per request vs. cache-hot traffic share, by machine", MACHINE_TRAFFIC_SQL,
             12, 0, w=12, h=12,
-            x_field="cache_hot_share", y_field="bytes_saved_per_request",
-            size_field="requests", x_unit="percentunit", y_unit="bytes",
+            x_field="cache_hot_share", y_field="tokens_saved_per_request",
+            size_field="requests", x_unit="percentunit", y_unit=NUMBER_UNIT,
             x_min=0, x_max=1,
             desc="x: share of this machine's requests with cache.phase hot. A machine running "
                  "mostly cold-cache sessions (new threads, restarts, long idle gaps) has less room "
                  "for the cache-aware savings paths to apply, whatever the engine does. y: "
-                 "component-level bytes saved per request (cg_components[].saved_gross) -- see "
-                 "the first panel's description for why this is not avg_pipeline_share.",
+                 "component-level engine tokens saved per request (cg_components[].saved_gross, "
+                 "events.md Sec6.9.2 -- not bytes) -- see the first panel's description for why "
+                 "this is not avg_pipeline_share.",
         ),
         table(
             3, "Per-machine traffic mix", MACHINE_TRAFFIC_SQL,
@@ -569,43 +575,47 @@ def traffic_mix() -> dict:
                  "fallback_rate: share where the proxy did not accept the accountant's own "
                  "measured figure (x.acc_fallback, events.md Sec6.12) -- a high rate means "
                  "avg_pipeline_share is not measuring the same thing across the machines being "
-                 "compared.",
+                 "compared. Every share column here is an unweighted average of each day's own "
+                 "share, not a volume-weighted one -- a 3-request day counts the same as a "
+                 "30,000-request day.",
             overrides=[
                 *number_columns("requests"),
                 *number_columns("avg_pipeline_share", "tool_loop_share", "cache_hot_share",
                                  "unreliable_rate", "fallback_rate", unit="percentunit"),
-                *number_columns("bytes_saved_per_request", "avg_tool_bytes", "avg_msg_bytes",
-                                 unit="bytes"),
-                *number_columns("avg_msg_tokens"),
+                *number_columns("tokens_saved_per_request", "avg_msg_tokens"),
+                *number_columns("avg_tool_bytes", "avg_msg_bytes", unit="bytes"),
             ],
         ),
         category_barchart(
-            4, "Bytes saved by component, by machine", COMPONENT_SAVED_SQL,
-            0, 22, w=12, h=10, unit="bytes", stacking="normal",
+            4, "Engine tokens saved by component, by machine", COMPONENT_SAVED_SQL,
+            0, 22, w=12, h=10, unit=NUMBER_UNIT, stacking="normal",
             desc="Which cg_components (events.md Sec6.9.x) account for each machine's "
-                 "bytes_saved_per_request, above. Stacked, so a component's share of one "
-                 "machine's total is visible, not just its raw size next to the other "
-                 "machine's.",
+                 "tokens_saved_per_request, above (engine tokens, not bytes). Stacked, so a "
+                 "component's share of one machine's total is visible, not just its raw size "
+                 "next to the other machine's.",
         ),
         category_barchart(
             5, "Act rate by component, by machine", COMPONENT_ACT_RATE_SQL,
             12, 22, w=12, h=10, unit="percentunit", stacking="none",
-            desc="How often each component acted rather than skipped (acted / (acted + "
-                 "skipped)), one group of bars per component. A component with a 0% bar for "
-                 "one machine and a real rate for the other is a structural gap in that "
-                 "machine's traffic, not a tuning difference -- see cache_aware_summarizer "
-                 "and extract_llm_sweep against cache_hot_share, two panels up.",
+            desc="How often each component acted rather than skipped, one group of bars per "
+                 "component: acted / seen, where seen also counts an error or a reverted run, "
+                 "not only acted and skipped (events.md Sec6.9.2's action enum). A component "
+                 "with a 0% bar for one machine and a real rate for the other is a structural "
+                 "gap in that machine's traffic, not a tuning difference -- see "
+                 "cache_aware_summarizer and extract_llm_sweep against cache_hot_share, two "
+                 "panels up.",
         ),
         table(
             6, "Component savings and act rate, by machine", COMPONENT_MIX_TABLE_SQL,
             0, 32, w=24, h=10,
-            desc="seen: times this component had a chance to run. acted: times it changed "
-                 "something. act_rate: acted / seen. saved_gross, saved_unique: "
-                 "cg_components[].saved_gross/.saved_unique, summed.",
+            desc="seen: times this component had a chance to run (acted, skipped, errored or "
+                 "reverted). acted: times it changed something. act_rate: acted / seen. "
+                 "saved_gross, saved_unique: cg_components[].saved_gross/.saved_unique, engine "
+                 "tokens, summed.",
             overrides=[
                 *number_columns("seen", "acted"),
                 *number_columns("act_rate", unit="percentunit"),
-                *number_columns("saved_gross", "saved_unique", unit="bytes"),
+                *number_columns("saved_gross", "saved_unique"),
             ],
         ),
     ]
@@ -665,6 +675,12 @@ def main() -> int:
             with open(path, "w") as f:
                 f.write(text)
             print("wrote", path)
+    # A file in dashboards/ that DASHBOARDS does not name (left behind by a rename) would
+    # otherwise go unnoticed: `--check` above only verifies the files DASHBOARDS lists.
+    orphans = sorted(set(os.listdir(out_dir)) - set(DASHBOARDS))
+    if orphans:
+        print("orphan dashboard file(s), not written by this generator:", ", ".join(orphans))
+        stale = True
     return 1 if stale else 0
 
 
