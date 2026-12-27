@@ -1,0 +1,543 @@
+{
+  "uid": "events-collector-sessions",
+  "title": "Events collector \u2014 sessions",
+  "description": "Sessions, messages, tokens and spend per machine (accountant#85/#150), from the requests curated view. A session has no end event; its span is approximated from its first and last request, as the threads curated view does for a thread.",
+  "tags": [
+    "events-collector",
+    "accountant"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "1m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "links": [
+    {
+      "title": "Event schema spec (events.md)",
+      "type": "link",
+      "url": "https://github.com/rossoctl/accountant/blob/main/docs/events/events.md",
+      "icon": "external link",
+      "targetBlank": true,
+      "tooltip": "accountant's structural-events wire schema -- every field this dashboard queries is defined there."
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "producer_id",
+        "label": "Machine (producer_id)",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "events-clickhouse"
+        },
+        "query": {
+          "rawSql": "SELECT DISTINCT producer_id FROM requests ORDER BY producer_id",
+          "format": 1
+        },
+        "refresh": 1,
+        "sort": 1,
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Sessions",
+      "description": "Distinct session_hash across every selected machine. If one session_hash sent requests under two machines (a user who moved laptops mid-session), this tile counts it once; the per-machine summary table below counts it once per machine, so the two totals can disagree.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT uniqExact(session_hash) AS sessions FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote})",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "noValue": "no data"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Messages",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT sum(messages_in_count + messages_out_count) AS messages FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote})",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "noValue": "no data"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Tokens",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT sum(tokens_input + tokens_output + tokens_cache_read + tokens_cache_write_5m + tokens_cache_write_1h) AS tokens FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote})",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "noValue": "no data"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Spend",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT sum(cost_amount) AS dollars FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote})",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "no data"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "type": "barchart",
+      "title": "Sessions per day, by machine",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT toDate(at) AS time, producer_id, uniqExact(session_hash) AS sessions FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) GROUP BY time, producer_id ORDER BY time",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "xField": "time"
+      }
+    },
+    {
+      "id": 6,
+      "type": "barchart",
+      "title": "Messages per day, by machine",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 6,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT toDate(at) AS time, producer_id, sum(messages_in_count + messages_out_count) AS messages FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) GROUP BY time, producer_id ORDER BY time",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "xField": "time"
+      }
+    },
+    {
+      "id": 7,
+      "type": "barchart",
+      "title": "Tokens per day, by machine",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT toDate(at) AS time, producer_id, sum(tokens_input + tokens_output + tokens_cache_read + tokens_cache_write_5m + tokens_cache_write_1h) AS tokens FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) GROUP BY time, producer_id ORDER BY time",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "xField": "time"
+      }
+    },
+    {
+      "id": 8,
+      "type": "barchart",
+      "title": "Spend per day, by machine",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT toDate(at) AS time, producer_id, sum(cost_amount) AS dollars FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) GROUP BY time, producer_id ORDER BY time",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "xField": "time"
+      }
+    },
+    {
+      "id": 9,
+      "type": "xychart",
+      "title": "Session cost vs. session count, by machine",
+      "description": "One point per machine, over the dashboard's own time range: x is how many sessions it ran, y is the average cost of one of them, point size is the average session's wall-clock length. A point low-right (many sessions, cheap each) runs many short sessions; a point high-left (few sessions, expensive each, large point) runs few long, expensive ones. Hover a point for its exact x/y, or match it to a row in the table below (sorted by sessions, same as this plot's x axis) to see which machine it is.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 24,
+        "h": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "WITH session_agg AS (SELECT producer_id, session_hash, count() AS requests, sum(cost_amount) AS session_cost, sum(messages_in_count + messages_out_count) AS session_messages, sum(tokens_input + tokens_output + tokens_cache_read + tokens_cache_write_5m + tokens_cache_write_1h) AS session_tokens, dateDiff('second', min(at), max(at)) AS session_duration_s FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) GROUP BY producer_id, session_hash) SELECT producer_id, count() AS sessions, sum(session_cost) AS total_cost, avg(session_cost) AS avg_cost_per_session, avg(session_messages) AS avg_messages_per_session, avg(session_tokens) AS avg_tokens_per_session, avg(session_duration_s) AS avg_session_duration_s FROM session_agg GROUP BY producer_id ORDER BY sessions DESC",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {},
+          "unit": "locale"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sessions"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_cost_per_session"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "seriesMapping": "manual",
+        "series": [
+          {
+            "x": "sessions",
+            "y": "avg_cost_per_session",
+            "show": "points",
+            "pointSize": {
+              "field": "avg_session_duration_s",
+              "min": 5,
+              "max": 40
+            }
+          }
+        ],
+        "tooltip": {
+          "mode": "single"
+        },
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Per-machine session summary",
+      "description": "sessions: distinct session_hash values this machine sent requests for. avg_*_per_session: that total divided by sessions, so a machine with fewer, pricier sessions and one with more, cheaper sessions can show the same total_cost but different avg_cost_per_session.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "WITH session_agg AS (SELECT producer_id, session_hash, count() AS requests, sum(cost_amount) AS session_cost, sum(messages_in_count + messages_out_count) AS session_messages, sum(tokens_input + tokens_output + tokens_cache_read + tokens_cache_write_5m + tokens_cache_write_1h) AS session_tokens, dateDiff('second', min(at), max(at)) AS session_duration_s FROM requests WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) GROUP BY producer_id, session_hash) SELECT producer_id, count() AS sessions, sum(session_cost) AS total_cost, avg(session_cost) AS avg_cost_per_session, avg(session_messages) AS avg_messages_per_session, avg(session_tokens) AS avg_tokens_per_session, avg(session_duration_s) AS avg_session_duration_s FROM session_agg GROUP BY producer_id ORDER BY sessions DESC",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sessions"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_messages_per_session"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_tokens_per_session"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_session_duration_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "total_cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_cost_per_session"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ]
+}

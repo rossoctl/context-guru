@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/thread"
 )
@@ -41,11 +42,11 @@ const (
 
 // Rewrite causes, ordered roughly by how avoidable they are.
 const (
-	CauseColdStart    = "cold_start"      // first request of the session
-	CauseIdleExpiry   = "idle_expiry"     // gap since the previous request exceeded the cache TTL
-	CauseNewThread    = "new_thread"      // same session, a thread not seen before (subagent, side request, other model, or config change)
-	CauseHistory      = "history_rewrite" // message count fell: compaction, rewind or edit
-	CausePrefixChange = "prefix_change"   // warm, longer history, still rewritten: tools/system/MCP changed
+	CauseColdStart    = cachecause.CacheColdStart    // first request of the session
+	CauseIdleExpiry   = "idle_expiry"                // gap since the previous request exceeded the cache TTL
+	CauseNewThread    = "new_thread"                 // same session, a thread not seen before (subagent, side request, other model, or config change)
+	CauseHistory      = "history_rewrite"            // message count fell: compaction, rewind or edit
+	CausePrefixChange = cachecause.CachePrefixChange // warm, longer history, still rewritten: tools/system/MCP changed
 )
 
 type SpendUSD struct {
