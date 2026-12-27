@@ -30,7 +30,7 @@ func init() {
 	archcheck.Register(archcheck.Check{
 		ID:    "h4",
 		Doc:   `a host package computes a cost, price, saving or rate; take the figure from the accountant`,
-		Mode:  archcheck.Report,
+		Mode:  archcheck.Block,
 		Scope: archcheck.HostDirs,
 		Run:   runH4,
 	})

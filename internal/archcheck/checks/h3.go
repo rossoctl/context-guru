@@ -25,7 +25,7 @@ import (
 // the proxy": reading a provider wire format for meaning (usage, cache tokens, stop reasons, tool
 // calls, cache marks, server-held history) is business logic, and it lives in a library package.
 //
-// This is a rule of thumb, so the check runs in report mode. It finds, in a host package
+// This is a rule of thumb, so the check runs in block mode. It finds, in a host package
 // (archcheck.HostDirs), non-test files:
 //
 //  1. a string literal that equals a wire field name: `case "tool_use":`, `b.Type != "tool_use"`,
@@ -62,7 +62,7 @@ func init() {
 	archcheck.Register(archcheck.Check{
 		ID:   "h3",
 		Doc:  `host code reads a provider wire field (stop_reason, usage, cache_control, tool_use, ...) that a library package already parses`,
-		Mode: archcheck.Report,
+		Mode: archcheck.Block,
 		// No scope: the check also runs on the source packages, for the freshness of the index.
 		Run: runH3,
 	})

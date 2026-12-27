@@ -26,7 +26,7 @@ import (
 // or content). The "Kind" cell is what the component KEEPS at the "Everything" level. Text that
 // one request holds while it runs is not kept (docs/data-dependence.md, "Terms").
 //
-// This is a rule of thumb, so the check runs in report mode. It never edits a row: a change of a
+// This is a rule of thumb, so the check runs in block mode. It never edits a row: a change of a
 // row needs the person in the row's "Decided by" cell. It finds, in the non-test files of a package
 // below components/ that registers components:
 //
@@ -101,7 +101,7 @@ func init() {
 	archcheck.Register(archcheck.Check{
 		ID:    "m1",
 		Doc:   `a component keeps customer content, but its data-dependence row says none or metadata (or the row says content and the code keeps none)`,
-		Mode:  archcheck.Report,
+		Mode:  archcheck.Block,
 		Scope: []string{"components"},
 		Run:   runM1,
 	})
@@ -975,7 +975,7 @@ func runM1(pass *analysis.Pass, file *ast.File) []archcheck.Finding {
 	ix := m1Current()
 
 	// The index must hold every component that this package registers, and, on disk, match the rows.
-	// A stale index fails the vet run itself (pass.Report), also in report mode.
+	// A stale index fails the vet run itself (pass.Report).
 	if base == st.comps[0].RegFile && !st.stale {
 		st.stale = true
 		for _, c := range st.comps {
