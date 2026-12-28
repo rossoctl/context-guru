@@ -28,6 +28,20 @@ func h6Check(t *testing.T, id string) archcheck.Check {
 	return archcheck.Check{}
 }
 
+// TestH6IsBlockMode pins the shipped mode of H6. It reads the registration, not h6Check, which
+// sets Block itself.
+func TestH6IsBlockMode(t *testing.T) {
+	for _, c := range archcheck.Checks() {
+		if c.ID == "h6" {
+			if c.Mode != archcheck.Block {
+				t.Errorf("h6 mode = %v, want block", c.Mode)
+			}
+			return
+		}
+	}
+	t.Fatal("h6 is not registered")
+}
+
 // useH6Index swaps the index for one test and restores the embedded one.
 func useH6Index(t *testing.T, text string) {
 	t.Helper()
