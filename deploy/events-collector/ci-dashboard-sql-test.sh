@@ -28,18 +28,27 @@ docker compose -f compose.yaml up -d clickhouse
 # Not just "SELECT 1": the DDL in clickhouse/ applies through ClickHouse's own
 # /docker-entrypoint-initdb.d mechanism, which restarts the server once the *.sql files finish
 # running. "SELECT 1" succeeds on the init-phase server too, while it is still partway through
-# that DDL -- confirmed live, caught it with only 1 of 27 tables/views ready. `requests` is one
-# of the LAST things 006_curated_views.sql creates, so waiting for it covers the whole DDL run,
-# not just the restart.
+# that DDL -- confirmed live, caught it with only 1 of 27 tables/views ready. An earlier version
+# of this wait broke on `requests`, but that is the FIRST view 006_curated_views.sql creates, not
+# the last -- it does not cover the rest of 006, 007_access.sql, the three 999_dev_*_account.sql
+# files, or the restart itself, so the query loop below could still race ahead of all of that.
+# Two signals, confirmed live to land together: `component_mix` is the LAST view 006 creates, and
+# the entrypoint only `exec`s the real clickhouse-server (replacing its own PID 1) after every
+# init script, including the 999_dev_*_account.sql files, has finished -- so PID 1's name inside
+# the container is "entrypoint.sh" throughout init and "clickhouse-serv" only once the real
+# server has taken over.
 echo "Waiting for ClickHouse (DDL applied)..."
 for _ in $(seq 1 120); do
+  comm=$(docker compose -f compose.yaml exec -T clickhouse cat /proc/1/comm 2>/dev/null || true)
   n=$(docker compose -f compose.yaml exec -T clickhouse clickhouse-client --query \
-      "SELECT count() FROM system.tables WHERE database = 'default' AND name = 'requests'" 2>/dev/null || true)
-  [ "$n" = "1" ] && break
+      "SELECT count() FROM system.tables WHERE database = 'default' AND name = 'component_mix'" 2>/dev/null || true)
+  [ "$comm" = "clickhouse-serv" ] && [ "$n" = "1" ] && break
   sleep 1
 done
-docker compose -f compose.yaml exec -T clickhouse clickhouse-client --query \
-  "SELECT count() FROM system.tables WHERE database = 'default' AND name = 'requests'" | grep -qx 1
+[ "$comm" = "clickhouse-serv" ] && [ "$n" = "1" ] || {
+  echo "ClickHouse did not finish DDL and restart in time (comm=$comm, component_mix=$n)" >&2
+  exit 1
+}
 
 n=0
 fail=0

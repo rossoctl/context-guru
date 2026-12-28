@@ -70,7 +70,10 @@ wait_ready ci-ch-old
 apply_ddl ci-ch-old "$OLD_DIR"
 
 echo "Upgrading A with this checkout's upgrade-sql.sh..."
-docker exec -i ci-ch-old clickhouse-client --multiquery < <("$HERE/upgrade-sql.sh")
+# A file, not a process substitution: `< <(...)` runs upgrade-sql.sh in the background and
+# "set -e" never sees its exit status, so a partial print would apply partial SQL silently.
+"$HERE/upgrade-sql.sh" >/tmp/ci-upgrade-sql.sql
+docker exec -i ci-ch-old clickhouse-client --multiquery < /tmp/ci-upgrade-sql.sql
 
 echo "Starting ClickHouse B (fresh install of this checkout's schema)..."
 docker run -d --name ci-ch-fresh -e CLICKHOUSE_SKIP_USER_SETUP=1 "$IMAGE" >/dev/null
