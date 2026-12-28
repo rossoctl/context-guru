@@ -48,6 +48,7 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `grafana/gen_dashboards.py`, `grafana/dashboards/*.json` | Generates (and checks) the committed dashboards. Never hand-edit the JSON. |
 | `grafana/provisioning/` | Grafana's datasource (ClickHouse) and dashboard-provider config, auto-loaded on startup. |
 | `download-event.py`, `download-event_test.py` | Small stdlib-only HTTP server: the dashboard's "download this event" link, and its functional tests. See "Dashboard and event download". |
+| `ci-dashboard-sql-test.sh`, `ci-upgrade-test.sh` | Run by `.github/workflows/events-collector.yaml` on every PR that touches this folder: every dashboard query against a live ClickHouse, and `upgrade-sql.sh`'s result against a fresh install. See "Tests". |
 
 ## What is stored
 
@@ -442,9 +443,11 @@ belt-and-braces against the same class of bug either guard alone would catch.
 | Shell lint | `shellcheck -x install.sh deploy.sh upgrade-sql.sh` | No obvious shell bugs. |
 | ClickHouse config is well-formed | `xmllint --noout clickhouse-config/*.xml` | The two server config files parse as XML. |
 | Upgrade applies | Apply the old `clickhouse/*.sql` to an empty ClickHouse, then pipe `./upgrade-sql.sh` into it twice | The migrations and `MODIFY QUERY` apply, and a second run changes nothing. |
+| Upgraded schema matches a fresh install (CI) | `./ci-upgrade-test.sh OLD_CLICKHOUSE_DIR` (`.github/workflows/events-collector.yaml`, every PR that touches this folder) | `upgrade-sql.sh` brings the base branch's real schema to the SAME state (every table/view's `SHOW CREATE TABLE`) as a fresh install of this PR's schema -- not just that it runs without an error. context-guru#1854 item 8. |
 | DDL applies | `docker compose -f compose.yaml up -d`, then check `clickhouse-client --query 'SHOW TABLES'` | The schema in `clickhouse/*.sql` applies cleanly end to end. |
 | Allowlist/view agreement | `python3 clickhouse/check_allowlist.py` | Every `LogAttributes[...]` key the SQL reads matches `otel-collector.yml`'s E3 allowlist regex -- the two layers cannot silently drift apart. |
 | Dashboard JSON is current | `python3 grafana/gen_dashboards.py --check` | The committed dashboard matches what the generator makes from its own source. |
+| Every dashboard query runs (CI) | `./ci-dashboard-sql-test.sh` (`.github/workflows/events-collector.yaml`, every PR that touches this folder) | Every panel's and every variable's `rawSql` (`gen_dashboards.py --emit-sql`) runs against a live ClickHouse without error -- empty tables are enough to catch a SQL mistake like `ILLEGAL_AGGREGATION` or `UNKNOWN_IDENTIFIER` (context-guru#1854 item 6), though it proves nothing about a panel's numbers on real data. |
 | Download service parses | `python3 -m py_compile download-event.py` | The script is at least syntactically valid Python. |
 | Download service behaves | `python3 -m unittest deploy/events-collector/download-event_test.py` | The 400/404/502/200 outcomes, the `Content-Disposition` header, and that the ClickHouse query uses `param_id` rather than string-formatting the id in. |
 
