@@ -61,13 +61,37 @@ import (
 // a.b.c = A(); B(a.b.c)), which links no steps; and a function literal that reads a variable
 // assigned later in the function. The literal is read at its source position, so that link is lost.
 //
+// The rule for a call that builds a function value (below) has 3 more limits:
+//   - An option constructor inside a composite literal argument still counts as a step, for
+//     example lib.New([]lib.Option{lib.WithA(x)}). Only a call that stands directly in the argument
+//     list is a value. A closure inside a composite literal keeps the old rule.
+//   - A function-returning call in an argument list that also acts now is no step. Examples:
+//     lib.Register(lib.MakeHandler(db)), and the arguments of a defer or go call.
+//   - A step made in the body of an earlier sibling closure counts as a host value for a later
+//     closure argument.
+//
 // False hits to expect:
 //   - A host that fills a record field by field (snap.A = lib.A(); snap.B = lib.B()) and then
 //     passes the record to a library function links all those steps through the record. The handler
 //     rule hides most of these, as a /stats handler is one.
-//   - The steps that a callback returns count as inputs of the call that receives the callback
-//     (lib.Run(func() int { return other.F(x) })). The callee runs the callback, so the order is
-//     the other way round.
+//
+// A call that builds a function value for another call to run is not a step. It is an input of the
+// call that takes it. Two cases:
+//
+//   - A call that returns a function and stands directly in the argument list of another call:
+//     a callback or an option (thread.New(thread.WithOnEvict(accrec.ForgetEvictedThread(em)))).
+//     Building the value does nothing. The callee decides when the value runs, and so the order of
+//     the run is the callee's, not the host's. The call passes its own inputs on, like a host
+//     function does. A function that returns a function and is not an argument stays a step,
+//     because it may act now (stop := lib.Start(); defer stop()).
+//   - A function literal in the argument list. Its body is read: a chain of steps inside the body
+//     is still a hit. The steps that its return statements give do not feed the call that takes
+//     the literal (lib.Run(func() int { return other.F(x) })), because the callee runs the
+//     literal. A value of the host that the body returns still feeds the call: with
+//     r := lib.Parse(s), the call lib.Run(func() int { return r.N }) takes r.
+//
+// A function name or a method value in the argument list (lib.Run(pkg.F), lib.Run(x.M)) is no call,
+// so it is no step.
 func init() {
 	archcheck.Register(archcheck.Check{
 		ID:    "h7",
@@ -293,11 +317,62 @@ func (w *h7Walker) call(c *ast.CallExpr) []int {
 		return v
 	}
 	w.memo[c] = nil // a guard against a cycle
+	return w.callAs(c, false)
+}
+
+// evalArg returns the steps that reach the value of one argument of a call. A call that builds a
+// function value is no step there, and a function literal does not give its returns to the call.
+//
+// The rule assumes that building a function value does nothing. The limits are in the doc of the
+// check, in the paragraph on a call that builds a function value.
+func (w *h7Walker) evalArg(a ast.Expr) []int {
+	switch x := ast.Unparen(a).(type) {
+	case *ast.FuncLit:
+		first := len(w.steps)
+		saved := w.ret
+		w.ret = nil
+		w.stmts(x.Body) // a chain inside the body still counts
+		var out []int
+		for _, id := range w.ret {
+			if id < first { // a value of the host that the body returns, not a step of the body
+				out = append(out, id)
+			}
+		}
+		w.ret = saved
+		return out
+	case *ast.CallExpr:
+		if h7IsFuncValue(w.pass.TypesInfo.TypeOf(x)) {
+			if v, ok := w.memo[x]; ok {
+				return v
+			}
+			w.memo[x] = nil
+			return w.callAs(x, true)
+		}
+	}
+	return w.eval(a)
+}
+
+// h7IsFuncValue says that a type is a function type, such as func(...) or a named option type.
+func h7IsFuncValue(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
+}
+
+// callAs reads a call. With asValue, the call only builds a function value for the call that takes
+// it, so it is no step: it passes its inputs on.
+func (w *h7Walker) callAs(c *ast.CallExpr, asValue bool) []int {
 	in := w.eval(c.Fun)
 	for _, a := range c.Args {
-		in = h7Union(in, w.eval(a))
+		in = h7Union(in, w.evalArg(a))
 	}
 	out := in
+	if asValue {
+		w.memo[c] = out
+		return out
+	}
 	if fn, ok := typeutil.Callee(w.pass.TypesInfo, c).(*types.Func); ok && fn.Pkg() != nil {
 		if dir := h7LibDir(fn.Pkg().Path()); dir != "" && !h7IsGeneric(dir, fn) {
 			s := &h7Step{id: len(w.steps), pos: c.Pos(), dir: dir, name: h7Name(fn), inputs: in}

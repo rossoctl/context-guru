@@ -8,6 +8,7 @@ import (
 	"h7libb"
 	"h7libc"
 	"h7libg"
+	"h7libo"
 	"proxy/h7host2"
 )
 
@@ -161,4 +162,62 @@ func TieSteps(s string) string { // want `TieSteps runs library steps h7liba\.Pa
 	x := h7liba.Parse(s)
 	y := h7liba.Other(x)
 	return h7libc.Both(h7libb.Decide(y.N), h7libb.Decide(x.N))
+}
+
+// OptionChain feeds a callback factory into an option constructor and the option into New. The
+// two constructors build function values for New: they are no steps. The chain is New -> Decide.
+func OptionChain(n int) bool {
+	t := h7libo.New(h7libo.WithHook(h7liba.Hook(n)))
+	return h7libb.Decide(t.N)
+}
+
+// FuncValueViaVariable keeps the callback factory in a variable. The call is no argument, so it
+// stays a step: Hook -> New -> Decide. WithHook stands in the argument list of New, so it is no step.
+// Only a call that stands directly in an argument list is a value for its callee.
+func FuncValueViaVariable(n int) bool { // want `FuncValueViaVariable runs library steps h7liba\.Hook -> h7libo\.New -> h7libb\.Decide`
+	h := h7liba.Hook(n)
+	t := h7libo.New(h7libo.WithHook(h))
+	return h7libb.Decide(t.N)
+}
+
+// RealWithCallbackArg has a real chain of 3 steps. A callback in the argument list of another
+// call is no step, and the chain keeps its 3 steps.
+func RealWithCallbackArg(s string) string { // want `RealWithCallbackArg runs library steps h7liba\.Parse -> h7libb\.Decide -> h7libc\.Record in a fixed order`
+	r := h7liba.Parse(s)
+	h7libo.Each(h7liba.Hook(r.N))
+	return h7libc.Record(h7libb.Decide(r.N))
+}
+
+// FuncNameArg passes a library function as a value. It is not called here: no step.
+func FuncNameArg() bool {
+	return h7libb.Decide(h7libo.Run(h7libc.Count))
+}
+
+// MethodValueArg passes a method value x.M. It is not called here: no step. If it counted, the
+// chain Do -> Run -> Decide would be a hit.
+func MethodValueArg() bool {
+	var r h7liba.Req
+	return h7libb.Decide(h7libo.Run(r.Do))
+}
+
+// ClosureReturnIsNotAnInput gives Run a literal. The body calls Parse, but Run runs the literal,
+// so Parse does not feed Run. The chain is Run -> Decide.
+func ClosureReturnIsNotAnInput(s string) bool {
+	return h7libb.Decide(h7libo.Run(func() int { return h7liba.Parse(s).N }))
+}
+
+// ClosureBodyChain has a chain of 3 steps inside the literal. The host fixes that order, so it
+// is a hit.
+func ClosureBodyChain(s string) int { // want `ClosureBodyChain runs library steps h7liba\.Parse -> h7libb\.Decide -> h7libc\.Record in a fixed order`
+	return h7libo.Run(func() int {
+		return len(h7libc.Record(h7libb.Decide(h7liba.Parse(s).N)))
+	})
+}
+
+// ClosureCapture has a literal that returns a value of the host. That value reaches Run, so the
+// chain Parse -> Run -> Decide -> Record stays.
+func ClosureCapture(s string) string { // want `ClosureCapture runs library steps h7liba\.Parse -> h7libo\.Run -> h7libb\.Decide -> h7libc\.Record in a fixed order`
+	r := h7liba.Parse(s)
+	ok := h7libb.Decide(h7libo.Run(func() int { return r.N }))
+	return h7libc.Record(ok)
 }
