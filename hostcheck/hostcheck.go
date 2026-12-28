@@ -1,5 +1,6 @@
 // Package hostcheck classifies the fields of a host input struct — apply.Opts,
-// keepalive.Options, keepalive.Record, keepalive.TouchInput, lifecycle.Pre, lifecycle.Fin — so a
+// keepalive.Options, keepalive.Record, keepalive.TouchInput, keepalive.SweepAtPingInput,
+// lifecycle.Pre, lifecycle.Fin, lifecycle.ModeInput — so a
 // host that leaves one unset is told so, instead of getting a silent, degraded answer (#1796,
 // split from #1616).
 //

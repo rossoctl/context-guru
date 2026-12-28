@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"context"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -160,5 +161,99 @@ func TestFinishWarnsOnceWhenARequiredFieldIsMissing(t *testing.T) {
 	Finish(Fin{}) // a second call must not log a second WARN: the sync.Once already fired
 	if second := buf.String(); second != first {
 		t.Errorf("a second Finish call logged again: got %q, want no change from %q", second, first)
+	}
+}
+
+// TestModeInputClassCoversEveryField is the same guard for ModeInput (#1850).
+func TestModeInputClassCoversEveryField(t *testing.T) {
+	if missing := hostcheck.Unclassified(reflect.TypeOf(ModeInput{}), modeInputClass); len(missing) > 0 {
+		t.Errorf("ModeInput field(s) with no class in modeInputClass: %v", missing)
+	}
+	if stale := hostcheck.Stale(reflect.TypeOf(ModeInput{}), modeInputClass); len(stale) > 0 {
+		t.Errorf("modeInputClass names field(s) ModeInput no longer has: %v", stale)
+	}
+}
+
+// TestModeInputClassTakenFromApplyIsReal fails when a field that modeInputClass reads from
+// apply.Opts has no entry there (a rename), which optsFieldClass would hide as Optional.
+func TestModeInputClassTakenFromApplyIsReal(t *testing.T) {
+	for _, name := range []string{"Bypass", "SelfRates", "RatesFor", "ThreadOf", "Mode", "PrefixAsk", "CanSweepAtPing", "OneHourFirst"} {
+		c, ok := apply.OptsFieldClass(name)
+		if !ok || c.Effect == "" {
+			t.Errorf("apply.Opts has no classified field %q", name)
+		}
+		if modeInputClass[name] != c {
+			t.Errorf("modeInputClass[%q] = %+v, want apply's %+v", name, modeInputClass[name], c)
+		}
+	}
+}
+
+// wiredModeInput is a ModeInput a correct full host builds: every Required field set.
+func wiredModeInput() ModeInput {
+	return ModeInput{
+		Request:        Request{Provider: "anthropic", Body: []byte("{}"), Models: components.ModelSpec{}},
+		Mode:           components.ModeSync,
+		CanSweepAtPing: func(string, string) bool { return false },
+		OneHourFirst:   func(string, string, string, bool) bool { return false },
+	}
+}
+
+// TestModeInputCheckReportsEachForgottenHook drops one hook at a time from a wired input. Each drop
+// of a Required hook must report that hook and no other. Each Optional hook (a nil that is a full
+// answer) must report nothing, so a host that leaves it nil on purpose gets no false warning.
+func TestModeInputCheckReportsEachForgottenHook(t *testing.T) {
+	if got := wiredModeInput().Check(); len(got) != 0 {
+		t.Fatalf("a fully wired ModeInput reported %v; want none", got)
+	}
+	// ResolveHeadTTL and PrefixAsk are nil in wiredModeInput: a host with no strategies and no
+	// prefix question. They must not report.
+	for _, name := range []string{"CanSweepAtPing", "OneHourFirst"} {
+		in := wiredModeInput()
+		reflect.ValueOf(&in).Elem().FieldByName(name).Set(reflect.Zero(reflect.ValueOf(in).FieldByName(name).Type()))
+		got := in.Check()
+		if len(got) != 1 || !strings.HasPrefix(got[0], name+" unset:") {
+			t.Errorf("dropping %s: Check() = %v; want one line starting %q", name, got, name+" unset:")
+		}
+	}
+	if got := (ModeInput{}).Check(); len(got) != 3 {
+		t.Errorf("a zero ModeInput reported %v; want Request, CanSweepAtPing and OneHourFirst", got)
+	}
+}
+
+// TestApplyModeWarnsOnceAndDoesNotChangeTheRequest drives ApplyMode itself, so a regression that
+// drops the WARN call shows here. The result with a forgotten hook must equal the result with the
+// hook set to the answer the fallback gives: the warning is the only difference.
+func TestApplyModeWarnsOnceAndDoesNotChangeTheRequest(t *testing.T) {
+	modeWarnOnce = sync.Once{}
+	buf := captureLog(t)
+	body := []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`)
+	mk := func(wired bool) ModeInput {
+		in := wiredModeInput()
+		in.Request.Body = body
+		if !wired {
+			in.CanSweepAtPing, in.OneHourFirst = nil, nil
+		}
+		return in
+	}
+	pipe := components.NewPipeline(nil, nil)
+	want := ApplyMode(context.Background(), pipe, newStore(), mk(true))
+	if s := buf.String(); strings.Contains(s, "lifecycle.ModeInput") {
+		t.Fatalf("a fully wired ModeInput logged a WARN: %q", s)
+	}
+
+	modeWarnOnce = sync.Once{}
+	got := ApplyMode(context.Background(), pipe, newStore(), mk(false))
+	first := buf.String()
+	if !strings.Contains(first, "lifecycle.ModeInput") || !strings.Contains(first, "CanSweepAtPing unset:") ||
+		!strings.Contains(first, "OneHourFirst unset:") {
+		t.Fatalf("ApplyMode did not WARN about the forgotten hooks; log = %q", first)
+	}
+	ApplyMode(context.Background(), pipe, newStore(), mk(false))
+	if second := buf.String(); second != first {
+		t.Errorf("a second ApplyMode call logged again: got %q, want no change from %q", second, first)
+	}
+	if string(got.Body) != string(want.Body) || got.Changed != want.Changed {
+		t.Errorf("a forgotten hook changed the result: body %q changed %v, want body %q changed %v",
+			got.Body, got.Changed, want.Body, want.Changed)
 	}
 }

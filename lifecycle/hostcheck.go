@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"reflect"
 
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/hostcheck"
 )
 
@@ -89,4 +90,48 @@ var finClass = hostcheck.Registry{
 // calls it once per process and logs the result with hostcheck.Warn (#1796).
 func (f Fin) Check() []string {
 	return hostcheck.Check(reflect.ValueOf(f), finClass)
+}
+
+// optsFieldClass is the class apply.Opts gives the field of the same name. ModeInput carries
+// several Opts fields through to ModeOpts unchanged, so it reads their class from apply and does
+// not write the same text again. A name apply does not know reads as Optional with no effect;
+// hostcheck_test.go fails on it, so a rename in apply cannot pass unnoticed.
+func optsFieldClass(name string) hostcheck.Class {
+	if c, ok := apply.OptsFieldClass(name); ok {
+		return c
+	}
+	return hostcheck.Class{Kind: hostcheck.Optional}
+}
+
+// modeInputClass classifies every field of ModeInput (#1850, the same #1796 pattern as preClass
+// and finClass). ModeInput is built fresh for every request, but the set of hooks a given host
+// fills does not change, so ApplyMode checks one per process.
+//
+// A hook that is nil on purpose, per request, is Optional. PrefixAsk is that: the proxy gives nil
+// on a route with no incoming client or no prefix question. ResolveHeadTTL is Optional too: nil is
+// a full answer (the account's own pair), right for a host with no manager strategies. OneHourFirst
+// and CanSweepAtPing are Required, as they are in apply.Opts: no host that runs the pipeline in
+// enforce mode has a reason to leave them nil.
+// hostcheck_test.go fails when a field here has no entry, or an entry here names no field.
+var modeInputClass = hostcheck.Registry{
+	"Request": {Kind: hostcheck.Required,
+		Effect: "apply has no provider, body or model spec to read; the request forwards unchanged"},
+	"Bypass":    optsFieldClass("Bypass"),
+	"SelfRates": optsFieldClass("SelfRates"),
+	"RatesFor":  optsFieldClass("RatesFor"),
+	"ThreadOf":  optsFieldClass("ThreadOf"),
+	"Mode":      optsFieldClass("Mode"),
+	"Cache": {Kind: hostcheck.Optional,
+		Effect: "the zero policy: the account's keep-alive and 1-hour head gate are off"},
+	"ResolveHeadTTL": {Kind: hostcheck.Optional,
+		Effect: "the account's own head-TTL pair (Cache) is used; right for a host with no manager strategies, and a host with them must set it or its strategy never reaches the request that creates the entry"},
+	"PrefixAsk":      optsFieldClass("PrefixAsk"),
+	"CanSweepAtPing": optsFieldClass("CanSweepAtPing"),
+	"OneHourFirst":   optsFieldClass("OneHourFirst"),
+}
+
+// Check returns every Required field of in that is currently unset, each with its effect.
+// ApplyMode calls it once per process and logs the result with hostcheck.Warn (#1850).
+func (in ModeInput) Check() []string {
+	return hostcheck.Check(reflect.ValueOf(in), modeInputClass)
 }

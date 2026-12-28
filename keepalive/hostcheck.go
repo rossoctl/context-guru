@@ -140,3 +140,25 @@ var touchInputClass = hostcheck.Registry{
 func (in TouchInput) Check() []string {
 	return hostcheck.Check(reflect.ValueOf(in), touchInputClass)
 }
+
+// sweepAtPingClass classifies every field of SweepAtPingInput (#1850, the same #1796 pattern).
+// Four of its five fields are facts, not hooks: false, "" and the zero Policy are real answers
+// ("the switch is off", "no session", "keep-alive is off for this account"), so they are Optional.
+// ToolSeen is the one hook. CanKeepAlive calls it when the policy's per-wait plan is on, and a nil
+// hook then panics, so it is Required, like TouchInput's CauseOf and OneHourTier.
+// hostcheck_test.go fails when a field here has no entry, or an entry here names no field.
+var sweepAtPingClass = hostcheck.Registry{
+	"KillSwitchOn": {Kind: hostcheck.Optional, Effect: "the kill switch reads as off, the normal case"},
+	"OpenAI":       {Kind: hostcheck.Optional, Effect: "the provider reads as not OpenAI, the normal case"},
+	"Session":      {Kind: hostcheck.Optional, Effect: "an empty session has no sweep; the gate answers no"},
+	"Policy":       {Kind: hostcheck.Optional, Effect: "the zero policy is keep-alive off; the gate answers no"},
+	"ToolSeen": {Kind: hostcheck.Required,
+		Effect: "CanKeepAlive calls it when the policy's per-wait plan is on; a nil hook panics on that request instead of answering"},
+}
+
+// Check returns every Required field of in that is currently unset, each with its effect.
+// CanSweepAtPing calls it once per process, on the first call that passes its cheap gates, and
+// logs the result with hostcheck.Warn (#1850).
+func (in SweepAtPingInput) Check() []string {
+	return hostcheck.Check(reflect.ValueOf(in), sweepAtPingClass)
+}

@@ -229,6 +229,14 @@ var optsClass = hostcheck.Registry{
 		Effect: "no cold detection; ColdCache never becomes true and the cold-only cuts (the sweep) never apply (#1611, #2277)"},
 }
 
+// OptsFieldClass returns the class of one apply.Opts field, by its Go name. A host input that
+// feeds an Opts field (lifecycle.ModeInput) reads the class here instead of writing the same text
+// again, so the two cannot drift. ok is false when Opts has no such field.
+func OptsFieldClass(name string) (class hostcheck.Class, ok bool) {
+	class, ok = optsClass[name]
+	return class, ok
+}
+
 // Check returns every Required field of o that is currently unset, each with its effect
 // (hostcheck.Check). A host calls it once, with its real wiring, and logs the result as a WARN
 // (hostcheck.Warn) so a missing field is a log line instead of a feature that silently never

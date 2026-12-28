@@ -468,13 +468,19 @@ func (k *keeper) canSweepAtPing(tn *Tenancy, session, threadID string, provider 
 	if k == nil || tn == nil || !k.mayHold() {
 		return false
 	}
+	return keepalive.CanSweepAtPing(k.sweepAtPingInput(tn, session, threadID, provider))
+}
+
+// sweepAtPingInput is the input of keepalive.CanSweepAtPing for one thread. It is a method of its
+// own so a test can run SweepAtPingInput.Check on what this host really builds (#1850).
+func (k *keeper) sweepAtPingInput(tn *Tenancy, session, threadID string, provider bschemas.ModelProvider) keepalive.SweepAtPingInput {
 	// The wait cause is not known yet, so the windows count, as before #858: for an unknown wait the
 	// pessimistic answer is the safe one. A tool wait outside a window then registers no conversation copy
 	// for the ping and still gets its plain ping; it loses only the sweep substitute. A copy is content kept
 	// in memory. (With the sweep's warm on, a copy may exist for the warm question alone; a ping never
 	// reads it.)
 	pol, _ := k.resolvePolicy(tn, session, provider, tn.Cache, predDecision{}, false)
-	return keepalive.CanSweepAtPing(keepalive.SweepAtPingInput{
+	return keepalive.SweepAtPingInput{
 		KillSwitchOn: keepAliveDisabled(),
 		OpenAI:       provider == bschemas.OpenAI,
 		Session:      session,
@@ -482,7 +488,7 @@ func (k *keeper) canSweepAtPing(tn *Tenancy, session, threadID string, provider 
 		ToolSeen: func() bool {
 			return k.Keeper.ToolSeen(keepalive.Key{Tenant: tn.ID, Session: session, Thread: threadID})
 		},
-	})
+	}
 }
 
 // resolvePolicy layers the manager strategy and the session override over the account's own

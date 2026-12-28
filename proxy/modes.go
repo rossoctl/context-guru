@@ -46,26 +46,38 @@ func (h *Handler) applyMode(r *reqInfo) ([]byte, time.Duration, apply.Trace) {
 		return r.body, time.Since(start), apply.Trace{}
 	}
 
-	// The mixed-TTL head: the tenant's own cache policy, OR a manager-controlled strategy that matches
-	// right now and asks for the 1h tier — see keeper.resolveHeadTTL for why this is a second
-	// resolution, not just a field read off r.tn.Cache: a strategy's write-tier decision has to be
-	// visible to the request that creates the entry, not only to the ping that later refreshes it.
-	// Off for every account unless opted in (by either path); see apply/headttl.go for why it is off
-	// even then — the ttl field reaches the provider, but Bedrock grants the 1h tier only for the
-	// Claude 4.5 family and silently downgrades the models this service actually runs.
-	// The strategy list and the clock are this host's state, so the host gives the resolution as a
-	// function. lifecycle.ApplyMode owns the order of the steps.
-	//
-	// The asker a component may use to put a question to the request's own model over its
-	// cached transcript. nil on a non-Anthropic route or without an incoming client; a
-	// component decides for itself what nil means. See prefixask.go.
-	//
-	// Whether the sweep can ask its question at a ping of this thread, so a component that prepares
-	// something for a ping keeps nothing for a thread that will never get one. See keeper.canSweepAtPing.
-	//
-	// The 1-hour modes (#1261): 1-hour-always, and 1-hour-on-wait (fallback D: a main thread writes at 1 hour
-	// from its first cold rebuild of a big prefix; keepalive.Keeper.OneHourFirst). Only for an account that opted in.
-	res := lifecycle.ApplyMode(r.ctx, r.tn.Pipe, r.tn.Store, lifecycle.ModeInput{
+	res := lifecycle.ApplyMode(r.ctx, r.tn.Pipe, r.tn.Store, h.modeInputOf(r, mode))
+	added := time.Since(start)
+	if res.Body == nil {
+		return r.body, added, res.Trace
+	}
+	return res.Body, added, res.Trace
+}
+
+// modeInputOf is the input of lifecycle.ApplyMode for one request. It is a method of its own so a
+// test can run ModeInput.Check on what this host really builds (#1850).
+//
+// The mixed-TTL head: the tenant's own cache policy, OR a manager-controlled strategy that matches
+// right now and asks for the 1h tier — see keeper.resolveHeadTTL for why this is a second
+// resolution, not just a field read off r.tn.Cache: a strategy's write-tier decision has to be
+// visible to the request that creates the entry, not only to the ping that later refreshes it.
+// Off for every account unless opted in (by either path); see apply/headttl.go for why it is off
+// even then — the ttl field reaches the provider, but Bedrock grants the 1h tier only for the
+// Claude 4.5 family and silently downgrades the models this service actually runs.
+// The strategy list and the clock are this host's state, so the host gives the resolution as a
+// function. lifecycle.ApplyMode owns the order of the steps.
+//
+// The asker a component may use to put a question to the request's own model over its
+// cached transcript. nil on a non-Anthropic route or without an incoming client; a
+// component decides for itself what nil means. See prefixask.go.
+//
+// Whether the sweep can ask its question at a ping of this thread, so a component that prepares
+// something for a ping keeps nothing for a thread that will never get one. See keeper.canSweepAtPing.
+//
+// The 1-hour modes (#1261): 1-hour-always, and 1-hour-on-wait (fallback D: a main thread writes at 1 hour
+// from its first cold rebuild of a big prefix; keepalive.Keeper.OneHourFirst). Only for an account that opted in.
+func (h *Handler) modeInputOf(r *reqInfo, mode components.Mode) lifecycle.ModeInput {
+	return lifecycle.ModeInput{
 		Request: h.requestOf(r),
 		Bypass:  r.bypassed, SelfRates: r.rates, RatesFor: r.ratesFor, ThreadOf: r.threadOf, Mode: mode,
 		Cache: r.tn.Cache,
@@ -77,12 +89,7 @@ func (h *Handler) applyMode(r *reqInfo) ([]byte, time.Duration, apply.Trace) {
 			return h.keeper.canSweepAtPing(r.tn, session, thread, r.provider)
 		},
 		OneHourFirst: h.oneHourFirstFor(r),
-	})
-	added := time.Since(start)
-	if res.Body == nil {
-		return r.body, added, res.Trace
 	}
-	return res.Body, added, res.Trace
 }
 
 // reqInfo is the per-request input both the inline pass and an off-path observation need.
