@@ -62,7 +62,11 @@ jobs:
         # from here.
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+        # set -o pipefail: GitHub's default shell for `run:` is "bash -e {0}", with no pipefail
+        # (confirmed from a real job's log) -- without it, a failed `git archive` is caught only
+        # later, as a confusing ci-upgrade-test.sh error with an empty old schema.
         run: |
+          set -o pipefail
           if [ -n "$BASE_SHA" ]; then old="$BASE_SHA"; else old="${{ github.sha }}^"; fi
           mkdir -p /tmp/old-clickhouse
           git archive "$old" -- ./clickhouse | tar -x -C /tmp/old-clickhouse
