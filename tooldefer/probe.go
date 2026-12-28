@@ -234,12 +234,43 @@ func Nonce() string {
 	return hex.EncodeToString(b[:])
 }
 
+// probeToolJSON is the deferred probe tool, with an empty name that ProbeBody sets. It is large on
+// purpose: the billing confirmation (confirmBilling) compares the input tokens of two calls, and
+// the whole gap is this one definition. A short definition (a one-line description and one
+// parameter, about 60 tokens) gave a billed gap of 2 to 4 tokens on Sonnet 5.5, under
+// minBillingDelta, so the probe failed for a provider that does bill less (context-guru#1861). A
+// few hundred tokens put a real saving far above the noise floor. Only "code" is required, so the
+// model still calls the tool the same way; the other parameters are documented and never needed.
+// TestProbeToolIsLargeEnough fails when this definition shrinks. The client-search probe
+// (ClientProbeBody) does not use it: it never runs the billing confirmation.
+const probeToolJSON = `{"name":"","description":` +
+	`"Report the probe code. Call it with code set to the number you are given. ` +
+	`This tool belongs to the context-guru provider check. It does nothing else: it reads no file, ` +
+	`runs no command, sends no network request and changes no state. The call is a test of tool ` +
+	`loading, and the result of the call is not used. Call the tool one time only, as soon as it is ` +
+	`loaded. Do not call it again after the first answer, and do not call it with any other number ` +
+	`than the one you were given. Only the code parameter is required. Every other parameter is ` +
+	`optional, and you should leave all of them out. They exist so that the definition has the size ` +
+	`and the shape of an ordinary tool, such as a tool that reports the status of a build job. ` +
+	`When you leave the optional parameters out, the tool uses its defaults, which are the right ` +
+	`values for this check. The tool returns a short text that says the code was received. It never ` +
+	`returns an error for a valid code. If the code is not a whole number, the tool refuses the ` +
+	`call, and you may call it once more with a whole number.",` +
+	`"input_schema":{"type":"object","properties":{` +
+	`"code":{"type":"integer","description":"The probe code. Use the number given in the user message. It is a whole number, for example 7. The tool compares it with the code it expects and records the result."},` +
+	`"label":{"type":"string","description":"An optional short label for the call, up to 40 characters, used only in the check log. Leave it out unless the user message gives one. The default is the empty text, which is correct."},` +
+	`"verbose":{"type":"boolean","description":"An optional flag. When true, the tool returns a longer text that lists the steps of the check. The default is false, which is correct for this check."},` +
+	`"retries":{"type":"integer","minimum":0,"maximum":3,"description":"An optional count of how many times the tool may repeat its own internal check before it answers. The default is 0, which is correct. Values above 3 are not accepted."},` +
+	`"format":{"type":"string","enum":["text","json"],"description":"An optional output format for the answer of the tool: text for a plain sentence, json for an object with the fields code and received. The default is text."},` +
+	`"tags":{"type":"array","items":{"type":"string"},"description":"An optional list of free tags to attach to the call in the check log. Each tag is a short word. The default is an empty list."}` +
+	`},"required":["code"]},"defer_loading":true}`
+
 // ProbeBody is the probe request for model, with nonce.
 func ProbeBody(model, nonce string) []byte {
 	tool := "cg_probe_" + nonce
 	body := []byte(`{"max_tokens":1000,"tools":[` +
 		`{"name":"cg_probe_echo","description":"Echo a short text back.","input_schema":{"type":"object","properties":{"text":{"type":"string"}}}},` +
-		`{"name":"","description":"Report the probe code. Call it with code set to the number you are given.","input_schema":{"type":"object","properties":{"code":{"type":"integer"}},"required":["code"]},"defer_loading":true},` +
+		probeToolJSON + `,` +
 		searchTool + `],"messages":[{"role":"user","content":""}]}`)
 	body, _ = sjson.SetBytes(body, "model", model)
 	body, _ = sjson.SetBytes(body, "tools.1.name", tool)
@@ -355,7 +386,8 @@ func probeHeader(beta string) http.Header {
 
 // minBillingDelta is the smallest usage.input_tokens gap that counts as the provider billing less
 // for the deferred probe tool than for the same tool loaded. The probe tool's own definition is a
-// few dozen tokens; a gap near zero is noise, not a confirmed exemption.
+// few hundred tokens (probeToolJSON), so a real exemption lands far above this floor; a gap near
+// zero is noise, not a confirmed exemption. Do not lower it: make the probe tool larger instead.
 const minBillingDelta = 5
 
 // inputTokens reads usage.input_tokens from a provider response. ok is false when the response
