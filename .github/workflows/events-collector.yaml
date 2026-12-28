@@ -51,11 +51,17 @@ jobs:
           # the "old" schema upgrade-sql.sh must bring up to date.
           fetch-depth: 0
       - name: Old schema (base of this change)
+        # A plain SHA from the GitHub context, not "origin/$BASE_REF": actions/checkout does not
+        # promise a remote-tracking branch of that name exists locally (confirmed on a real run:
+        # "unknown revision", silently swallowed by this step's own `|| echo "$base"` fallback at
+        # the time, which then fed a wrong "ref" straight into `git archive` as a literal
+        # string). `base.sha` is a real commit either way; `fetch-depth: 0` on a merge-commit
+        # checkout already has its full history.
         env:
-          BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || '' }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
         run: |
-          if [ -n "$BASE_REF" ]; then base="origin/$BASE_REF"; else base="${{ github.sha }}^"; fi
-          old="$(git merge-base "$base" HEAD 2>/dev/null || echo "$base")"
+          if [ -n "$BASE_SHA" ]; then base="$BASE_SHA"; else base="${{ github.sha }}^"; fi
+          old="$(git merge-base "$base" HEAD)"
           mkdir -p /tmp/old-clickhouse
           git archive "$old" -- deploy/events-collector/clickhouse | tar -x -C /tmp/old-clickhouse
       - name: Upgraded schema matches a fresh install
