@@ -74,17 +74,17 @@ func TestWiresReadTheirOwnSections(t *testing.T) {
 func TestEnvelopeOpsPerWire(t *testing.T) {
 	cl := []byte(`{"tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}`)
 	fw := []byte(`{"tools":[{"name":"a"},{"name":"b"}],"messages":[{"role":"user","content":"hi"}]}`)
-	ops := For(cl).EnvelopeOps(cl, fw)
+	ops := For(cl).(kind).envelopeOps(cl, fw)
 	if len(ops) != 1 || ops[0].At.Section != accountant.SectionTools || ops[0].At.Index != 1 {
 		t.Fatalf("an added declaration: %+v", ops)
 	}
 	rcl := []byte(`{"instructions":"s","input":[{"role":"user","content":"hi"}]}`)
 	rfw := []byte(`{"instructions":"s2","input":[{"role":"user","content":"hi"}]}`)
-	ops = For(rcl).EnvelopeOps(rcl, rfw)
+	ops = For(rcl).(kind).envelopeOps(rcl, rfw)
 	if len(ops) != 1 || ops[0].At.Section != accountant.SectionSystem {
 		t.Fatalf("Responses instructions edit: %+v", ops)
 	}
-	if got := Messages.EnvelopeOps(rcl, rfw); got != nil {
+	if got := messages.envelopeOps(rcl, rfw); got != nil {
 		t.Fatalf("Messages gave ops for a body with no messages array: %+v", got)
 	}
 }

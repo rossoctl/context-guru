@@ -43,7 +43,7 @@ func TestEnvelopeOpsCarryTheFingerprint(t *testing.T) {
 	fw := []byte(`{"tools":[{"name":"m","description":"x","cache_control":{"type":"ephemeral","ttl":"1h"}},{"name":"gone"}],` +
 		`"system":[{"type":"text","text":"head","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"edited more"}],` + msgs + `}`)
 	cb, fb := For(cl).Body(cl), For(fw).Body(fw)
-	ops := For(cl).EnvelopeOps(cl, fw)
+	ops := For(cl).(kind).envelopeOps(cl, fw)
 	if len(ops) < 4 {
 		t.Fatalf("ops %+v", ops)
 	}
