@@ -117,6 +117,8 @@ render_ddl() {
   local dst="$1"
   install -d -m0755 "$dst"
   install -m0644 "$EC_DIR"/clickhouse/*.sql "$dst/"
+  install -d -m0755 "$dst/migrations"
+  install -m0644 "$EC_DIR"/clickhouse/migrations/*.sql "$dst/migrations/"
   sed -i "s/INTERVAL 180 DAY  -- REQUEST_EVENTS_RETENTION_DAYS.*/INTERVAL ${REQUEST_EVENTS_RETENTION_DAYS} DAY/" "$dst/002_request_events.sql"
   sed -i "s/INTERVAL 180 DAY  -- PING_EVENTS_RETENTION_DAYS.*/INTERVAL ${PING_EVENTS_RETENTION_DAYS} DAY/" "$dst/003_ping_events.sql"
   sed -i "s/INTERVAL 180 DAY  -- SIGNAL_EVENTS_RETENTION_DAYS.*/INTERVAL ${SIGNAL_EVENTS_RETENTION_DAYS} DAY/" "$dst/004_signal_events.sql"
@@ -165,6 +167,7 @@ cmd_install() {
   start_clickhouse
   wait_for_clickhouse
   apply_ddl
+  upgrade_schema
   add_missing_indexes
   create_collector_account
   start_collector
@@ -220,6 +223,23 @@ apply_ddl() {
     fi
   done
   rm -f /tmp/ec-ddl-err
+  return_fails
+}
+
+# apply_ddl's CREATE ... IF NOT EXISTS skips a table or a materialized view that exists, so a
+# changed column or MV query does not reach a server installed earlier. upgrade-sql.sh
+# prints the idempotent upgrade: the migrations/*.sql column changes, `ALTER TABLE <mv> MODIFY
+# QUERY` from each 00[2-5] file, and 006's views again. On a fresh install each step is a no-op.
+# It does not backfill old rows: that is a manual step (README.md, "Upgrade a running server").
+upgrade_schema() {
+  say "Schema upgrade"
+  if "$EC_DIR/upgrade-sql.sh" "$ETC/clickhouse" \
+      | $OCI exec -i ec-clickhouse clickhouse-client --multiquery >/dev/null 2>/tmp/ec-up-err; then
+    ok "columns, materialized views, curated views"
+  else
+    no "schema upgrade failed: $(tail -5 /tmp/ec-up-err)"
+  fi
+  rm -f /tmp/ec-up-err
   return_fails
 }
 
