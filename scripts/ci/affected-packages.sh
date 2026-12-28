@@ -43,6 +43,7 @@ direct_map() {
     scripts/analysis/cc_replay_sweep.py) echo deploy/harbor ;;
     # Go source that a test in a package outside the import closure reads.
     proxyapp/main_run.go) echo proxy ;;
+    proxy/*|proxyapp/*|dash/*|cmd/*|adapters/*) echo accrec ;;
     accwire/operators.go) echo accrec ;;
     apply/*.go|accrec/*.go) echo accwire ;;
   esac

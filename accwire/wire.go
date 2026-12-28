@@ -6,7 +6,8 @@
 //
 //   - Body and Parse cut a body into tools, system and messages (the hash space of the positions);
 //   - Breakpoints finds the cache marks;
-//   - EnvelopeOps and MessageOps report the edits that no pipeline component reports;
+//   - MessageOps reports the edits that no pipeline component reports. The envelope edits (tools, system,
+//     root cache TTL) are reported by accrec.EnvelopeOpsFor, the one entry point for a host (#1865);
 //   - WireIndex maps a pipeline slot path to the wire position it sits in.
 //
 // A new wire (accountant#17) adds one kind here, and no other place. The package is a library:
@@ -39,9 +40,6 @@ type Wire interface {
 	Parse(raw []byte, count accountant.OpaqueCount) (accountant.Body, []accountant.Breakpoint)
 	// Breakpoints lists the cache marks as positions in the same space as Body.
 	Breakpoints(raw []byte) []accountant.Breakpoint
-	// EnvelopeOps lists the operations that explain the tools and system sections' difference
-	// between the client body and the forwarded body. It is nil when either has no conversation.
-	EnvelopeOps(client, forwarded []byte) []accountant.Operation
 	// MessageOps explains a change to the messages that an edit made AFTER the pipeline (tool deferral),
 	// or BEFORE it (the toolfilter's skill removal, #1732), with the edit's own operator.
 	MessageOps(operator string, before, after []byte) []accountant.Operation
@@ -112,10 +110,6 @@ func (k kind) Parse(raw []byte, count accountant.OpaqueCount) (accountant.Body, 
 }
 
 func (k kind) Breakpoints(raw []byte) []accountant.Breakpoint { return k.breakpoints(raw) }
-
-func (k kind) EnvelopeOps(client, forwarded []byte) []accountant.Operation {
-	return k.envelopeOps(client, forwarded)
-}
 
 func (k kind) MessageOps(operator string, before, after []byte) []accountant.Operation {
 	return k.messageOps(operator, before, after)

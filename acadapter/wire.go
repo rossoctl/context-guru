@@ -46,6 +46,9 @@ func Owner() wire.Owner {
 // context-guru's prefix, namespace and injector Owner already applied. It is the host/wire
 // replacement for accwire's own envelopeOps.
 //
+// A host does not call this function. It calls accrec.EnvelopeOpsFor, which calls this one, applies
+// CG_FINGERPRINTS and the tool deferral attribution (#1865). host/wire has no fingerprint switch.
+//
 // Note: this is the pipeline-independent envelope diff only. context-guru's accwire also builds the
 // tool-deferral message operations (accwire.messageOps) from the billed body; those stay host-side
 // (they depend on the deferral's own names and the billed-body rule) and are not part of this

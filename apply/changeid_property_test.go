@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/acadapter"
 	"github.com/rossoctl/context-guru/accwire"
 )
 
@@ -63,7 +64,7 @@ func TestChangeIDsIgnoreCacheMarksAndFollowContent(t *testing.T) {
 			txt := []string{"head" + strings.Repeat("x", content), "second"}
 			cl := []byte(`{"cache_control":{"type":"ephemeral"},"system":[` + blocks(mark%2, txt...) + `],"messages":[{"role":"user","content":"hi"}]}`)
 			fw := []byte(strings.Replace(string(cl), `{"cache_control":{"type":"ephemeral"}`, `{"cache_control":{"type":"ephemeral","ttl":"1h"}`, 1))
-			return ids(accwire.Messages.EnvelopeOps(cl, fw))
+			return ids(acadapter.EnvelopeOps(cl, fw))
 		}},
 		{"system relabel", func(mark, content int) string {
 			// The client's mark on block 0 has another value (a 5m ttl), or sits after the text.
@@ -71,13 +72,13 @@ func TestChangeIDsIgnoreCacheMarksAndFollowContent(t *testing.T) {
 			cl := []byte(`{"system":[` + head + `,{"type":"text","text":"second"}],"messages":[{"role":"user","content":"hi"}]}`)
 			fw := []byte(strings.Replace(strings.Replace(string(cl), `"ttl":"5m",`, "", 1), `"cache_control":{"type":"ephemeral"`, `"cache_control":{"type":"ephemeral","ttl":"1h"`, 1))
 			fw = []byte(strings.Replace(string(fw), `,"ttl":"5m"`, "", 1))
-			return ids(accwire.Messages.EnvelopeOps(cl, fw))
+			return ids(acadapter.EnvelopeOps(cl, fw))
 		}},
 		{"system edited in place", func(mark, content int) string {
 			txt := []string{"head" + strings.Repeat("x", content), "second"}
 			cl := []byte(`{"system":[` + blocks([]int{0, 1, -1}[mark], txt...) + `],"messages":[{"role":"user","content":"hi"}]}`)
 			fw := []byte(strings.Replace(string(cl), `"text":"head`, `"text":"H`, 1))
-			return ids(accwire.Messages.EnvelopeOps(cl, fw))
+			return ids(acadapter.EnvelopeOps(cl, fw))
 		}},
 		{"tool declaration", func(mark, content int) string {
 			tool := func(name string, m bool) string {
@@ -90,7 +91,7 @@ func TestChangeIDsIgnoreCacheMarksAndFollowContent(t *testing.T) {
 			name := []string{"a", "a", "a"}[mark]
 			cl := []byte(`{"tools":[` + tool(name, mark == 1) + `,` + tool("b", false) + `],"messages":[{"role":"user","content":"hi"}]}`)
 			fw := []byte(`{"tools":[` + tool(name, mark == 1)[:len(tool(name, mark == 1))-1] + `,"defer_loading":true}` + `,` + tool("c"+strings.Repeat("y", content), false) + `],"messages":[{"role":"user","content":"hi"}]}`)
-			return ids(accwire.Messages.EnvelopeOps(cl, fw))
+			return ids(acadapter.EnvelopeOps(cl, fw))
 		}},
 		{"message rewritten", func(mark, content int) string {
 			txt := []string{"env" + strings.Repeat("x", content)}

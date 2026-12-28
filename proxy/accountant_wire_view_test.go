@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/accwire"
 )
 
@@ -21,7 +22,7 @@ func accParseCounted(raw []byte, count accountant.OpaqueCount) (accountant.Body,
 }
 
 func envelopeOps(client, forwarded []byte) []accountant.Operation {
-	return accwire.For(client).EnvelopeOps(client, forwarded)
+	return accrec.EnvelopeOpsFor(client, forwarded, nil)
 }
 
 func messageOps(operator string, before, after []byte) []accountant.Operation {

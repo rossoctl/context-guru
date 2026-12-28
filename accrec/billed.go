@@ -102,7 +102,16 @@ func IsStub(billed []byte, i int) bool {
 	return t.Get("defer_loading").Bool() && t.Get("name").Exists()
 }
 
-// EnvelopeOpsFor is the wire's EnvelopeOps for the body the accountant records, with tool deferral's edits attributed
+// EnvelopeOpsFor is the ONE way a host gets the operations of a request's envelope: the tools, the system and the
+// root cache-TTL changes (#1865). It holds for a request with tool deferral and for one without (preDefer nil). A host
+// calls it and nothing else for these operations. It does not pick between two reporters, because a thread that gets
+// its system relabel under two ChangeID forms is kept twice by the accountant (#1862). TestHostsCallOneEnvelopeReporter
+// fails when a host package calls another reporter.
+//
+// The CG_FINGERPRINTS switch (accwire.SetFingerprints) applies here: with it off, the operations carry no fingerprint
+// field (BeforeHash, AfterHash, SetsTTL and the splice lists). A host does nothing extra.
+//
+// The operations explain the body the accountant records. Tool deferral's edits are attributed
 // to the tooldefer operator so its row does not land on toolschema (#908). client is the body the agent sent, billed
 // the body BilledBody gave, and preDefer the body deferral read (nil when deferral did not run). Deferral's edits are
 // two: the definitions the proxy deferred, each now a stub (R56), and the search tool it adds, an ordinary added
@@ -116,11 +125,12 @@ func IsStub(billed []byte, i int) bool {
 func EnvelopeOpsFor(client, billed, preDefer []byte) []accountant.Operation {
 	// EnvelopeOps is accountant/host/wire.EnvelopeOps (accountant#150 phase 5): the pipeline-
 	// independent tools/system/root-TTL diff, bound to context-guru's own prefix, ChangeID
-	// namespace and injector Owner callback. It is NOT byte-equal to accwire's own copy (accwire
-	// is still here, used by MessageOps/WireIndex/Sections, which have no host/wire equivalent):
-	// context-guru#1599 Part 1's PR body names every known divergence between the two, with the
-	// decision on each. Read it before changing this call.
+	// namespace and injector Owner callback. accwire keeps its own copy for its tests only. The
+	// copy is NOT byte-equal to this one (the system relabel ChangeID differs), so no host calls it.
 	ops := acadapter.EnvelopeOps(client, billed)
+	if !accwire.FingerprintsOn() {
+		ops = withoutFingerprints(ops)
+	}
 	if preDefer == nil {
 		return ops
 	}
@@ -144,6 +154,18 @@ func EnvelopeOpsFor(client, billed, preDefer []byte) []accountant.Operation {
 			o.Operator = accwire.Operator(accwire.OpToolDefer)
 		}
 		out = append(out, o)
+	}
+	return out
+}
+
+// withoutFingerprints returns ops with every fingerprint field cleared. The accountant then reads the ops as it did
+// before Option B (accountant#200): it matches a carried change by position and size.
+func withoutFingerprints(ops []accountant.Operation) []accountant.Operation {
+	out := make([]accountant.Operation, len(ops))
+	for i, o := range ops {
+		o.BeforeHash, o.AfterHash, o.SetsTTL = 0, 0, ""
+		o.InsertedHashes, o.RemovedHashes, o.RemovedSizes = nil, nil, nil
+		out[i] = o
 	}
 	return out
 }
