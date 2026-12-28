@@ -35,9 +35,11 @@ import (
 //
 // The verdict is kept per upstream URL + model + route, for ProbeTTL, and is dropped after any 4xx
 // on a request we changed (Forget). Probes run in the background, never on the request path; until
-// a probe passes, nothing is deferred for that key. A probe spends the caller's credential: about
-// 1,000 input and 100 output tokens on the behavioural call, under $0.01 on every Claude model; a
-// behavioural Pass spends about as much again on the billing confirmation.
+// a probe passes, nothing is deferred for that key. A probe spends the caller's credential: the
+// probe tool is about 560 tokens, so the behavioural call sends about 1,500 input tokens, and its
+// output grows by the loaded definition (the tool_search_tool_result returns it). That is under
+// $0.01 on every Claude model; a behavioural Pass spends about as much again on the billing
+// confirmation.
 
 // PurposeProbe is the dispatch purpose of a probe.
 const PurposeProbe = "tooldefer.probe"
