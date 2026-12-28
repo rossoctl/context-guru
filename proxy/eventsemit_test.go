@@ -289,8 +289,9 @@ func TestEmitEventDroppedRecordOnPrimaryThreadUsesMain(t *testing.T) {
 	}
 }
 
-// TestEmitEventErrorKind: a transport failure's kind wins; else 429/529 map from the status; else
-// resp.error_kind is absent (E4).
+// TestEmitEventErrorKind: a transport failure's kind wins; else 429/529 map from the status; else any
+// other upstream status of 400 or above is upstream_error (accountant v0.28.1); else resp.error_kind is
+// absent (E4).
 func TestEmitEventErrorKind(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -301,7 +302,8 @@ func TestEmitEventErrorKind(t *testing.T) {
 		{"transport failure", 502, acevents.FailureUpstreamRefused, "upstream_refused"},
 		{"rate limited", 429, "", "rate_limited"},
 		{"overloaded", 529, "", "overloaded"},
-		{"plain error status", 500, "", ""},
+		{"upstream error status", 500, "", "upstream_error"},
+		{"upstream 4xx", 400, "", "upstream_error"},
 		{"ok", 200, "", ""},
 	}
 	for _, tc := range cases {

@@ -2,10 +2,12 @@ package offload
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/testutil"
@@ -230,5 +232,129 @@ func TestHeldCandidatesKeepTheParentRequestID(t *testing.T) {
 	cand := (&ExtractSweep{}).snapshotCandidate(c, &bschemas.BifrostChatRequest{})
 	if o := originOf(cand.ctx); o.RequestID != "r9" || o.Thread != "t1" {
 		t.Errorf("sweep candidate origin = %+v, want r9/t1", o)
+	}
+}
+
+// fillDeferredDetails puts a full detail list on the session's deferred record, so the next call's detail row
+// cannot land (maxDeferredCallDetails).
+func fillDeferredDetails(t *testing.T, st store.Store, session string) {
+	t.Helper()
+	u := deferredUsage{Model: "claude-sonnet-5"}
+	for i := 0; i < maxDeferredCallDetails; i++ {
+		u.Calls = append(u.Calls, deferredCall{Model: "claude-sonnet-5", In: 1, Component: "summarize", ID: "old"})
+	}
+	b, err := json.Marshal(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Put(store.UsagePrefix+session, b)
+}
+
+// A checkpoint names its call only when the call's detail row landed. A full detail list or a call that
+// billed nothing writes no row, so the checkpoint names no call: a later splice must not name a call that no
+// report holds.
+func TestDetachedCheckpointNamesNoCallWhenTheRecordDidNotLand(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		full  bool
+		usage bool
+	}{
+		{"detail list full", true, true},
+		{"no usage", false, false},
+		{"landed", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCacheAware(t, caBaseCfg+"instruction_role: auto\n")
+			var asker components.PrefixAsker = &turnStash{out: "<summary>explored the handler via prefix ask.</summary>"}
+			ts := asker.(*turnStash)
+			if tc.usage {
+				us := &usageStash{turnStash: turnStash{out: ts.out}}
+				asker, ts = us, &us.turnStash
+			}
+			ctx := caCtxNoModel("ca-landed-"+tc.name, asker)
+			ctx.RequestID = "r1"
+			in := caFixture()
+			_, start, end := summarizeSpan(in, 1, s.keepLastTurns, nil)
+			end = retreatPastLastToolExchange(in, nil, start, end)
+			ts.put(end - 1)
+			req := &bschemas.BifrostChatRequest{Input: append([]bschemas.ChatMessage(nil), in...)}
+			var rep components.Report
+			if _, err := s.Offload(req, &rep, ctx); err != nil {
+				t.Fatalf("Offload: %v", err)
+			}
+			if !deferralPending(convKey(ctx)) {
+				t.Fatalf("the commission was not held (gates %v)", rep.Gates)
+			}
+			if tc.full {
+				fillDeferredDetails(t, ctx.Store, ctx.Session) // after Offload: a request takes the record
+			}
+			ts.put(len(in))
+			ResolveDeferredCacheAwareSummary(ctx.Session, ctx.Thread)
+			testutil.WaitFor(t, "the detached call commits its checkpoint", func() bool {
+				_, ok := loadCheckpoint(ctx)
+				return ok
+			})
+			cp, _ := loadCheckpoint(ctx)
+			landed := tc.usage && !tc.full
+			if landed && cp.CallID == "" {
+				t.Error("the record landed, want the checkpoint to name the call")
+			}
+			if !landed && cp.CallID != "" {
+				t.Errorf("checkpoint names %q, want no call: the record did not land", cp.CallID)
+			}
+		})
+	}
+}
+
+// The keep-alive substitute writes its checkpoint before its record. When the record cannot land, the id
+// comes off the checkpoint again.
+func TestSubstituteCheckpointNamesNoCallWhenTheRecordDidNotLand(t *testing.T) {
+	s := newCacheAware(t, substituteCfg)
+	ctx := caCtxNoModel("ca-substitute-full", &usageAsker{fakePrefixAsker{out: "<summary>ok</summary>"}})
+	ctx.RequestID = "r5"
+	ctx.CacheTTLMs, ctx.IdleMs = 5*60*1000, 30*1000
+	t.Cleanup(func() { ClearKeepAliveCandidate(ctx.Session) })
+	req := &bschemas.BifrostChatRequest{Input: append([]bschemas.ChatMessage(nil), caFixture()...)}
+	var rep components.Report
+	if _, err := s.Offload(req, &rep, ctx); err != nil {
+		t.Fatal(err)
+	}
+	fillDeferredDetails(t, ctx.Store, ctx.Session)
+	dispatch, _, _, ok := KeepAliveSubstitute(ctx.Session)
+	if !ok {
+		t.Fatal("no keep-alive candidate registered")
+	}
+	if res := dispatch(5 * time.Second); !res.Committed {
+		t.Fatalf("the substitute did not commit: %q", res.Reason)
+	}
+	cp, ok := loadCheckpoint(ctx)
+	if !ok || cp.SummaryMsg == "" {
+		t.Fatalf("checkpoint = %+v, want the committed summary", cp)
+	}
+	if cp.CallID != "" {
+		t.Errorf("checkpoint names %q, want no call: the detail list was full", cp.CallID)
+	}
+}
+
+// The deferred record keeps the call's start, status and provider error class from its sink, and the report
+// gives them back on the ModelCall (#1844).
+func TestDeferredRecordKeepsTheCallOutcome(t *testing.T) {
+	st := store.NewMemory(store.Options{MaxEntries: 50})
+	callCtx, callSink := cheapmodel.WithDetachedSink(context.Background())
+	cheapmodel.NoteResultForTest(callCtx, time.UnixMilli(1_700_000_000_000), cheapmodel.CallResult{
+		Status: 400, Error: providerfacts.ProviderError{Type: "invalid_request_error", Class: "prompt_too_long", PromptTokens: 9, Limit: 8}})
+	cheapmodel.ReplayUsage(callCtx, "claude-sonnet-5", 100, 0, 0, 0)
+	if !deferUsageAs(callOrigin{RequestID: "r1"}, st, "s1", "cache_aware_summarizer", "prefix_ask", "turn", 5, callSink, false, "id-1") {
+		t.Fatal("the record did not land")
+	}
+	var rep components.Report
+	takeDeferredUsage(&components.Ctx{Ctx: context.Background(), Session: "s1", Store: st}, &rep)
+	if len(rep.Calls) != 1 {
+		t.Fatalf("calls = %+v", rep.Calls)
+	}
+	c := rep.Calls[0]
+	if c.ID != "id-1" || c.Status != 400 || c.Failure != "" || c.ProviderError.Class != "prompt_too_long" || c.ProviderError.PromptTokens != 9 ||
+		!c.StartedAt.Equal(time.UnixMilli(1_700_000_000_000)) {
+		t.Errorf("call = %+v", c)
 	}
 }

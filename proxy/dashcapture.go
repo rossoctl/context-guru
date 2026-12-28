@@ -278,8 +278,14 @@ type capture struct {
 	// evSent is true once emitEvent sent this request's record, so a second end path sends none.
 	evSent bool
 	// upFailure is the failure class of an upstream call that got no response (noteUpstreamErr):
-	// events.ErrorKind maps it to resp.error_kind. events.FailureNone when the upstream answered or the
-	// request never went upstream.
+	// events.ErrorKind maps it, with status, to resp.error_kind. events.FailureNone when the upstream
+	// answered or the request never went upstream.
+	//
+	// W6.9 (accountant v0.28.1): a status of 400 or above with FailureNone reads as upstream_error, so
+	// the proxy must give its own Failure for any error status it writes itself. status comes only from
+	// noteUpstream: the upstream's own status, or the 502 of a failed upstream call, which proxy.go
+	// always pairs with noteUpstreamErr. An error the proxy writes before accBegin (a body read limit, a
+	// gate refusal) sends no request event at all.
 	upFailure events.Failure
 	// cg is the request's cg.* facts (accountant/events §6.9.1-§6.9.3, package cgevents), filled in
 	// three stages as each stage's own input becomes known on the request path: noteCGEngineFacts

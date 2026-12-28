@@ -11,6 +11,7 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/logging"
@@ -472,6 +473,14 @@ type deferredCall struct {
 	ParentRequestID string `json:"parent_request_id,omitempty"`
 	ParentThread    string `json:"parent_thread,omitempty"`
 	Reason          string `json:"reason,omitempty"`
+	// StartMs, Status, Failure and Error are the call's outcome, from its sink (cheapmodel.Sink.Start and
+	// Result): when it was sent (Unix ms, 0 unknown), the upstream status (0: no answer), the class of a
+	// transport failure (an events.Failure value) and the provider error class of a 4xx. Metadata only: the
+	// error class holds a type, a fixed class and numbers, never the message text (#1844).
+	StartMs int64                        `json:"start_ms,omitempty"`
+	Status  int                          `json:"status,omitempty"`
+	Failure string                       `json:"failure,omitempty"`
+	Error   *providerfacts.ProviderError `json:"error,omitempty"`
 }
 
 // callOrigin is what a detached call records of the request that started it. It is read on the request's
@@ -558,17 +567,22 @@ func deferDetailOnly(origin callOrigin, st store.Store, session, component, path
 // deferUsageAs is deferUsage (billedElsewhere false) or deferDetailOnly (true). id is the call's op id; ""
 // mints a new one (components.NewCallID). A caller that must name the call elsewhere too (the checkpoint its
 // result goes to, sumCheckpoint.CallID) mints the id first and passes it.
+//
+// landed reports whether the call's detail row was written. It is false when there is nothing to record (no
+// store, no session, no sink, or a call that billed nothing) and when the session's detail list is full
+// (maxDeferredCallDetails). Then no report will carry the id, so a caller must not name it elsewhere: a
+// checkpoint that named it would point at a call no record holds.
 func deferUsageAs(origin callOrigin, st store.Store, session, component, path, trigger string, latencyMs float64,
-	sink *cheapmodel.Sink, billedElsewhere bool, id string) {
+	sink *cheapmodel.Sink, billedElsewhere bool, id string) (landed bool) {
 	if st == nil || session == "" || sink == nil {
-		return
+		return false
 	}
 	deferredUsageMu.Lock()
 	defer deferredUsageMu.Unlock()
 	calls, in, out := sink.Totals()
 	cw, cr := sink.CacheTotals()
 	if calls == 0 || (in == 0 && out == 0 && cw == 0 && cr == 0) {
-		return
+		return false
 	}
 	detail := deferredCall{Model: sink.Model(), In: int(in), Out: int(out), CacheWrite: int(cw), CacheRead: int(cr),
 		Component: component, Path: path, Trigger: trigger, LatencyMs: latencyMs, BilledElsewhere: billedElsewhere,
@@ -576,6 +590,15 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 		ParentRequestID: origin.RequestID, ParentThread: origin.Thread, Reason: reasonOf(trigger, origin)}
 	if detail.ID == "" {
 		detail.ID = components.NewCallID(origin.RequestID, component)
+	}
+	if t := sink.Start(); !t.IsZero() {
+		detail.StartMs = t.UnixMilli()
+	}
+	res := sink.Result()
+	detail.Status, detail.Failure = res.Status, string(res.Failure)
+	if res.Error != (providerfacts.ProviderError{}) {
+		pe := res.Error
+		detail.Error = &pe
 	}
 	u := deferredUsage{Model: sink.Model()}
 	if !billedElsewhere {
@@ -596,10 +619,14 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 	}
 	if len(u.Calls) < maxDeferredCallDetails {
 		u.Calls = append(u.Calls, detail)
+		landed = true
 	}
 	if b, err := json.Marshal(u); err == nil {
 		st.Put(store.UsagePrefix+session, b)
+	} else {
+		landed = false
 	}
+	return landed
 }
 
 // deferredCallRates resolves the rate card for one deferred call's model — c.RatesFor first
@@ -663,7 +690,7 @@ func takeDeferredUsage(c *components.Ctx, rep *components.Report) {
 	}
 	for _, dc := range u.Calls {
 		rates := deferredCallRates(c, dc.Model)
-		rep.Calls = append(rep.Calls, components.ModelCall{
+		mc := components.ModelCall{
 			Component: dc.Component, Model: dc.Model,
 			Strategy:         strings.TrimSuffix(dc.Path+"/"+dc.Trigger, "/"),
 			PromptTokens:     int64(dc.In),
@@ -676,6 +703,14 @@ func takeDeferredUsage(c *components.Ctx, rep *components.Report) {
 			CostUSD:         rates.Cost(int64(dc.In), int64(dc.Out), int64(dc.CacheWrite), int64(dc.CacheRead)),
 			LatencyMs:       dc.LatencyMs,
 			Accepted:        true,
-		})
+			Status:          dc.Status, Failure: dc.Failure,
+		}
+		if dc.StartMs > 0 {
+			mc.StartedAt = time.UnixMilli(dc.StartMs)
+		}
+		if dc.Error != nil {
+			mc.ProviderError = *dc.Error
+		}
+		rep.Calls = append(rep.Calls, mc)
 	}
 }

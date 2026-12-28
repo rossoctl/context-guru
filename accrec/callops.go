@@ -17,8 +17,15 @@ import (
 // keyed by the same ids (#1844). Every host gets the same ops and the same facts from the same calls: Cortex
 // calls this function, it does not copy it.
 //
-// A spend is booked once, on the entry that paid it. So a call with BilledElsewhere makes no operation and no
-// facts: the keeper already books it on the ping it replaced (KeepAliveEntries). Its id is still in parents.
+// Each call is counted once (events.md §6.15.2). The split, for every host:
+//
+//   - A late call (IsLateCall: any reason except inline) makes no operation and no facts. Its record is its
+//     accountant.call event (LateCall). So no host can book a late call both as a spend and as a call event.
+//   - A call with BilledElsewhere makes no operation and no facts: the keeper already books it on the ping it
+//     replaced (KeepAliveEntries).
+//   - Every other call (inline, or with no reason) is a spend operation here.
+//
+// The id of a skipped call is still in parents.
 // A call that billed nothing (all four tiers and the output are 0) makes no operation either: the library marks
 // a spend with no usage as unpriced.
 //
@@ -31,8 +38,7 @@ import (
 //   - has the call's own id (ModelCall.ID, from components.NewCallID) as its op id, so a call fact joins to its
 //     operation. A call with no id gets a new one here, and the id is in parents.
 //   - is a spend on the operator of the component that made the call (accwire.Operator).
-//   - carries the model and the four token tiers as the provider billed them, and Detached when the call
-//     ran after its parent request (any reason except inline) (modelCallOf).
+//   - carries the model and the four token tiers as the provider billed them (modelCallOf).
 //   - has no ChangeID.
 //
 // Each host fact has the component, the purpose (summary, sweep_question, extract or other), the call id
@@ -55,7 +61,7 @@ func CallOps(calls []components.ModelCall, pricer modelinfo.Pricer, at time.Time
 			id = components.NewCallID(c.ParentRequestID, c.Component)
 		}
 		parents[id] = CallParent{RequestID: c.ParentRequestID, Thread: c.ParentThread, Reason: c.Reason}
-		if c.BilledElsewhere || c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 {
+		if IsLateCall(c) || c.BilledElsewhere || c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 {
 			continue
 		}
 		mc := modelCallOf(c)

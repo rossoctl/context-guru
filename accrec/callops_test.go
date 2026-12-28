@@ -14,7 +14,7 @@ func TestCallOpsBooksASpendWithCostLatencyAndPurpose(t *testing.T) {
 	calls := []components.ModelCall{
 		{ID: "call:r7:cache_aware_summarizer:x-1", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5",
 			PromptTokens: 1_000_000, CompletionTokens: 2000, CacheRead: 500, CacheWrite: 300, CacheWrite1h: 100, LatencyMs: 4321.9,
-			ParentRequestID: "r7", ParentThread: "th", Reason: components.ReasonDeferred},
+			ParentRequestID: "r7", ParentThread: "th", Reason: components.ReasonInline},
 		{ID: "call:r7:extract_llm:x-2", Component: "extract_llm", Model: "aws/claude-sonnet-5", PromptTokens: 10, CompletionTokens: 5,
 			ParentRequestID: "r7", Reason: components.ReasonInline},
 		{ID: "call:r7:summarize:x-3", Component: "summarize", Model: "aws/claude-sonnet-5"}, // billed nothing
@@ -31,10 +31,7 @@ func TestCallOpsBooksASpendWithCostLatencyAndPurpose(t *testing.T) {
 	if op.Call == nil || op.Call.Model != "aws/claude-sonnet-5" || op.Call.Usage != want {
 		t.Errorf("call = %+v, want usage %+v", op.Call, want)
 	}
-	if !op.Call.Detached {
-		t.Error("a deferred call must be Detached")
-	}
-	if ops[1].Call.Detached {
+	if op.Call.Detached || ops[1].Call.Detached {
 		t.Error("an inline call must not be Detached")
 	}
 	cf, ok := facts.Calls[op.ID]
@@ -53,8 +50,8 @@ func TestCallOpsBooksASpendWithCostLatencyAndPurpose(t *testing.T) {
 		t.Errorf("cost = %v, want %v (> 0)", cf.Cost, wantCost)
 	}
 	// The call facts name the call and its reason, so acct.ops[].call.id joins the call event (§6.15.2).
-	if cf.ID != calls[0].ID || cf.Reason != components.ReasonDeferred {
-		t.Errorf("facts id/reason = %q/%q, want %q/deferred", cf.ID, cf.Reason, calls[0].ID)
+	if cf.ID != calls[0].ID || cf.Reason != components.ReasonInline {
+		t.Errorf("facts id/reason = %q/%q, want %q/inline", cf.ID, cf.Reason, calls[0].ID)
 	}
 	if got := facts.Calls[ops[1].ID]; got.ID != calls[1].ID || got.Reason != components.ReasonInline {
 		t.Errorf("inline facts id/reason = %q/%q", got.ID, got.Reason)
@@ -93,7 +90,7 @@ func TestCallOpsSkipsACallAnotherRecordBills(t *testing.T) {
 		{ID: "billed", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 1000, CacheRead: 5000,
 			ParentRequestID: "r1", ParentThread: "t", Reason: components.ReasonSubstitute, BilledElsewhere: true},
 		{ID: "own", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 1000, CacheRead: 5000,
-			ParentRequestID: "r1", Reason: components.ReasonSubstitute}, // a substitute that was not committed: booked nowhere else
+			ParentRequestID: "r1", Reason: components.ReasonInline}, // booked nowhere else
 	}
 	ops, facts, parents := CallOps(calls, costTable(t), time.Now())
 	if len(ops) != 1 || ops[0].ID != "own" {
@@ -119,7 +116,7 @@ func TestCallOpsLeavesLatencyOutWhenZero(t *testing.T) {
 // context-guru's own price, so it never wins over the accountant's (events.CallCostOf).
 func TestCallOpsPricesWithCallCostAndIgnoresOwnCostUSD(t *testing.T) {
 	c := components.ModelCall{ID: "x", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5",
-		PromptTokens: 100, CacheWrite: 40_000, CacheWrite1h: 40_000, CompletionTokens: 50, CostUSD: 99, Reason: components.ReasonDeferred}
+		PromptTokens: 100, CacheWrite: 40_000, CacheWrite1h: 40_000, CompletionTokens: 50, CostUSD: 99, Reason: components.ReasonInline}
 	ops, facts, _ := CallOps([]components.ModelCall{c}, costTable(t), time.Time{})
 	if len(ops) != 1 || ops[0].Call.Usage.CostUSD != 0 {
 		t.Fatalf("ops = %+v, want one op with no stated cost", ops)
@@ -128,5 +125,38 @@ func TestCallOpsPricesWithCallCostAndIgnoresOwnCostUSD(t *testing.T) {
 	got := facts.Calls["x"].Cost
 	if got == nil || want == nil || *got != *want || *got == 99 {
 		t.Errorf("cost = %v, want %v", got, want)
+	}
+}
+
+// A late call is counted once: it makes no spend operation, because its accountant.call event (LateCall) is
+// its record. An inline call is a spend operation and no call event. So no host can count one call twice.
+func TestCallOpsAndLateCallSplitTheCalls(t *testing.T) {
+	calls := []components.ModelCall{
+		{ID: "inline", Component: "extract_llm", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonInline},
+		{ID: "none", Component: "extract_llm", Model: "aws/claude-sonnet-5", PromptTokens: 10},
+		{ID: "deferred", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonDeferred},
+		{ID: "retry", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonRetryAfterError},
+		{ID: "substitute", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonSubstitute},
+		{ID: "billed", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonSubstitute, BilledElsewhere: true},
+	}
+	ops, facts, parents := CallOps(calls, costTable(t), time.Now())
+	booked := map[string]bool{}
+	for _, op := range ops {
+		booked[op.ID] = true
+	}
+	for _, c := range calls {
+		_, isEvent := LateCall(c, LateCallIn{Pricer: costTable(t)})
+		if booked[c.ID] && isEvent {
+			t.Errorf("%s: both a spend operation and a call event", c.ID)
+		}
+		if !booked[c.ID] && !isEvent {
+			t.Errorf("%s: neither a spend operation nor a call event", c.ID)
+		}
+		if _, ok := parents[c.ID]; !ok {
+			t.Errorf("%s: no parents entry", c.ID)
+		}
+	}
+	if !booked["inline"] || !booked["none"] || len(ops) != 2 || len(facts.Calls) != 2 {
+		t.Errorf("ops = %v, want inline and none only", booked)
 	}
 }

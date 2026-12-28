@@ -198,8 +198,12 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 		// Deferred BEFORE the error check: a call that timed out may still have been billed for its
 		// input, and a cost we incurred is a cost we report. Gated on the same erase check
 		// commitAsyncSummary uses below (#1801 review, finding 3).
-		if eraseStillSafe(st, before, hasGen) {
-			deferUsageAs(origin, st, session, "cache_aware_summarizer", path, trigger, callMs, callSink, false, callID)
+		// The checkpoint names the call only when its record landed (deferUsageAs), so a later splice never
+		// names a call that no report holds.
+		checkpointCall := ""
+		if eraseStillSafe(st, before, hasGen) &&
+			deferUsageAs(origin, st, session, "cache_aware_summarizer", path, trigger, callMs, callSink, false, callID) {
+			checkpointCall = callID
 		}
 		if err != nil {
 			classifyCallErr(ctx, session, err)
@@ -215,7 +219,7 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 				"session", session)
 			return
 		}
-		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved, before, hasGen, callID)
+		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved, before, hasGen, checkpointCall)
 	}()
 	return ""
 }
@@ -273,6 +277,23 @@ func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, 
 	}); err == nil {
 		st.Put(sumKey(conv), b)
 		atomic.AddInt64(&cacheAwareAsyncCommitted, 1)
+	}
+}
+
+// clearCheckpointCall removes callID from conv's checkpoint, when the checkpoint still names it. Every other
+// field stays as it is.
+func clearCheckpointCall(st store.Store, conv, callID string) {
+	b, ok := st.Get(sumKey(conv))
+	if !ok {
+		return
+	}
+	var cp sumCheckpoint
+	if json.Unmarshal(b, &cp) != nil || cp.CallID != callID {
+		return
+	}
+	cp.CallID = ""
+	if nb, err := json.Marshal(cp); err == nil {
+		st.Put(sumKey(conv), nb)
 	}
 }
 
@@ -403,7 +424,12 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 			return
 		}
 		if res.Committed {
-			deferUsageAs(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute_billed", callMs, callSink, true, callID)
+			// The checkpoint is written before this record (commitAsyncSummary below runs first). If the
+			// record did not land, take the id off the checkpoint again, so a later splice never names a
+			// call that no report holds. The session's single-flight (inFlight) is still held here.
+			if !deferUsageAs(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute_billed", callMs, callSink, true, callID) {
+				clearCheckpointCall(st, conv, callID)
+			}
 		} else {
 			deferUsageAs(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute", callMs, callSink, false, callID)
 		}

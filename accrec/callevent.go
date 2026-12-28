@@ -15,7 +15,8 @@ type LateCallIn struct {
 	// Session and Tenant are the session and the raw tenant id of the request that reports the call. The
 	// events module hashes the tenant.
 	Session, Tenant string
-	// At is the time the call started. The zero time uses ParentAt: a deferred record keeps no start time.
+	// At is the time the call started, when the call itself does not say (ModelCall.StartedAt). The zero time
+	// uses ParentAt.
 	At time.Time
 	// ParentAt is the parent request's At. It picks the rate (W6.10), so a late call gets the rates of an
 	// inline call of its request.
@@ -25,24 +26,35 @@ type LateCallIn struct {
 }
 
 // IsLateCall says whether c is a late call: a model call that ran after the operations of its parent
-// request were sealed (held until the response, run in the background, or a retry after an error). A late
-// call is in no request's acct.ops, so its accountant.call event is its only record (events.md §6.15).
+// request were sealed (held until the response, run in the background, a retry after an error, or a call in
+// place of a keep-alive ping). Its reason is set and is not ReasonInline. A late call is in no request's
+// acct.ops: CallOps skips it, and its accountant.call event (LateCall) is its only record (events.md §6.15).
 //
 // An inline call (ReasonInline) or a call with no reason is not late: it is a spend operation of its request
-// (CallOps). A BilledElsewhere call is not reported either: the keeper books it on the ping it replaced, and a
-// second record would count its cost twice (§6.15.2).
+// (CallOps).
+//
+// A committed keep-alive substitute (BilledElsewhere, reason substitute) is late too. It gets a call event,
+// so a later rewrite that applies its summary (OpsHostFacts.AppliedCalls) names a call that has an event.
+// Its cost stays on the ping it replaced, so its call event has no cost (LateCall).
 func IsLateCall(c components.ModelCall) bool {
-	return !c.BilledElsewhere && c.Reason != "" && c.Reason != components.ReasonInline
+	return c.Reason != "" && c.Reason != components.ReasonInline
 }
 
 // LateCall builds the accountant.call event of one late call of a report (Report.Calls), with the shared
 // path of W6.10: CallCostOf (accountant.CallCost at the parent request's At) and events.BuildLateCall. The
 // host sends the result with Emitter.Call. ok is false when c is not a late call (IsLateCall).
 //
-// The event carries the call id (ModelCall.ID, the same id a later rewrite names in OpsHostFacts.AppliedCalls),
-// the parent request id, the parent thread (ThreadID, so "" is "main" as on the request event), the model and
-// the token tiers, the reason, the component, the purpose, the latency (absent when 0) and the cost. A deferred
-// record keeps no upstream status and no error, so the outcome is "sent".
+// The event carries:
+//
+//   - the call id (ModelCall.ID, the same id a later rewrite names in OpsHostFacts.AppliedCalls), the parent
+//     request id and the parent thread (ThreadID, so "" is "main" as on the request event);
+//   - the model and the token tiers, the reason, the component, the purpose and the latency (absent when 0);
+//   - the time the call was sent (ModelCall.StartedAt, else LateCallIn.At, else the parent's At);
+//   - the outcome from the call's own record: call.status (ModelCall.Status), call.error_kind and outcome
+//     "failed" for a transport failure (ModelCall.Failure) or a status of 400 or above, and call.error.* for
+//     the provider error class of a 4xx (ErrorClassOf);
+//   - the cost, except for a BilledElsewhere call: the ping it replaced already carries that cost, and each
+//     dollar is counted once (§6.15.2). Its call.cost and call.currency are absent.
 func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool) {
 	if !IsLateCall(c) {
 		return events.Call{}, false
@@ -51,12 +63,19 @@ func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool)
 	if id == "" {
 		id = components.NewCallID(c.ParentRequestID, c.Component)
 	}
-	at := in.At
+	at := c.StartedAt
+	if at.IsZero() {
+		at = in.At
+	}
 	if at.IsZero() {
 		at = in.ParentAt
 	}
 	mc := modelCallOf(c)
-	cost, currency := CallCostOf(in.Pricer, mc, in.ParentAt)
+	var cost *float64
+	currency := ""
+	if !c.BilledElsewhere {
+		cost, currency = CallCostOf(in.Pricer, mc, in.ParentAt)
+	}
 	var latency *int
 	if lat := int(c.LatencyMs); lat > 0 {
 		latency = &lat
@@ -73,6 +92,9 @@ func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool)
 		Reason:          c.Reason,
 		Component:       c.Component,
 		Purpose:         components.PurposeOf(c.Component),
+		Status:          c.Status,
+		Failure:         events.Failure(c.Failure),
+		Error:           ErrorClassOf(c.ProviderError),
 		LatencyMs:       latency,
 		Identity:        events.IdentityFacts{TenantHash: in.Tenant},
 	}), true

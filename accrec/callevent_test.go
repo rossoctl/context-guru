@@ -36,8 +36,10 @@ func TestLateCallBuildsTheCallEventOfADeferredCall(t *testing.T) {
 	if ev.Host.Identity.TenantHash != "acme" {
 		t.Errorf("tenant = %q, want acme (raw)", ev.Host.Identity.TenantHash)
 	}
-	// The same cost and currency as the inline form of the same call (CallOps, §6.15.2).
-	_, facts, _ := CallOps([]components.ModelCall{c}, costTable(t), parentAt)
+	// The same cost and currency as the inline form of the same usage (CallOps, §6.15.2).
+	inline := c
+	inline.Reason = components.ReasonInline
+	_, facts, _ := CallOps([]components.ModelCall{inline}, costTable(t), parentAt)
 	want := facts.Calls[c.ID].Cost
 	if f.Cost == nil || want == nil || *f.Cost != *want || *f.Cost <= 0 || f.Currency != "usd" {
 		t.Errorf("cost = %v %q, want %v usd", f.Cost, f.Currency, want)
@@ -48,11 +50,10 @@ func TestLateCallBuildsTheCallEventOfADeferredCall(t *testing.T) {
 	}
 }
 
-func TestLateCallSkipsInlineAndBilledElsewhereCalls(t *testing.T) {
+func TestLateCallSkipsInlineCalls(t *testing.T) {
 	for _, c := range []components.ModelCall{
 		{ID: "a", Reason: components.ReasonInline, PromptTokens: 5},
 		{ID: "b", PromptTokens: 5}, // no reason: not known to be late
-		{ID: "c", Reason: components.ReasonSubstitute, BilledElsewhere: true, PromptTokens: 5},
 	} {
 		if _, ok := LateCall(c, LateCallIn{}); ok || IsLateCall(c) {
 			t.Errorf("%s: want not late", c.ID)
@@ -60,6 +61,49 @@ func TestLateCallSkipsInlineAndBilledElsewhereCalls(t *testing.T) {
 	}
 	if !IsLateCall(components.ModelCall{Reason: components.ReasonSubstitute}) {
 		t.Error("a substitute that was not committed is late")
+	}
+}
+
+// A committed keep-alive substitute gets a call event, so a later applied_call names a call with an event.
+// Its cost stays on the ping it replaced, so the event has no cost (§6.15.2: each dollar once).
+func TestLateCallOfABilledElsewhereSubstituteHasNoCost(t *testing.T) {
+	c := components.ModelCall{ID: "sub", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5",
+		PromptTokens: 100, CacheRead: 5000, CompletionTokens: 20, Reason: components.ReasonSubstitute, BilledElsewhere: true, Status: 200}
+	ev, ok := LateCall(c, LateCallIn{Pricer: costTable(t), ParentAt: time.Now()})
+	if !ok {
+		t.Fatal("a committed substitute is late, want ok")
+	}
+	f := ev.Host.Fields
+	if f.Cost != nil || f.Currency != "" {
+		t.Errorf("cost = %v %q, want absent", f.Cost, f.Currency)
+	}
+	if f.Reason != "substitute" || f.Outcome != "sent" || !ev.UsagePresent || ev.ID != "sub" {
+		t.Errorf("event = %+v", ev)
+	}
+}
+
+// The call's own record gives the event its time and outcome: a 4xx is failed, with its status, error kind
+// and error class; a transport failure is failed with its kind and no status.
+func TestLateCallCarriesTheCallOutcome(t *testing.T) {
+	sent := time.UnixMilli(1_700_000_123_000)
+	c := components.ModelCall{ID: "e", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 3,
+		Reason: components.ReasonDeferred, StartedAt: sent, Status: 400,
+		ProviderError: providerfacts.ProviderError{Type: "invalid_request_error", Class: "prompt_too_long", PromptTokens: 203705, Limit: 200000}}
+	ev, _ := LateCall(c, LateCallIn{ParentAt: sent.Add(-time.Minute)})
+	f := ev.Host.Fields
+	if !ev.At.Equal(sent) {
+		t.Errorf("At = %v, want the call's own start %v", ev.At, sent)
+	}
+	if f.Outcome != "failed" || f.Status == nil || *f.Status != 400 || f.ErrorKind != "upstream_error" {
+		t.Errorf("outcome/status/kind = %q/%v/%q", f.Outcome, f.Status, f.ErrorKind)
+	}
+	if f.Error == nil || f.Error.Class != "prompt_too_long" || f.Error.PromptTokens == nil || *f.Error.PromptTokens != 203705 {
+		t.Errorf("error = %+v", f.Error)
+	}
+	c = components.ModelCall{ID: "t", Reason: components.ReasonDeferred, PromptTokens: 3, Failure: "upstream_timeout"}
+	ev, _ = LateCall(c, LateCallIn{})
+	if f := ev.Host.Fields; f.Outcome != "failed" || f.Status != nil || f.ErrorKind != "upstream_timeout" || f.Error != nil {
+		t.Errorf("timeout fields = %+v", f)
 	}
 }
 

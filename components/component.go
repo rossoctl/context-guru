@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/store"
@@ -1142,6 +1143,16 @@ type ModelCall struct {
 	// keep-alive substitute on the ping it replaced (accrec.KeepAliveEntries). A host that books spend operations
 	// must not book this call again (accrec.CallOps skips it). The call's tokens and cost still show in a report.
 	BilledElsewhere bool
+	// StartedAt, Status, Failure and ProviderError are the call's own outcome, as metadata only (#1844): when it
+	// was sent (the zero time when unknown), the upstream status (0: no answer, or unknown), the class of a
+	// transport failure (an events.Failure value, "" for none), and the provider error class of a 4xx
+	// (providerfacts.ClassifyProviderError: a type, a fixed class and numbers, never the message text). A late
+	// call carries them from its deferred record, so its accountant.call event has its own time and outcome
+	// (accrec.LateCall).
+	StartedAt     time.Time
+	Status        int
+	Failure       string
+	ProviderError providerfacts.ProviderError
 	// GateReason is what the economic gate concluded, including when it was overridden — the
 	// counterfactual an operator needs to see after choosing to override it.
 	GateReason string
