@@ -175,8 +175,8 @@ func TestModeInputClassCoversEveryField(t *testing.T) {
 	}
 }
 
-// TestModeInputBorrowedClassesAreKnownToApply walks every entry of modeInputClass whose class comes
-// from apply.Opts (borrowOptsClasses records them while the registry is built, so there is no second
+// TestModeInputBorrowedClassesAreKnownToApply walks every entry of modeInputClass and of requestClass
+// whose class comes from apply.Opts (borrowOptsClasses records them while the registry is built, so there is no second
 // list of names here). It fails when apply has no such field (a rename or a typo), which
 // borrowOptsClasses would hide as Optional. It also fails when ModeInput has no such field.
 func TestModeInputBorrowedClassesAreKnownToApply(t *testing.T) {

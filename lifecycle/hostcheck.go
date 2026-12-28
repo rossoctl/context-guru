@@ -108,7 +108,7 @@ var (
 
 // borrowOptsClasses sets reg[name] to the class apply.Opts gives the field of the same name.
 // ModeInput and Request carry several Opts fields through to ModeOpts unchanged, so they read their class
-// from apply and does not write the same text again. A name apply does not know gets Optional with
+// from apply and do not write the same text again. A name apply does not know gets Optional with
 // no effect, so a request never fails on it (fail open), and the name goes in unknownToApply.
 // TestModeInputBorrowedClassesAreKnownToApply fails on that, so a rename in apply cannot pass.
 func borrowOptsClasses(reg hostcheck.Registry, names ...string) {
