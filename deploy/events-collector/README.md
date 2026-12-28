@@ -65,9 +65,9 @@ stack (`install.sh remove`) and delete `/var/lib/events-collector`.
 
 Changing a `*_RETENTION_DAYS` setting after the first install is currently a silent no-op: the
 typed tables' `CREATE TABLE IF NOT EXISTS` does not alter an existing table's `TTL`, so a
-re-install with a new retention value keeps whichever TTL the table already had. There is no
-migration tool here yet -- an operator who needs a real retention change today runs `ALTER TABLE
-... MODIFY TTL` by hand against the live table.
+re-install with a new retention value keeps whichever TTL the table already had. `upgrade-sql.sh`
+(see "Upgrade a running server") does not change a `TTL` either -- an operator who needs a real
+retention change today runs `ALTER TABLE ... MODIFY TTL` by hand against the live table.
 
 ## Deploy from your laptop
 
@@ -102,6 +102,63 @@ needed:
 
 (Both point at the SAME URL. See `docs/events/implementation-plan.md` Phase 2/3 for each host's
 own config wiring.)
+
+## Upgrade a running server
+
+The DDL files use `CREATE ... IF NOT EXISTS`. A re-run skips a table or a materialized view (MV)
+that exists, so a schema change in `clickhouse/` does not reach a running server by itself.
+`upgrade-sql.sh` prints the SQL that does. It never connects to a server: pipe its output into
+`clickhouse-client`.
+
+- `install.sh install` runs it after the DDL (step "Schema upgrade"). Every step is idempotent.
+- It prints `clickhouse/migrations/*.sql` (column changes), then `ALTER TABLE <mv> MODIFY QUERY`
+  from each `00[2-5]` file, then `006_curated_views.sql`. `MODIFY QUERY` swaps the MV query in one
+  step, so no insert into `otel_logs` is missed.
+- A new column change goes in a new `migrations/NNNN_*.sql` file. It must be idempotent
+  (`ADD COLUMN IF NOT EXISTS`, `MODIFY COLUMN` to the same type as in the `00N` file).
+
+On a server where `install.sh` does not run (for example OpenShift), do the same by hand:
+
+1. Run the upgrade:
+   `./upgrade-sql.sh | oc -n <ns> exec -i -c clickhouse <pod> -- clickhouse-client --multiquery`
+2. Write down the UTC time after step 1 finishes. Wait 5 minutes, so that late exports reach the
+   new MV.
+3. Backfill the old rows (see below):
+   `./upgrade-sql.sh --backfill-requests '<time from step 2>' | oc ... clickhouse-client --multiquery`
+4. Check that no event has 2 rows. This must print nothing:
+   `SELECT event_id, count() c FROM request_events GROUP BY event_id HAVING c > 1`
+
+### Backfill of `request_events`
+
+An MV only reads new inserts. After an upgrade, the rows written before it keep the old
+extraction. `--backfill-requests CUTOFF` re-derives them from `otel_logs`:
+
+1. It deletes each `request_events` row before `CUTOFF` whose `event_id` is still in `otel_logs`.
+2. It inserts those events again with the MV's own SELECT, one row for each `event_id`
+   (`LIMIT 1 BY event_id`, because `otel_logs` can hold an exporter retry twice).
+
+Why this method:
+
+- **It reuses the MV's SELECT.** No second copy of the extraction can drift from `002`.
+- **No duplicates.** Step 1 removes every copy of an event before step 2 inserts one. A re-run
+  deletes and inserts the same set again, so it is idempotent. If step 2 fails, run both again.
+- **A row newer than `CUTOFF` is not touched.** The new MV query wrote it.
+- **Limits.** `otel_logs` keeps 7 days. A row older than that stays as it is. An event with a time
+  before `CUTOFF` that arrives during the backfill can get 2 rows; the wait in step 2 above makes
+  this unlikely, and the check in step 4 finds it.
+- Not chosen: `ALTER TABLE ... UPDATE` cannot read `otel_logs` without an extra Join table, and a
+  rebuild into a new table plus `EXCHANGE TABLES` must also copy the rows older than 7 days.
+
+### Migration 0001 (context-guru #1844, Phase 0)
+
+- `acct_ops` now reads the nested `call`, `size_before`, `size_after` and `at` objects that the
+  sender writes. Before, every `call_*`, `size_*` and `at_*` member was NULL.
+- `acct_ops` gains `call_input_tokens`, `call_cache_read_tokens`, `call_cache_write_5m_tokens` and
+  `call_cache_write_1h_tokens`, next to `call_output_tokens`.
+- New columns `out_breakpoints` and `out_prefix_at_breakpoints` hold the forwarded body's cache
+  marks (`body.out.*`). `breakpoints` and `prefix_at_breakpoints` stay the received body
+  (`body.in.*`).
+- `prefix_at_messages` (#1842) shipped with no migration. 0001 adds it too.
 
 ## TLS is required, and the installer does not do it
 
@@ -275,8 +332,9 @@ belt-and-braces against the same class of bug either guard alone would catch.
 | Test | How to run | What it proves |
 |---|---|---|
 | Collector config | `otelcol-contrib validate --config=otel-collector.yml` | The config is valid. |
-| Shell syntax | `bash -n install.sh && bash -n deploy.sh` | The scripts parse. |
-| Shell lint | `shellcheck -x install.sh deploy.sh` | No obvious shell bugs. |
+| Shell syntax | `bash -n install.sh && bash -n deploy.sh && bash -n upgrade-sql.sh` | The scripts parse. |
+| Shell lint | `shellcheck -x install.sh deploy.sh upgrade-sql.sh` | No obvious shell bugs. |
+| Upgrade applies | Apply the old `clickhouse/*.sql` to an empty ClickHouse, then pipe `./upgrade-sql.sh` into it twice | The migrations and `MODIFY QUERY` apply, and a second run changes nothing. |
 | DDL applies | `docker compose -f compose.yaml up -d`, then check `clickhouse-client --query 'SHOW TABLES'` | The schema in `clickhouse/*.sql` applies cleanly end to end. |
 | Allowlist/view agreement | `python3 clickhouse/check_allowlist.py` | Every `LogAttributes[...]` key the SQL reads matches `otel-collector.yml`'s E3 allowlist regex -- the two layers cannot silently drift apart. |
 | Dashboard JSON is current | `python3 grafana/gen_dashboards.py --check` | The committed dashboard matches what the generator makes from its own source. |
@@ -322,10 +380,9 @@ belt-and-braces against the same class of bug either guard alone would catch.
 - **`savings`'s keepalive term** (`booked_keepalive` minus `cg.ping.cost` of sent non-manual
   pings) needs a join against `ping_events` this single-table view doesn't yet do; `booked_preset`
   minus spend-op cost IS computed. See the `-- TODO` in `006_curated_views.sql`.
-- **A schema-migration tool.** `install.sh`'s `apply_ddl` re-runs every `.sql` file on every
-  `install`, relying on `CREATE ... IF NOT EXISTS`. A column-shape change to an existing
-  materialized view needs a manual `DROP VIEW`/`CREATE VIEW` (or `CREATE OR REPLACE`) -- there's no
-  automated migration path yet.
+- **A full schema-migration tool.** `upgrade-sql.sh` (see "Upgrade a running server") applies
+  hand-written, idempotent `migrations/*.sql` files and re-syncs the MV queries. It does not
+  compare a live table with the `00N` files, and it does not change a `TTL`.
 - **A read replica for researcher load.** §9.1 allows one; none is wired here. Add it the same way
   as any other ClickHouse read-replica setup once load data says it's needed.
 - **A Superset (or any second BI tool) integration.** Only Grafana is committed. A researcher

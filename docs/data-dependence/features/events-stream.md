@@ -111,6 +111,17 @@ and the dashboard can now read a table they could not read before, but every fie
 already described above. The dashboard account (`grafana`, role `events_grafana`) still reaches
 only curated views, nothing more.
 
+The nested `acct.ops` and `body.out` columns (`deploy/events-collector/clickhouse/`,
+rossoctl/context-guru#1852, 2026-12-28): a change in how long some fields are kept, not a new field
+that leaves a machine. Before, the typed table had no column for `body.out.breakpoints`,
+`body.out.prefix_at_breakpoints` or the token tiers of a spend op's call, and it read the nested
+`call.*`, `size_before.*`, `size_after.*` and `at.*` members of `acct.ops` as NULL. So these fields
+were kept only in `otel_logs`, for 7 days. Now `request_events` keeps them for its 180-day default.
+The migration also adds the `prefix_at_messages` column (#1842) to a running server. All the
+fields are positions, TTLs, keyed hashes, model ids and counts, and this row already describes each
+of them. `kind: metadata` and the `off`/`metadata_only`/`everything` lines above are unchanged.
+Decided by: David Boaz, rossoctl/context-guru#1852 (2026-12-28).
+
 The `cg.ping.kind` fix (rossoctl/context-guru#1785, #1790, 2026-12-21): a behavior change for one
 edge case — a ping `cache_aware_summarizer`'s own committed call substituted for used to read as
 `plain`; it now reads `summary`, the value the schema already allowed but no code path set. No new
