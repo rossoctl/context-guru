@@ -283,6 +283,12 @@ type capture struct {
 	// accApplied is OpsHostFacts.AppliedCalls of this request (accrec.NameAppliedOps): the id of each rewrite that
 	// applied the result of an earlier model call, mapped to that call's id. nil when none did.
 	accApplied map[string]string
+	// runCalls are the model calls of the request's run (accrec.RunModelCalls), taken in noteTrace, for the
+	// spend operations (accCallSpend). Their ids are those of the call events (accrec.RunCalls).
+	runCalls []components.ModelCall
+	// callFacts are the acct.ops[].call facts of the request's call spends (accCallSpend), keyed by
+	// operation id, for emitEvent.
+	callFacts map[string]events.CallFacts
 	// upFailure is the failure class of an upstream call that got no response (noteUpstreamErr):
 	// events.ErrorKind maps it, with status, to resp.error_kind. events.FailureNone when the upstream
 	// answered or the request never went upstream.
@@ -386,6 +392,7 @@ func (c *capture) noteTrace(tr apply.Trace) {
 	}
 	c.trace = tr
 	c.emitCalls(tr)
+	c.runCalls = accrec.RunModelCalls(tr.Run)
 	// C is what the library ran the request with (Trace.Limits). A copy.
 	// finish() stores it on the row when its source is a client source (IsClientSource).
 	if tr.Limits.Source != "" && tr.Limits.Tokens > 0 {

@@ -189,8 +189,8 @@ func TestStartEnabledBuildsEmitterAndExports(t *testing.T) {
 	}
 }
 
-// TestStartPrefixAtMessagesBuildsEmitter: with PrefixAtMessages true, Start still builds a valid
-// Emitter (events.WithPrefixAtMessages, accountant#243). The Option's own wire-level effect on a
+// TestStartPrefixAtMessagesBuildsEmitter: with PrefixAtMessages and KeepAliveCalls true, Start still builds
+// a valid Emitter (events.WithPrefixAtMessages, accountant#243; events.WithKeepAliveCalls, #1844). The Option's own wire-level effect on a
 // real request/response is accountant's to test; this only checks the Option is passed and Start
 // does not fail because of it.
 func TestStartPrefixAtMessagesBuildsEmitter(t *testing.T) {
@@ -212,6 +212,7 @@ func TestStartPrefixAtMessagesBuildsEmitter(t *testing.T) {
 		Kind:             "context-guru",
 		Version:          "1.2.3",
 		PrefixAtMessages: true,
+		KeepAliveCalls:   true,
 	})
 	if err != nil {
 		t.Fatalf("valid Start: %v", err)

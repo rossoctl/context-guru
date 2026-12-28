@@ -538,6 +538,12 @@ type EventsConfig struct {
 	// only (body.out), never on a denied response. Off by default, matching the option's own
 	// default.
 	PrefixAtMessages bool `yaml:"prefix_at_messages"`
+	// KeepAliveCalls turns on accountant/events' WithKeepAliveCalls option (§6.15): each keep-alive goes
+	// out as an accountant.call event with reason keepalive, not as the deprecated accountant.ping. Off by
+	// default: the shared collector's ClickHouse tables read keep-alives from accountant.ping only
+	// (deploy/events-collector/clickhouse/003_ping_events.sql), so turn it on once the collector reads
+	// accountant.call.
+	KeepAliveCalls bool `yaml:"keepalive_calls"`
 }
 
 // eventsHashKeyIDPattern is the hash_key_id format of accountant/events (docs/events/events.md §6.1).

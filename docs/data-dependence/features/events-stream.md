@@ -158,3 +158,22 @@ only, never on `body.in` and never on a denied response. It is off by default, b
 accountant option and in this proxy's own new config key, `events.prefix_at_messages`. To turn it
 off, leave that key at its default, `false`. Decided by: David Boaz, rossoctl/context-guru#1838
 (2026-12-27).
+
+Host model calls (rossoctl/context-guru#1844 Phase 2b, on top of #1859's `accountant.call` events): a
+further behavior change in what leaves the machine. Decided by: David Boaz, #1870 (2026-12-28),
+https://github.com/rossoctl/context-guru/pull/1870#issuecomment-8150058133.
+
+- `accountant.request` now carries the spend of each model call that a component made during the
+  request (`acct.ops[]` spend operations with `call.id`, `call.reason`, the token tiers and the cost),
+  and the spend of each billed late call that the request took and that no hook booked, as a detached
+  spend. Each `call.id` equals the `call.id` of the call's own event.
+- A late call's `accountant.call` event goes out when the call ends (the proxy's record hook), not at the
+  session's next request (#1859), so a session with no next request loses no call. A call that failed
+  and billed nothing also has its event.
+- A ping the keeper decides not to send (a tripped route, a dead credential, no free slot, no ping
+  body) now goes out with outcome `refused` and its reason.
+- New config key `events.keepalive_calls` (off by default) sends each keep-alive as `accountant.call`
+  with reason `keepalive` instead of `accountant.ping`.
+
+All fields are ids, counts, times and fixed classes. To turn it off, turn off the events stream
+(`events.enabled: false`).

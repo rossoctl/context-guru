@@ -718,6 +718,17 @@ func (cand *sweepPingCandidate) ask(cands []sweepCand, collected *components.Rep
 	usage := components.PrefixUsage{CacheRead: res.CacheRead, CacheWrite: res.CacheWrite,
 		CacheWrite1h: res.CacheWrite1h, Fresh: res.FreshInput, Output: res.Output}
 	reported, completedNormally := false, false
+	// A PANIC after the batch loop (buildHeld, the Store put) returns no result to the keeper, so no ping row
+	// books the question, and deferBilling below never runs. The question's tokens are still in the sink:
+	// write them to the deferred record as a call that no other record books (not billed elsewhere), so a
+	// host that books from Report.Calls (and its record hook) still books the question once (#2600). A host
+	// with a BilledElsewhereCallback also gets the callback below; that callback is deprecated, and such a
+	// host does not book from the deferred record.
+	defer func() {
+		if !completedNormally {
+			cand.deferBilling(sink, ms, false)
+		}
+	}()
 	if !cand.warm {
 		defer func() {
 			if completedNormally || reported {

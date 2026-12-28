@@ -132,3 +132,26 @@ func TestSendNotesTheCallResultOnTheSink(t *testing.T) {
 		t.Error("the first call keeps the start time")
 	}
 }
+
+// send keeps the model the request names on the result, and the newest FAILED result stays readable after a
+// later call on the same sink answers (#1844).
+func TestSendKeepsTheModelAndTheLastFailure(t *testing.T) {
+	status := 400
+	f := dispatchtest.NewFake(func(dispatch.Request) (dispatch.Response, error) {
+		return dispatch.Response{Status: status, Body: []byte(`{}`)}, nil
+	})
+	ref := f.Pin()
+	ctx, sink := WithDetachedSink(context.Background())
+	if _, ok := sink.LastFailure(); ok {
+		t.Fatal("a sink with no call has no failure")
+	}
+	_, _ = send(ctx, f, ref, bschemas.Anthropic, "/v1/messages", "", nil, []byte(`{"model":"claude-x"}`))
+	status = 200
+	_, _ = send(ctx, f, ref, bschemas.Anthropic, "/v1/messages", "", nil, []byte(`{"model":"claude-x"}`))
+	if r := sink.Result(); r.Status != 200 || r.Model != "claude-x" || r.Failed() {
+		t.Errorf("result = %+v, want the newest answer", r)
+	}
+	if r, ok := sink.LastFailure(); !ok || r.Status != 400 || r.Model != "claude-x" {
+		t.Errorf("last failure = %+v (%v), want the 400", r, ok)
+	}
+}

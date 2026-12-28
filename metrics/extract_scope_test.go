@@ -378,3 +378,23 @@ func TestActedReplayIgnoresAFailedUnbilledCall(t *testing.T) {
 		t.Errorf("fresh=%d replay=%d, want 0/1", cs.ActedFresh, cs.ActedReplay)
 	}
 }
+
+type pingOnlySink struct{ components.NopEmitter }
+
+func (pingOnlySink) KeepAlivePing(components.KeepAliveReport) {}
+
+type refusalOnlySink struct {
+	components.NopEmitter
+	got *int
+}
+
+func (s refusalOnlySink) KeepAliveRefused(components.KeepAliveReport) { *s.got++ }
+
+// A Tee forwards a refused ping only to the members that ask for refusals.
+func TestTeeForwardsARefusalToRefusalSinksOnly(t *testing.T) {
+	n := 0
+	Tee{pingOnlySink{}, refusalOnlySink{got: &n}}.KeepAliveRefused(components.KeepAliveReport{RefuseReason: "other"})
+	if n != 1 {
+		t.Errorf("refusal sink got %d, want 1", n)
+	}
+}

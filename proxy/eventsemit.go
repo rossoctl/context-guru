@@ -101,7 +101,7 @@ import (
 // tell apart from it. cost.refused stays unfilled (E4): nothing here refuses a cost figure the
 // way that field's enum describes — an unpriced model already leaves every field absent, which
 // is "unknown", not "refused".
-// Ops stays at its zero value — absent, unknown — until a later sub-plan fills it.
+// Ops.Calls holds the inline call spends (accCallSpend) and Ops.AppliedCalls names the call whose summary a splice applied (#1844).
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {
 		return
@@ -173,6 +173,9 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	c.noteCGExpand()
 	host.CG = c.cg
 	host.Ops.AppliedCalls = c.accApplied // acct.ops[].applied_call: set by noteAppliedCalls, nil when none
+	// acct.ops[].call of the call spends this request booked (accCallSpend), keyed by operation id: the same
+	// ids as the call events (sendRunCalls), so a query counts each call once (§6.15.2).
+	host.Ops.Calls = c.callFacts
 	// accClientBody/accForwardedBody are the zero value when accEndNow never completed (a drop:
 	// accReq went back to nil via accDrop; this method's own guard above already requires accBegin
 	// to have run at all). A false "body was empty" (body.in/out.*.count all 0) is worse than one

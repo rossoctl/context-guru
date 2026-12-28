@@ -83,6 +83,10 @@ type Sink struct {
 	// record, so its accountant.call event has its own time, status and error class (#1844).
 	start  atomic.Int64
 	result atomic.Pointer[CallResult]
+	// failed is the outcome of the newest call in this scope that FAILED (CallResult.Failed). A retry
+	// that answers after a failure replaces result, but not failed, so a failed call is not lost when
+	// a later call on the same sink billed nothing either (#1844).
+	failed atomic.Pointer[CallResult]
 	// parent is the sink this one nests inside, so a narrower scope can be measured without
 	// hiding the call from the wider one. The proxy installs a per-REQUEST sink; a component
 	// that wants per-CALL numbers installs a child for the duration of one call, and the
@@ -159,6 +163,9 @@ func (s *Sink) noteHeader(h http.Header) {
 // CallResult is the outcome of one cheap-model call, as metadata only: the upstream status, the class of a
 // transport failure, and the provider error class of a 4xx answer. It never holds the error text.
 type CallResult struct {
+	// Model is the model the request named (its "model" field), "" when the body names none. It is the
+	// model of a call that failed before any usage named one (Sink.Model is set by usage only).
+	Model string
 	// Status is the upstream status, 0 when the call got no answer.
 	Status int
 	// Failure is events.FailureOf of the transport error when the call got no answer, else "".
@@ -166,6 +173,20 @@ type CallResult struct {
 	// Error is providerfacts.ClassifyProviderError of a 4xx answer: the provider's error type, a fixed class
 	// and the numbers of the message. The zero value for any other answer.
 	Error providerfacts.ProviderError
+}
+
+// Failed says the call failed: a transport failure, or an upstream status of 400 or above.
+func (r CallResult) Failed() bool { return r.Failure != "" || r.Status >= 400 }
+
+// LastFailure returns the outcome of the newest call in this scope that failed, and false when none did.
+func (s *Sink) LastFailure() (CallResult, bool) {
+	if s == nil {
+		return CallResult{}, false
+	}
+	if r := s.failed.Load(); r != nil {
+		return *r, true
+	}
+	return CallResult{}, false
 }
 
 // Start returns when the first call in this scope was sent, or the zero time.
@@ -203,6 +224,9 @@ func (s *Sink) noteStart(t time.Time) {
 func (s *Sink) noteResult(r CallResult) {
 	for cur := s; cur != nil; cur = cur.parent {
 		cur.result.Store(&r)
+		if r.Failed() {
+			cur.failed.Store(&r)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/components"
@@ -208,7 +209,7 @@ func (c *capture) accCompute(usage Usage, usageOK bool) (accountant.Result, bool
 		c.accDone = true
 		out := c.savings.Price(c.accReq, accrec.PriceIn{
 			Status: c.status, Rounds: c.rounds, NoResult: c.accNoResult, Usage: usage.accrec(),
-			BeforeCompute: func() { c.accBilledTTL(usage); c.accDeferSpend(usage) },
+			BeforeCompute: func() { c.accBilledTTL(usage); c.accDeferSpend(usage); c.accCallSpend() },
 			// The metrics are booked before the rescue counter and the ping-facts drop, as they always were.
 			AfterCompute: func(res accountant.Result) {
 				c.observeMetrics(res, usage.accrec().Accountant(), int(usage.Output))
@@ -300,6 +301,52 @@ func (c *capture) accDeferSpend(usage Usage) {
 	for _, op := range accrec.DeferSpendOps(d.spend, c.savings.RatioFor(c.accReq, usage.accrec())) {
 		c.accReq.Add(op)
 	}
+}
+
+// accCallSpend books the model calls of the request's run as spend operations, so the request's figure and its
+// accountant.request event carry their cost: the inline calls (accrec.CallOps), and the late calls that the run
+// took from an earlier request's deferred record (accrec.LateSpendOps, detached spends on this request). The
+// proxy's record hook sends the late call's event only (CallBooking{Event: true}), so the late spend is booked
+// here in both modes: the figure is the same with events on and off. It
+// keeps their call facts for emitEvent (HostFacts.Ops.Calls). Each of these calls also gets its own
+// accountant.call event (emitCalls, accrec.RunCalls), with the same id, so a query counts it once (§6.15.2). It runs before
+// Compute. Nil-safe.
+func (c *capture) accCallSpend() {
+	if c.accReq == nil {
+		return
+	}
+	ops, facts, _ := accrec.CallOps(c.runCalls, c.pricer, c.start)
+	lateOps, lateFacts := accrec.LateSpendOps(c.runCalls, c.pricer, c.start)
+	for _, op := range append(ops, lateOps...) {
+		c.accReq.Add(op)
+	}
+	calls := facts.Calls
+	for id, f := range lateFacts.Calls {
+		if calls == nil {
+			calls = map[string]events.CallFacts{}
+		}
+		calls[id] = f
+	}
+	c.callFacts = calls
+}
+
+// withCallRecordHook registers the proxy's late-call record hook on ctx (components.WithCallRecordHook): each
+// late call that this request starts (a detached summary, a sweep question, a keep-alive substitute, a late
+// call that failed) gets its accountant.call event when its record is written, priced at this request's start
+// (W6.10). The library marks the call EventSent, so the request that later takes the record sends no event
+// for it. The proxy has no detached ledger, so the hook books no spend (CallBooking{Event: true}): the request
+// that takes the record books it (accCallSpend), as with events off. The hook keeps only the emitter, the tenant,
+// the pricer and the start, not the capture. ctx unchanged when events are off. Nil-safe.
+func (c *capture) withCallRecordHook(ctx context.Context) context.Context {
+	if c == nil || c.events == nil {
+		return ctx
+	}
+	em, tenant, project, pricer, start := c.events, c.tenant, c.project, c.pricer, c.start
+	return components.WithCallRecordHook(ctx, func(session string, call components.ModelCall) {
+		if ev, ok := accrec.LateCall(call, accrec.LateCallIn{Session: session, Tenant: tenant, Project: project, ParentAt: start, Pricer: pricer}); ok {
+			em.Call(ev)
+		}
+	}, components.CallBooking{Event: true})
 }
 
 // runDeferBook books the deferral ledger's dollars, once, after the accountant has priced the request. Nil-safe.

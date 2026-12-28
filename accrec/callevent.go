@@ -6,6 +6,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/accountant/host/providerfacts"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
@@ -13,16 +14,21 @@ import (
 // LateCallIn is what a host knows, beside the call itself, when it reports one late call (LateCall).
 type LateCallIn struct {
 	// Session, Tenant and Project are the session, the raw tenant id and the raw project of the request that
-	// reports the call. The events module hashes the tenant and the project.
+	// reports the call. The events module hashes the tenant and the project. (Project: from #1859.)
 	Session, Tenant, Project string
 	// At is the time the call started, when the call itself does not say (ModelCall.StartedAt). The zero time
 	// uses ParentAt.
 	At time.Time
 	// ParentAt is the parent request's At. It picks the rate (W6.10), so a late call gets the rates of an
-	// inline call of its request.
+	// inline call of its request. The zero time uses the call's own start (ModelCall.StartedAt), then At:
+	// a deferred record keeps no parent time, and the call starts close to it.
 	ParentAt time.Time
 	// Pricer is the host's price chain, the one BuildCostFacts gets.
 	Pricer modelinfo.Pricer
+	// ThreadOf maps the engine's thread id of a call (ModelCall.ParentThread, "" for the primary thread) to the
+	// thread id the host's request events carry, when the two differ (Cortex names a header-named agent's
+	// thread "a:<id>" in the engine and "<id>" in its accounting). nil uses ThreadID, the proxy's mapping.
+	ThreadOf func(engineThread string) string
 }
 
 // IsLateCall says whether c is a late call: a model call that ran after the operations of its parent
@@ -55,6 +61,11 @@ func IsLateCall(c components.ModelCall) bool {
 //     the provider error class of a 4xx (ErrorClassOf);
 //   - the cost, except for a BilledElsewhere call: the ping it replaced already carries that cost, and each
 //     dollar is counted once (§6.15.2). Its call.cost and call.currency are absent.
+//
+// THE HOST SETS Call.Host. The library does not know the upstream a call went to, so it leaves
+// accountant.ModelCall.Host empty. A host whose rates or route.host_hash depend on the upstream sets it on
+// each result (op.Call.Host, event.Call.Host) before it books or sends it. The context-guru proxy leaves it
+// empty: its rates depend on the model only.
 func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool) {
 	if !IsLateCall(c) {
 		return events.Call{}, false
@@ -63,14 +74,15 @@ func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool)
 }
 
 // CallEvent builds the accountant.call event of any model call of a report, late or inline, by the rules of
-// LateCall. An inline call (or a call with no reason) is not detached (call.detached false); a late call is. A
-// host that books no spend operation for an inline call (CallOps) sends this event as its only record: no
-// call is then counted twice (events.md §6.15.2). A host that books the spend operation sets CallFacts.ID to
-// the same id (CallOps does).
+// LateCall (#1859). An inline call (or a call with no reason) is not detached (call.detached false); a late
+// call is. Its call.id is components.CallIDOf, the id CallOps gives the call's spend operation, so a host that
+// books the spend (CallFacts.ID) and sends the event counts the call once (events.md §6.15.2).
+//
+// THE HOST SETS Call.Host on the result, as for LateCall.
 func CallEvent(c components.ModelCall, in LateCallIn) events.Call {
 	id := c.ID
 	if id == "" {
-		id = components.NewCallID(c.ParentRequestID, c.Component)
+		id = components.CallIDOf(c)
 	}
 	at := c.StartedAt
 	if at.IsZero() {
@@ -80,10 +92,14 @@ func CallEvent(c components.ModelCall, in LateCallIn) events.Call {
 		at = in.ParentAt
 	}
 	mc := modelCallOf(c)
+	priceAt := in.ParentAt
+	if priceAt.IsZero() {
+		priceAt = at
+	}
 	var cost *float64
 	currency := ""
 	if !c.BilledElsewhere {
-		cost, currency = CallCostOf(in.Pricer, mc, in.ParentAt)
+		cost, currency = CallCostOf(in.Pricer, mc, priceAt)
 	}
 	var latency *int
 	if lat := int(c.LatencyMs); lat > 0 {
@@ -91,7 +107,7 @@ func CallEvent(c components.ModelCall, in LateCallIn) events.Call {
 	}
 	call := events.BuildLateCall(events.LateCall{
 		Session:         in.Session,
-		Thread:          accountant.Thread{ID: ThreadID(c.ParentThread)},
+		Thread:          accountant.Thread{ID: threadOf(in, c.ParentThread)},
 		ID:              id,
 		ParentRequestID: c.ParentRequestID,
 		At:              at,
@@ -109,32 +125,6 @@ func CallEvent(c components.ModelCall, in LateCallIn) events.Call {
 	})
 	call.Call.Detached = IsLateCall(c) // BuildLateCall sets it for a late call; an inline call is not detached
 	return call
-}
-
-// RunCalls builds the accountant.call events of the model calls on the reports of one pipeline run
-// (RunReport.Components[].Calls): the calls that the run's own components made (inline), and the late calls that
-// an earlier request left and this run reports (takeDeferredUsage). Each call is in the result once. A call
-// that billed nothing and did not fail is left out: it either never reached the provider, or it answered with no
-// usage, and no record of it says more than "nothing happened" (the same rule as CallOps). The order is the
-// order of the reports.
-//
-// This is the one path from a run to its call events. The proxy, the bifrost adapter and Cortex send each
-// result with Emitter.Call; none of them builds a call event on its own. A reverted or skipped report still
-// lists its calls: the call was made, and the provider billed it.
-func RunCalls(run *components.RunReport, in LateCallIn) []events.Call {
-	if run == nil {
-		return nil
-	}
-	var out []events.Call
-	for _, rep := range run.Components {
-		for _, c := range rep.Calls {
-			if c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 && !c.FailedUnbilled() {
-				continue
-			}
-			out = append(out, CallEvent(c, in))
-		}
-	}
-	return out
 }
 
 // ErrorClassOf maps the provider error class of a 4xx answer (providerfacts.ClassifyProviderError) to the
@@ -161,4 +151,129 @@ func positiveInt(n int64) *int {
 	}
 	v := int(n)
 	return &v
+}
+
+// RunModelCalls is every model call of a run, in report order: the calls each component made on this request
+// (inline) and the late calls a component took from an earlier request's deferred record. A call with no id
+// gets components.CallIDOf, the same id CallOps, LateSpendOps, CallEvent and LateCall give it. nil for a nil run.
+func RunModelCalls(rr *components.RunReport) []components.ModelCall {
+	if rr == nil {
+		return nil
+	}
+	var out []components.ModelCall
+	for _, r := range rr.Components {
+		for _, c := range r.Calls {
+			if c.ID == "" {
+				c.ID = components.CallIDOf(c)
+			}
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// RunCalls builds the accountant.call events of the model calls on the reports of one pipeline run
+// (RunReport.Components[].Calls, RunModelCalls): the calls that the run's own components made (inline), and
+// the late calls that an earlier request left and this run reports (takeDeferredUsage). The order is the order
+// of the reports. Each call id is in the result once (#1859):
+//
+//   - A call that billed nothing and did not fail is left out: it either never reached the provider, or it
+//     answered with no usage (the same rule as CallOps).
+//   - A late call with EventSent set is left out: the host already sent it when its record was written
+//     (components.CallRecordHook).
+//
+// This is the one path from a run to its call events. The proxy, the bifrost adapter and Cortex send each
+// result with Emitter.Call; none of them builds a call event on its own. A reverted or skipped report still
+// lists its calls: the call was made, and the provider billed it.
+func RunCalls(run *components.RunReport, in LateCallIn) []events.Call {
+	return eachOnce(RunModelCalls(run), in, func(c components.ModelCall, in LateCallIn) (events.Call, bool) {
+		if c.EventSent || (c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 && !c.FailedUnbilled()) {
+			return events.Call{}, false
+		}
+		return CallEvent(c, in), true
+	})
+}
+
+// LateSpendOps maps the late calls of calls to the spend operation a host books for each: the call's id, the
+// operator of its component (accwire.Operator), the model, the four tiers and the output, Detached true. A call
+// with BilledElsewhere (its cost is on the ping it replaced), with no usage, or SpendBooked (the host booked it when
+// its record was written) makes none, and an id makes one operation only. facts are the operations' acct.ops[].call facts, with CallFacts.ID equal to the call event's
+// call.id, so a query counts the call once, from its event (§6.15.2 rule 2). at is the price time, as CallOps.
+//
+// A host with a detached ledger books them as detached spends. A host that books them on the request that took
+// the record (the context-guru proxy) adds them to that request before Compute.
+//
+// THE HOST SETS Call.Host. The library does not know the upstream a call went to, so it leaves
+// accountant.ModelCall.Host empty. A host whose rates or route.host_hash depend on the upstream sets it on
+// each result (op.Call.Host, event.Call.Host) before it books or sends it. The context-guru proxy leaves it
+// empty: its rates depend on the model only.
+func LateSpendOps(calls []components.ModelCall, pricer modelinfo.Pricer, at time.Time) (ops []accountant.Operation, facts events.OpsHostFacts) {
+	seen := map[string]bool{}
+	for _, c := range calls {
+		if !IsLateCall(c) || c.SpendBooked || c.BilledElsewhere || c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 {
+			continue
+		}
+		id := c.ID
+		if id == "" {
+			id = components.CallIDOf(c)
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		mc := modelCallOf(c)
+		mc.Detached = true
+		ops = append(ops, accountant.Operation{ID: id, Kind: accountant.KindSpend, Operator: accwire.Operator(c.Component), Call: &mc})
+		cf := events.CallFacts{Component: c.Component, Purpose: components.PurposeOf(c.Component), ID: id, Reason: c.Reason}
+		if lat := int(c.LatencyMs); lat > 0 {
+			cf.LatencyMs = &lat
+		}
+		cf.Cost, _ = CallCostOf(pricer, mc, at)
+		if facts.Calls == nil {
+			facts.Calls = map[string]events.CallFacts{}
+		}
+		facts.Calls[id] = cf
+	}
+	return ops, facts
+}
+
+// eachOnce applies build to each call of calls, once per call id, and keeps the events it gives.
+func eachOnce(calls []components.ModelCall, in LateCallIn, build func(components.ModelCall, LateCallIn) (events.Call, bool)) []events.Call {
+	var out []events.Call
+	seen := map[string]bool{}
+	for _, c := range calls {
+		if c.ID != "" {
+			if seen[c.ID] {
+				continue
+			}
+			seen[c.ID] = true
+		}
+		if ev, ok := build(c, in); ok {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// LateCalls builds the accountant.call event of each late call of calls (IsLateCall, LateCall), once per call
+// id: a second call with the same id is dropped, so a host that sends the result sends each call once. A call
+// with no id gets one (LateCall), and is never a repeat.
+//
+// A call with EventSent set is skipped: the host already sent its event when its record was written
+// (components.CallRecordHook).
+func LateCalls(calls []components.ModelCall, in LateCallIn) []events.Call {
+	return eachOnce(calls, in, func(c components.ModelCall, in LateCallIn) (events.Call, bool) {
+		if c.EventSent {
+			return events.Call{}, false
+		}
+		return LateCall(c, in)
+	})
+}
+
+// threadOf is the thread id of a call's event: in.ThreadOf of the engine's thread, else ThreadID.
+func threadOf(in LateCallIn, engineThread string) string {
+	if in.ThreadOf != nil {
+		return in.ThreadOf(engineThread)
+	}
+	return ThreadID(engineThread)
 }
