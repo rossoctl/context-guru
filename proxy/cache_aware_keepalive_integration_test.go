@@ -172,7 +172,8 @@ func TestARealRequestsKeepAliveCandidateSurvivesAndAPingDispatchesIt(t *testing.
 	// it holds turn 2 (turn 1 is refused by the gate), or Sweep finds nothing to ping.
 	testutil.WaitForState(t, "the keeper holds turn 2", func() bool { return h.keeper.Stats().Live >= 1 },
 		func() string { return fmt.Sprintf("%+v", h.keeper.Stats()) })
-	sweepAfter(h.keeper, clock, 3*time.Second)
+	// The record closes after the thread shows as held, and a sweep before that skips it: repeat the sweep.
+	sweepUntil(t, h.keeper, clock, 3*time.Second, "the ping dispatches the candidate", func() bool { return h.keeper.Stats().SummarySubstituted > 0 })
 	if st := h.keeper.Stats(); st.SummarySubstituted == 0 {
 		t.Fatalf("the ping never dispatched the candidate: live=%d pings=%d skipped=%d summarySubstituted=%d noCandidate=%d checkpointExists=%d phaseMismatch=%d overBudget=%d failed=%d",
 			st.Live, st.Pings, st.Skipped, st.SummarySubstituted, st.SummarySubstituteNoCandidate, st.SummarySubstituteCheckpointExists,

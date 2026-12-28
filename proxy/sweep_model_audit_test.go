@@ -167,6 +167,8 @@ func TestEveryCallAfterASweepOnlyProxyOnANonClaudeModelCarriesTheRequestsModel(t
 	for i := 0; i < 20; i++ { // the real ticker's 2 s steps, over the 40 s the test used to sleep
 		sweepAfter(h.keeper, clock, 2*time.Second)
 	}
+	// All 20 sweeps can run before the last record closes, and each skips the open thread. Repeat the last one.
+	sweepUntil(t, h.keeper, clock, 0, "a ping upstream", func() bool { mu.Lock(); defer mu.Unlock(); return len(seen) >= 5 })
 
 	mu.Lock()
 	defer mu.Unlock()
