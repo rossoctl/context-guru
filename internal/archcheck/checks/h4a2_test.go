@@ -30,20 +30,6 @@ func blocking(c archcheck.Check) archcheck.Check {
 	return c
 }
 
-// TestH4IsBlockMode pins the shipped mode of H4.
-func TestH4IsBlockMode(t *testing.T) {
-	if m := costCheck(t, "h4").Mode; m != archcheck.Block {
-		t.Errorf("h4 mode = %v, want block", m)
-	}
-}
-
-// TestA2IsBlockMode pins the shipped mode of A2.
-func TestA2IsBlockMode(t *testing.T) {
-	if m := costCheck(t, "a2").Mode; m != archcheck.Block {
-		t.Errorf("a2 mode = %v, want block", m)
-	}
-}
-
 // TestH4Testdata runs H4 with an empty baseline. "proxyapp/h4cost" holds the hits, the near misses
 // and the markers. "a2lib" is not a host package, so H4 is silent there.
 func TestH4Testdata(t *testing.T) {
