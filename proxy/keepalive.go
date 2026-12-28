@@ -319,7 +319,7 @@ func (k *keeper) LiveSessionKeys() []string {
 func (k *keeper) record(tn *Tenancy, session, threadID string, startedAt time.Time, body []byte,
 	up upstream, r *http.Request, provider bschemas.ModelProvider, route string, status int,
 	u Usage, usageOK bool) {
-	_ = k.recordTouch("", 0, 0, tn, session, threadID, startedAt, time.Time{}, body, up, r, provider, route, status, u, usageOK, nil)
+	_ = k.recordTouch("", 0, 0, tn, session, threadID, startedAt, time.Time{}, body, up, r, provider, route, status, u, usageOK, nil, false)
 }
 
 // recordTouch is record with the liveness-clock alias apply derived from the ARRIVING request
@@ -338,7 +338,7 @@ func (k *keeper) record(tn *Tenancy, session, threadID string, startedAt time.Ti
 // shim and whenever no capture timing exists; the keeper does nothing else with it.
 func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *Tenancy, session, threadID string, startedAt, reqT0 time.Time, body []byte,
 	up upstream, r *http.Request, provider bschemas.ModelProvider, route string, status int,
-	u Usage, usageOK bool, open *keepalive.TaskCounts) *keepalive.PlanInForce {
+	u Usage, usageOK bool, open *keepalive.TaskCounts, compaction bool) *keepalive.PlanInForce {
 	if k == nil || tn == nil {
 		return nil
 	}
@@ -399,7 +399,7 @@ func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *T
 			CacheWrite: u.CacheWrite, Output: u.Output, CacheWrite1h: u.CacheWrite1h,
 			StopReason: u.StopReason},
 		UsageOK: usageOK, ToolUseNames: u.ToolUseNames, ToolUseIncomplete: u.ToolUseIncomplete,
-		Open: open, Account: tn.Cache,
+		Open: open, Account: tn.Cache, Compaction: compaction,
 		Identity: cl, Client: client, Preset: tn.Preset, Header: r.Header, Store: tn.Store,
 		Emitter:             tn.Pipe.Emitter(),
 		Ended:               ended,

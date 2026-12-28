@@ -457,11 +457,17 @@ type Record struct {
 	// WaitingFor). nil: the host had no result, and the tracker's counts decide, as before.
 	OpenTasks *TaskCounts
 	Policy    Policy // resolved by the host
-	Tag       string // host label returned by Arrive (proxy: the applied strategy id)
-	Preset    string
-	Header    http.Header // the request's headers; only PingHeaders' allow-list is read
-	Store     store.Store
-	Emitter   components.Emitter // nil: components.NopEmitter{}
+	// Compaction says this request is the client's own compaction (agent.IsClientCompaction, the flag
+	// apply sets in Ctx.ClientCompaction). The next request of the thread starts from the client's summary and
+	// shares no prefix with this one, so no later request reads the prefix this request just cached. A
+	// compaction that the provider accepted is not recorded as a ping target, and the thread's own target is
+	// dropped (#1843). False or unknown: today's behavior. Only the thread of the request is touched.
+	Compaction bool
+	Tag        string // host label returned by Arrive (proxy: the applied strategy id)
+	Preset     string
+	Header     http.Header // the request's headers; only PingHeaders' allow-list is read
+	Store      store.Store
+	Emitter    components.Emitter // nil: components.NopEmitter{}
 	// Hold is called once, under the keeper lock, only if the entry is tracked. The host captures
 	// the request's credential and returns the Ref it issued for it; the keeper releases it exactly
 	// once.
@@ -583,14 +589,16 @@ type Keeper struct {
 
 	// Counters, for /stats and for the honest question "is this thing spending money and
 	// getting nothing?". Every one of them is a way the mechanism can be useless.
-	pings    atomic.Int64
-	skipped  atomic.Int64  // due, but a limit or a cap or a gate refused
-	mm       manualMetrics // manual-hold measures (#1103); guarded by mu
-	failed   atomic.Int64
-	timedOut atomic.Int64  // the part of failed that ran to pingTimeout: probably billed (#754)
-	wrote    atomic.Int64  // pings that CREATED instead of refreshing — a bug, not a cost
-	missed   atomic.Int64  // pings that read nothing — a real cache miss, not a failure
-	spentUSD atomic.Uint64 // float64 bits; only ever read as a whole
+	pings   atomic.Int64
+	skipped atomic.Int64 // due, but a limit or a cap or a gate refused
+	// compactionSkipped counts accepted client compaction requests that were not recorded as a ping target (#1843).
+	compactionSkipped atomic.Int64
+	mm                manualMetrics // manual-hold measures (#1103); guarded by mu
+	failed            atomic.Int64
+	timedOut          atomic.Int64  // the part of failed that ran to pingTimeout: probably billed (#754)
+	wrote             atomic.Int64  // pings that CREATED instead of refreshing — a bug, not a cost
+	missed            atomic.Int64  // pings that read nothing — a real cache miss, not a failure
+	spentUSD          atomic.Uint64 // float64 bits; only ever read as a whole
 	// summarySubstituted counts pings replaced by cache_aware_summarizer's own cache-reading
 	// call (see fireSummarySubstitute) — accounted toward `pings` as well, since it IS the ping
 	// for that idle span, never a second one.
@@ -935,6 +943,23 @@ func (k *Keeper) Record(r Record) {
 	// credentials accumulating while refusing to use them would be the worst of both.
 	if Disabled() {
 		k.retire(key)
+		return
+	}
+	// The client's own compaction (#1843): its prefix is the whole old history plus the summarize turn, and
+	// the next request starts from the client's short summary. Nothing will read this prefix again, so a ping
+	// would pay for nothing. Do not track it, and drop the thread's older target: that one covers the old
+	// history, which is dead too. Only this thread's key is touched, so a subagent's request never drops the
+	// main thread's target. A failed compaction (non-2xx) returned above, before this point: it records
+	// nothing, as any failed request. The turn count still grows, so the next request is not "the first".
+	if r.Compaction {
+		k.mu.Lock()
+		k.retireLocked(key)
+		k.turns[key]++
+		if r.Policy.ManualHold {
+			k.setReasonLocked(r.Key, ReasonNoEntry)
+		}
+		k.mu.Unlock()
+		k.compactionSkipped.Add(1)
 		return
 	}
 	// Consent is re-read on EVERY request rather than trusted from when the hold began, and
@@ -2171,7 +2196,9 @@ type Stats struct {
 	Live    int   `json:"live_sessions"`
 	Pings   int64 `json:"pings"`
 	Skipped int64 `json:"skipped"`
-	Failed  int64 `json:"failed"`
+	// CompactionSkipped counts client compaction requests the keeper did not track as a ping target (#1843).
+	CompactionSkipped int64 `json:"compaction_skipped"`
+	Failed            int64 `json:"failed"`
 	// TimedOut is the part of Failed that ran to pingTimeout (#754). Unlike a fast failure, such a
 	// ping was probably billed, so each one is booked in SpentUSD at its projected cost.
 	TimedOut int64 `json:"timed_out"`
@@ -2416,7 +2443,7 @@ func (k *Keeper) Stats() Stats {
 	k.mu.Unlock()
 	sw := offload.SweepPingCounters()
 	bc := offload.SweepBatchCounters() // ONE snapshot, so the three batch fields agree
-	return Stats{Live: live, Pings: k.pings.Load(), Skipped: k.skipped.Load(),
+	return Stats{Live: live, Pings: k.pings.Load(), Skipped: k.skipped.Load(), CompactionSkipped: k.compactionSkipped.Load(),
 		Failed: k.failed.Load(), TimedOut: k.timedOut.Load(), Wrote: k.wrote.Load(), Missed: k.missed.Load(),
 		RouteTrips:                         k.routeTrips.Load(),
 		SpentUSD:                           math.Float64frombits(k.spentUSD.Load()),
