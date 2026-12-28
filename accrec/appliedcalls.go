@@ -34,3 +34,41 @@ func AppliedCalls(rr components.RunReport, ops []accountant.Operation) map[strin
 	}
 	return out
 }
+
+// AppliedCallPrefix starts the id that NameAppliedOps gives to a rewrite operation that applied a model call's
+// result. The id is this prefix plus the operation's ChangeID.
+const AppliedCallPrefix = "cg:applied:"
+
+// NameAppliedOps gives an id to each rewrite operation of ops that applied the result of a model call (see
+// AppliedCalls), and returns the new ops with the facts for them. The operations of apply.OpsFromRun have no id,
+// and events.OpsHostFacts.AppliedCalls is keyed by the operation's id, so the link cannot be sent without one.
+// The id is AppliedCallPrefix plus the ChangeID. A second operation with the same id matches nothing in the
+// events module, which is safe: its applied_call stays absent.
+//
+// ops is not changed: the result is a copy when an operation gets an id, and ops itself when none does. The
+// accountant only reports the id (PricedOp.OpID); it does not change a price. applied is nil when no operation
+// applied a call's result.
+func NameAppliedOps(rr *components.RunReport, ops []accountant.Operation) (named []accountant.Operation, applied map[string]string) {
+	if rr == nil {
+		return ops, nil
+	}
+	byChange := apply.AppliedCallsByChange(*rr)
+	if len(byChange) == 0 {
+		return ops, nil
+	}
+	named = ops
+	copied := false
+	for i, op := range ops {
+		if op.Kind != accountant.KindRewrite || op.DryRun || op.ID != "" || op.ChangeID == "" {
+			continue
+		}
+		if _, ok := byChange[op.ChangeID]; !ok {
+			continue
+		}
+		if !copied { // first change: copy once
+			named, copied = append([]accountant.Operation(nil), ops...), true
+		}
+		named[i].ID = AppliedCallPrefix + op.ChangeID
+	}
+	return named, AppliedCalls(*rr, named)
+}

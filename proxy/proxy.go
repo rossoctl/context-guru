@@ -1450,6 +1450,8 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 					endpoint:              up.base,
 					route:                 up.path,
 					requestID:             accRequestID,
+					project:               project,
+					at:                    capStart,
 				})
 			},
 			Applied: func(tr apply.Trace, added time.Duration) {
@@ -1574,7 +1576,11 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				if ac != nil {
 					ac.accClientOf = client
 				}
-				ac.accEnd(th, b, tr.Ops)
+				// A rewrite that applied the result of an earlier model call gets an id, so the event can name
+				// that call (acct.ops[].applied_call, #1844). The ids only name the operation in the record.
+				ops, applied := accrec.NameAppliedOps(tr.Run, tr.Ops)
+				ac.noteAppliedCalls(applied)
+				ac.accEnd(th, b, ops)
 			},
 		})
 		if prep.Panic != nil {

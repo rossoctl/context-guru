@@ -39,3 +39,32 @@ func TestAppliedCallsMapsTheSpliceOpToTheCall(t *testing.T) {
 		t.Errorf("no report gives %v", got)
 	}
 }
+
+func TestNameAppliedOpsGivesAnIDOnlyToTheRewriteThatAppliedACall(t *testing.T) {
+	rr := components.RunReport{Components: []components.Report{
+		{Component: "cache_aware_summarizer", CountChanged: true, AppliedCall: "call:r1:cache_aware_summarizer:x-1",
+			Changes: []components.Change{{Idx: 2, BytesBefore: 900, BytesAfter: 100, Hash: "h", Splice: &components.Splice{At: 2, Removed: 3, Inserted: 1}}}},
+	}}
+	ops, _ := apply.OpsFromRun(rr, []int{0, 1, 2, 3, 4, 5}, true)
+	other := accountant.Operation{Kind: accountant.KindRewrite, ChangeID: "other"}
+	in := append(append([]accountant.Operation(nil), ops...), other)
+	named, applied := NameAppliedOps(&rr, in)
+	if len(applied) != 1 {
+		t.Fatalf("applied = %v, want one", applied)
+	}
+	id := AppliedCallPrefix + ops[0].ChangeID
+	if applied[id] != "call:r1:cache_aware_summarizer:x-1" || named[0].ID != id || named[1].ID != "" {
+		t.Errorf("named ids = %q/%q, applied = %v", named[0].ID, named[1].ID, applied)
+	}
+	if in[0].ID != "" {
+		t.Error("the input ops changed; want a copy")
+	}
+	// No call applied: the same slice, no facts.
+	same, none := NameAppliedOps(&components.RunReport{}, in)
+	if none != nil || &same[0] != &in[0] {
+		t.Errorf("no applied call: facts %v, same slice %v", none, &same[0] == &in[0])
+	}
+	if _, none := NameAppliedOps(nil, in); none != nil {
+		t.Errorf("nil run: %v", none)
+	}
+}
