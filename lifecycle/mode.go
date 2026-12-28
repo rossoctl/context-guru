@@ -15,7 +15,8 @@ import (
 // ModeInput is what ApplyMode needs for the enforced path of one request: the shared request facts,
 // the account's cache policy, and the hooks that need the host's own state.
 type ModeInput struct {
-	// Request is the shared option build (Request.Opts).
+	// Request is the shared option build (Request.Opts). Check reports a zero Request, and a Request
+	// with no Tracker (#1864); the other fields are facts of one request.
 	Request Request
 	// Bypass, SelfRates, RatesFor, ThreadOf and Mode are ModeOpts' arguments of the same names.
 	Bypass    bool
@@ -32,7 +33,7 @@ type ModeInput struct {
 	ResolveHeadTTL func(accountHeadTTL1h bool, accountHeadTTLMinBytes int) (bool, int)
 	// PrefixAsk, CanSweepAtPing and OneHourFirst are ModeOpts' hooks. Nil is valid for each, and means
 	// a fallback: no prefix question, no sweep at a ping, no 1-hour relabel. ModeInput.Check reports
-	// a nil CanSweepAtPing or OneHourFirst (hostcheck.go).
+	// a nil CanSweepAtPing, OneHourFirst or Request.Tracker (hostcheck.go).
 	PrefixAsk      components.PrefixAsker
 	CanSweepAtPing func(session, thread string) bool
 	OneHourFirst   func(session, threadID, model string, toolsDeclared bool) bool

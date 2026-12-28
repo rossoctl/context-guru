@@ -12,6 +12,7 @@ import (
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/hostcheck"
+	"github.com/rossoctl/context-guru/modes"
 	"github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
 )
@@ -185,24 +186,54 @@ func TestModeInputBorrowedClassesAreKnownToApply(t *testing.T) {
 	if len(unknownToApply) > 0 {
 		t.Errorf("modeInputClass borrows field(s) apply.Opts does not classify: %v", unknownToApply)
 	}
-	for _, name := range borrowedFromApply {
-		c, ok := apply.OptsFieldClass(name)
+	for _, b := range borrowedFromApply {
+		c, ok := apply.OptsFieldClass(b.name)
 		if !ok || c.Effect == "" {
-			t.Errorf("apply.Opts has no classified field %q", name)
+			t.Errorf("apply.Opts has no classified field %q", b.name)
 		}
-		if modeInputClass[name] != c {
-			t.Errorf("modeInputClass[%q] = %+v, want apply's %+v", name, modeInputClass[name], c)
+		if b.reg[b.name] != c {
+			t.Errorf("registry[%q] = %+v, want apply's %+v", b.name, b.reg[b.name], c)
 		}
 	}
 	if stale := hostcheck.Stale(reflect.TypeOf(ModeInput{}), modeInputClass); len(stale) > 0 {
 		t.Errorf("modeInputClass names field(s) ModeInput no longer has: %v", stale)
+	}
+	if stale := hostcheck.Stale(reflect.TypeOf(Request{}), requestClass); len(stale) > 0 {
+		t.Errorf("requestClass names field(s) Request no longer has: %v", stale)
+	}
+}
+
+// TestRequestClassCoversEveryField is the same guard for Request inside ModeInput (#1864).
+func TestRequestClassCoversEveryField(t *testing.T) {
+	if missing := hostcheck.Unclassified(reflect.TypeOf(Request{}), requestClass); len(missing) > 0 {
+		t.Errorf("Request field(s) with no class in requestClass: %v", missing)
+	}
+	if stale := hostcheck.Stale(reflect.TypeOf(Request{}), requestClass); len(stale) > 0 {
+		t.Errorf("requestClass names field(s) Request no longer has: %v", stale)
+	}
+}
+
+// TestRequestTrackerClassIsApplys pins the one Required Request field to apply.Opts' class, so a
+// change of Tracker's class in apply cannot leave this registry behind.
+func TestRequestTrackerClassIsApplys(t *testing.T) {
+	want, ok := apply.OptsFieldClass("Tracker")
+	if !ok || want.Kind != hostcheck.Required {
+		t.Fatalf("apply.Opts Tracker class = %+v, ok %v; want Required", want, ok)
+	}
+	if requestClass["Tracker"] != want {
+		t.Errorf("requestClass[Tracker] = %+v, want apply's %+v", requestClass["Tracker"], want)
+	}
+	for name, c := range requestClass {
+		if c.Kind == hostcheck.Required && name != "Tracker" {
+			t.Errorf("requestClass[%q] is Required; only host wiring is, and the test names Tracker only", name)
+		}
 	}
 }
 
 // wiredModeInput is a ModeInput a correct full host builds: every Required field set.
 func wiredModeInput() ModeInput {
 	return ModeInput{
-		Request:        Request{Provider: "anthropic", Body: []byte("{}"), Models: components.ModelSpec{}},
+		Request:        Request{Provider: "anthropic", Body: []byte("{}"), Models: components.ModelSpec{}, Tracker: modes.NewTracker(0)},
 		Mode:           components.ModeSync,
 		CanSweepAtPing: func(string, string) bool { return false },
 		OneHourFirst:   func(string, string, string, bool) bool { return false },
@@ -225,6 +256,19 @@ func TestModeInputCheckReportsEachForgottenHook(t *testing.T) {
 		if len(got) != 1 || !strings.HasPrefix(got[0], name+" unset:") {
 			t.Errorf("dropping %s: Check() = %v; want one line starting %q", name, got, name+" unset:")
 		}
+	}
+	// A Request with no Tracker is reported by name, and only that. Provider, Body and Models are
+	// facts of one request: a request with none of them (a host that sets only Tracker) is
+	// not a missing hook, and a request that sets some of them reports nothing for the rest.
+	in := wiredModeInput()
+	in.Request.Tracker = nil
+	if got := in.Check(); len(got) != 1 || !strings.HasPrefix(got[0], "Request.Tracker unset:") {
+		t.Errorf("dropping Request.Tracker: Check() = %v; want one line starting %q", got, "Request.Tracker unset:")
+	}
+	in = wiredModeInput()
+	in.Request.Body, in.Request.Models = nil, components.ModelSpec{}
+	if got := in.Check(); len(got) != 0 {
+		t.Errorf("a Request with no Body and no Models reported %v; want none (per-request facts)", got)
 	}
 	if got := (ModeInput{}).Check(); len(got) != 3 {
 		t.Errorf("a zero ModeInput reported %v; want Request, CanSweepAtPing and OneHourFirst", got)
@@ -266,5 +310,25 @@ func TestApplyModeWarnsOnceAndDoesNotChangeTheRequest(t *testing.T) {
 	if string(got.Body) != string(want.Body) || got.Changed != want.Changed {
 		t.Errorf("a forgotten hook changed the result: body %q changed %v, want body %q changed %v",
 			got.Body, got.Changed, want.Body, want.Changed)
+	}
+}
+
+// TestApplyModeWarnsForAMissingRequestTracker drives ApplyMode with a Request that sets its facts
+// and leaves Tracker nil (#1864). The WARN must name Request.Tracker. The result must equal the
+// result of the same input run again after the WARN has fired: the warning changes nothing.
+func TestApplyModeWarnsForAMissingRequestTracker(t *testing.T) {
+	modeWarnOnce = sync.Once{}
+	buf := captureLog(t)
+	in := wiredModeInput()
+	in.Request.Body = []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`)
+	in.Request.Tracker = nil
+	pipe := components.NewPipeline(nil, nil)
+	first := ApplyMode(context.Background(), pipe, newStore(), in)
+	if s := buf.String(); !strings.Contains(s, "lifecycle.ModeInput") || !strings.Contains(s, "Request.Tracker unset:") {
+		t.Fatalf("ApplyMode did not WARN about a nil Request.Tracker; log = %q", s)
+	}
+	again := ApplyMode(context.Background(), pipe, newStore(), in)
+	if string(first.Body) != string(again.Body) || first.Changed != again.Changed {
+		t.Errorf("the WARN changed the result: %q/%v then %q/%v", first.Body, first.Changed, again.Body, again.Changed)
 	}
 }

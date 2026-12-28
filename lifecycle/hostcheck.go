@@ -92,19 +92,28 @@ func (f Fin) Check() []string {
 	return hostcheck.Check(reflect.ValueOf(f), finClass)
 }
 
-// borrowedFromApply names every ModeInput field whose class modeInputClass takes from apply.Opts,
-// and unknownToApply names those apply does not know. Both are filled while modeInputClass is
-// built, so hostcheck_test.go checks the real entries and not a second list of names.
-var borrowedFromApply, unknownToApply []string
+// borrowedClass is one registry entry whose class a registry here takes from apply.Opts.
+type borrowedClass struct {
+	reg  hostcheck.Registry
+	name string
+}
+
+// borrowedFromApply names every field whose class modeInputClass or requestClass takes from
+// apply.Opts, and unknownToApply names those apply does not know. Both are filled while the
+// registries are built, so hostcheck_test.go checks the real entries and not a second list of names.
+var (
+	borrowedFromApply []borrowedClass
+	unknownToApply    []string
+)
 
 // borrowOptsClasses sets reg[name] to the class apply.Opts gives the field of the same name.
-// ModeInput carries several Opts fields through to ModeOpts unchanged, so it reads their class
+// ModeInput and Request carry several Opts fields through to ModeOpts unchanged, so they read their class
 // from apply and does not write the same text again. A name apply does not know gets Optional with
 // no effect, so a request never fails on it (fail open), and the name goes in unknownToApply.
 // TestModeInputBorrowedClassesAreKnownToApply fails on that, so a rename in apply cannot pass.
 func borrowOptsClasses(reg hostcheck.Registry, names ...string) {
 	for _, name := range names {
-		borrowedFromApply = append(borrowedFromApply, name)
+		borrowedFromApply = append(borrowedFromApply, borrowedClass{reg, name})
 		c, ok := apply.OptsFieldClass(name)
 		if !ok {
 			unknownToApply = append(unknownToApply, name)
@@ -139,8 +148,42 @@ var modeInputClass = func() hostcheck.Registry {
 	return reg
 }()
 
-// Check returns every Required field of in that is currently unset, each with its effect.
-// ApplyMode calls it once per process and logs the result with hostcheck.Warn (#1850).
+// requestClass classifies every field of Request (#1864). Request is one field of ModeInput, and
+// modeInputClass checks it whole: a Request with every field zero is reported as "Request unset".
+// A Request with some field set passes that check, so requestClass looks at the fields on their
+// own. Only host wiring is Required here. The rest are facts of one request, which a normal request
+// can leave empty, so a zero value is no sign of a forgotten hook.
+//
+// Tracker is the one host-wide hook. It keeps apply.Opts' class and text. Provider, Body and
+// Models are Required in apply.Opts but Optional here: the host reads them from each request, and
+// Models is "resolved per request, nil when unavailable" (components.ModelSpec), so a request with
+// no incoming client and no static model leaves it zero. A whole-Request check already reports a
+// Request that has none of them.
+// hostcheck_test.go fails when a field here has no entry, or an entry here names no field.
+var requestClass = func() hostcheck.Registry {
+	reg := hostcheck.Registry{
+		"Provider": {Kind: hostcheck.Optional,
+			Effect: "a fact of this request, read from its route; a zero Request is reported as a whole"},
+		"Body": {Kind: hostcheck.Optional,
+			Effect: "a fact of this request, its wire body; a zero Request is reported as a whole"},
+		"Models": {Kind: hostcheck.Optional,
+			Effect: "resolved per request: with no incoming client and no static model it is zero, and a component that needs a model degrades by itself"},
+	}
+	borrowOptsClasses(reg, "API", "Session", "RequestID", "Tenant", "Client", "Window", "WindowExact",
+		"CompactionPoint", "CompactionPointSource", "CompactionPointKind", "CacheMode", "Tracker")
+	return reg
+}()
+
+// Check returns every Required field of in that is currently unset, each with its effect. It also
+// checks the host wiring inside Request, as "Request.<field> unset: ..." (#1864), unless Request is
+// zero as a whole, which modeInputClass already reports. ApplyMode calls it once per process and
+// logs the result with hostcheck.Warn (#1850).
 func (in ModeInput) Check() []string {
-	return hostcheck.Check(reflect.ValueOf(in), modeInputClass)
+	out := hostcheck.Check(reflect.ValueOf(in), modeInputClass)
+	if !reflect.ValueOf(in.Request).IsZero() {
+		for _, line := range hostcheck.Check(reflect.ValueOf(in.Request), requestClass) {
+			out = append(out, "Request."+line)
+		}
+	}
+	return out
 }

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
@@ -44,5 +45,17 @@ func TestProxyWiresEveryRequiredHostInputHook(t *testing.T) {
 	in.OneHourFirst = nil
 	if got := in.Check(); len(got) != 1 {
 		t.Errorf("a ModeInput with no OneHourFirst reports %v; want one line", got)
+	}
+
+	// The same for the host wiring inside Request (#1864): the proxy sets Tracker on every request, and the
+	// check reports it when it is gone. The check above runs on a Request with a Body and a Provider
+	// set, so a Request with only some fields set is the case it covers.
+	in = h.modeInputOf(reqs["anthropic"], components.ModeSync)
+	if in.Request.Tracker == nil {
+		t.Fatal("the proxy's ModeInput has no Request.Tracker; want the handler's tracker")
+	}
+	in.Request.Tracker = nil
+	if got := in.Check(); len(got) != 1 || !strings.HasPrefix(got[0], "Request.Tracker unset:") {
+		t.Errorf("a ModeInput with no Request.Tracker reports %v; want one line starting %q", got, "Request.Tracker unset:")
 	}
 }
