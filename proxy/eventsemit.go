@@ -4,6 +4,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/schema"
 )
 
@@ -168,6 +169,7 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	// finish path; dashboard off: finishAccountant's own call here).
 	c.noteCGExpand()
 	host.CG = c.cg
+	host.Ops.AppliedCalls = c.accApplied // acct.ops[].applied_call: set by noteAppliedCalls, nil when none
 	// accClientBody/accForwardedBody are the zero value when accEndNow never completed (a drop:
 	// accReq went back to nil via accDrop; this method's own guard above already requires accBegin
 	// to have run at all). A false "body was empty" (body.in/out.*.count all 0) is worse than one
@@ -211,5 +213,35 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 func (c *capture) noteUpstreamErr(err error, clientGone bool) {
 	if c != nil {
 		c.upFailure = events.FailureOf(err, clientGone)
+	}
+}
+
+// emitCalls sends one accountant.call event for each model call on the reports of the pipeline run: the calls
+// the run's components made (inline) and the late calls an earlier request left (#1844). accrec.RunCalls builds
+// the events, and this only sends them (events.md §6.15). It runs once for a capture and needs no accountant
+// record, so a request that books no figure still reports its calls. Nil-safe, and a no-op when the stream is
+// off or the run has no session.
+//
+// The calls are metadata only: ids, a model name, token counts, a cost, a status and an error class. A late
+// call that a request replays was cleared from the store when it was read (takeDeferredUsage), so no call is
+// sent twice.
+func (c *capture) emitCalls(tr apply.Trace) {
+	if c == nil || c.events == nil || c.callsSent || tr.Run == nil || tr.Session == "" {
+		return
+	}
+	c.callsSent = true
+	failOpenAccountant("call events", func() {
+		for _, call := range accrec.RunCalls(tr.Run, accrec.LateCallIn{
+			Session: tr.Session, Tenant: c.tenant, Project: c.project, ParentAt: c.start, Pricer: c.pricer,
+		}) {
+			c.events.Call(call)
+		}
+	})
+}
+
+// noteAppliedCalls keeps the applied-call facts of the request for emitEvent. Nil-safe.
+func (c *capture) noteAppliedCalls(applied map[string]string) {
+	if c != nil {
+		c.accApplied = applied
 	}
 }

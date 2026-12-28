@@ -2,6 +2,7 @@
 # Regenerate: make archcheck-update
 acadapter	ChangeNamespace	2	untyped string	"cg:"
 acadapter	OperatorPrefix	2	untyped string	"context-guru."
+accrec	AppliedCallPrefix	2	untyped string	"cg:applied:"
 accrec	BaseTTL	3	time.Duration	300000000000
 accrec	ComputePanicked	2	untyped string	"compute_panicked"
 accrec	DeferralUnplaced	2	untyped string	"deferral_unplaced"

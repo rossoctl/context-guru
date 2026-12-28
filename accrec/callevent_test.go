@@ -156,3 +156,51 @@ func TestLateCallOfAFailedUnbilledCall(t *testing.T) {
 		})
 	}
 }
+
+func TestCallEventOfAnInlineCallIsNotDetached(t *testing.T) {
+	c := components.ModelCall{ID: "i1", Component: "extract_llm", Model: "aws/claude-sonnet-5", PromptTokens: 50, CompletionTokens: 7,
+		ParentRequestID: "r3", Reason: components.ReasonInline, Status: 200}
+	ev := CallEvent(c, LateCallIn{Session: "s1", Tenant: "acme", Project: "proj", ParentAt: time.UnixMilli(1_700_000_000_000), Pricer: costTable(t)})
+	if ev.Call.Detached || ev.ID != "i1" || ev.ParentRequestID != "r3" || ev.Host.Fields.Reason != "inline" || ev.Host.Fields.Purpose != "extract" {
+		t.Errorf("event = %+v", ev)
+	}
+	if ev.Host.Identity.TenantHash != "acme" || ev.Host.Identity.ProjectHash != "proj" {
+		t.Errorf("identity = %+v", ev.Host.Identity)
+	}
+	if ev.Host.Fields.Cost == nil {
+		t.Error("an inline call is priced like a late one")
+	}
+	late := c
+	late.Reason = components.ReasonDeferred
+	if lev, _ := LateCall(late, LateCallIn{Pricer: costTable(t), ParentAt: time.UnixMilli(1_700_000_000_000)}); !lev.Call.Detached {
+		t.Error("a late call is detached")
+	}
+}
+
+// RunCalls sends the inline and the late calls of a run once each, and nothing for a call that billed nothing.
+func TestRunCallsListsEveryCallOnceAndSkipsAnEmptyOne(t *testing.T) {
+	run := &components.RunReport{Components: []components.Report{
+		{Component: "extract_llm", Calls: []components.ModelCall{
+			{ID: "in1", Reason: components.ReasonInline, Model: "aws/claude-sonnet-5", PromptTokens: 10},
+			{ID: "none", Reason: components.ReasonInline, Model: "aws/claude-sonnet-5"}, // billed nothing, did not fail
+		}},
+		{Component: "summarize", Reverted: true, Calls: []components.ModelCall{
+			{ID: "late1", Reason: components.ReasonDeferred, Model: "aws/claude-sonnet-5", CompletionTokens: 3},
+			{ID: "fail", Reason: components.ReasonRetryAfterError, Status: 529}, // failed, billed nothing: one failed event
+		}},
+	}}
+	evs := RunCalls(run, LateCallIn{Session: "s"})
+	var ids []string
+	for _, e := range evs {
+		ids = append(ids, e.ID)
+	}
+	if want := []string{"in1", "late1", "fail"}; len(ids) != 3 || ids[0] != want[0] || ids[1] != want[1] || ids[2] != want[2] {
+		t.Fatalf("ids = %v, want %v", ids, want)
+	}
+	if evs[2].Host.Fields.Outcome != "failed" {
+		t.Errorf("outcome = %q, want failed", evs[2].Host.Fields.Outcome)
+	}
+	if RunCalls(nil, LateCallIn{}) != nil {
+		t.Error("a nil run has no calls")
+	}
+}

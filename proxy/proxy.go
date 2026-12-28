@@ -1474,6 +1474,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				// request after the agent's own compaction is found here (thread.Result.AfterCompaction,
 				// #947). It was read off `orig`, the request as the agent sent it.
 				cp.noteThread(th)
+				ac.emitCalls(tr) // observe mode: the run still reports its calls
 				// ac's own copy (round-2 review on #1710): with the dashboard off, ac is the lean
 				// capture accCapture built, a different value from cp (nil). Without this, a record
 				// accDrop drops before accEnd ever runs carries no thread id at all, and emitEvent's
@@ -1574,7 +1575,11 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				if ac != nil {
 					ac.accClientOf = client
 				}
-				ac.accEnd(th, b, tr.Ops)
+				// A rewrite that applied the result of an earlier model call gets an id, so the event can name
+				// that call (acct.ops[].applied_call, #1844). The ids only name the operation in the record.
+				ops, applied := accrec.NameAppliedOps(tr.Run, tr.Ops)
+				ac.noteAppliedCalls(applied)
+				ac.accEnd(th, b, ops)
 			},
 		})
 		if prep.Panic != nil {

@@ -12,9 +12,9 @@ import (
 
 // LateCallIn is what a host knows, beside the call itself, when it reports one late call (LateCall).
 type LateCallIn struct {
-	// Session and Tenant are the session and the raw tenant id of the request that reports the call. The
-	// events module hashes the tenant.
-	Session, Tenant string
+	// Session, Tenant and Project are the session, the raw tenant id and the raw project of the request that
+	// reports the call. The events module hashes the tenant and the project.
+	Session, Tenant, Project string
 	// At is the time the call started, when the call itself does not say (ModelCall.StartedAt). The zero time
 	// uses ParentAt.
 	At time.Time
@@ -59,6 +59,15 @@ func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool)
 	if !IsLateCall(c) {
 		return events.Call{}, false
 	}
+	return CallEvent(c, in), true
+}
+
+// CallEvent builds the accountant.call event of any model call of a report, late or inline, by the rules of
+// LateCall. An inline call (or a call with no reason) is not detached (call.detached false); a late call is. A
+// host that books no spend operation for an inline call (CallOps) sends this event as its only record: no
+// call is then counted twice (events.md §6.15.2). A host that books the spend operation sets CallFacts.ID to
+// the same id (CallOps does).
+func CallEvent(c components.ModelCall, in LateCallIn) events.Call {
 	id := c.ID
 	if id == "" {
 		id = components.NewCallID(c.ParentRequestID, c.Component)
@@ -80,7 +89,7 @@ func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool)
 	if lat := int(c.LatencyMs); lat > 0 {
 		latency = &lat
 	}
-	return events.BuildLateCall(events.LateCall{
+	call := events.BuildLateCall(events.LateCall{
 		Session:         in.Session,
 		Thread:          accountant.Thread{ID: ThreadID(c.ParentThread)},
 		ID:              id,
@@ -96,8 +105,36 @@ func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool)
 		Failure:         events.Failure(c.Failure),
 		Error:           ErrorClassOf(c.ProviderError),
 		LatencyMs:       latency,
-		Identity:        events.IdentityFacts{TenantHash: in.Tenant},
-	}), true
+		Identity:        events.IdentityFacts{TenantHash: in.Tenant, ProjectHash: in.Project},
+	})
+	call.Call.Detached = IsLateCall(c) // BuildLateCall sets it for a late call; an inline call is not detached
+	return call
+}
+
+// RunCalls builds the accountant.call events of the model calls on the reports of one pipeline run
+// (RunReport.Components[].Calls): the calls that the run's own components made (inline), and the late calls that
+// an earlier request left and this run reports (takeDeferredUsage). Each call is in the result once. A call
+// that billed nothing and did not fail is left out: it either never reached the provider, or it answered with no
+// usage, and no record of it says more than "nothing happened" (the same rule as CallOps). The order is the
+// order of the reports.
+//
+// This is the one path from a run to its call events. The proxy, the bifrost adapter and Cortex send each
+// result with Emitter.Call; none of them builds a call event on its own. A reverted or skipped report still
+// lists its calls: the call was made, and the provider billed it.
+func RunCalls(run *components.RunReport, in LateCallIn) []events.Call {
+	if run == nil {
+		return nil
+	}
+	var out []events.Call
+	for _, rep := range run.Components {
+		for _, c := range rep.Calls {
+			if c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 && !c.FailedUnbilled() {
+				continue
+			}
+			out = append(out, CallEvent(c, in))
+		}
+	}
+	return out
 }
 
 // ErrorClassOf maps the provider error class of a 4xx answer (providerfacts.ClassifyProviderError) to the
