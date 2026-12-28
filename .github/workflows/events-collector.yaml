@@ -51,19 +51,23 @@ jobs:
           # upgrade-sql.sh must bring up to date.
           fetch-depth: 0
       - name: Old schema (base of this change)
-        # The base commit IS the old schema -- no merge-base needed. A first attempt computed
-        # `git merge-base "$base" HEAD` (mirroring ci.yaml's own BASE_REF pattern for a
-        # different purpose): on a real PR run, HEAD is the pull/<n>/merge synthetic commit and
-        # merge-base returned something that was not the base commit after all (resolved to a
-        # tree with no deploy/events-collector/clickhouse -- a real but different bug from the
-        # first attempt's plain "origin/$BASE_REF" not existing as a local ref either). Simpler
-        # and correct: the old schema IS base.sha, or the parent of the pushed commit -- use it
-        # directly, no merge-base.
+        # The base commit IS the old schema -- no merge-base needed (an earlier attempt computed
+        # one; dropped, it was never the actual problem). The real bug, caught on a real PR run
+        # twice before this: this job's own `working-directory: deploy/events-collector` default
+        # (above) applies to THIS step too, and git resolves a pathspec relative to the process's
+        # cwd, not the repo root -- "deploy/events-collector/clickhouse" from inside
+        # deploy/events-collector/ means deploy/events-collector/deploy/events-collector/
+        # clickhouse, which does not exist ("pathspec ... did not match any files", on a base SHA
+        # confirmed, from a plain local clone, to have the folder). "./clickhouse" is the path
+        # from here.
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
         run: |
           if [ -n "$BASE_SHA" ]; then old="$BASE_SHA"; else old="${{ github.sha }}^"; fi
           mkdir -p /tmp/old-clickhouse
-          git archive "$old" -- deploy/events-collector/clickhouse | tar -x -C /tmp/old-clickhouse
+          git archive "$old" -- ./clickhouse | tar -x -C /tmp/old-clickhouse
       - name: Upgraded schema matches a fresh install
-        run: ./ci-upgrade-test.sh /tmp/old-clickhouse/deploy/events-collector/clickhouse
+        # git archive, given the relative pathspec "./clickhouse" above (from this step's own
+        # deploy/events-collector/ cwd), archives it AS "clickhouse/...", not
+        # "deploy/events-collector/clickhouse/..." -- confirmed locally.
+        run: ./ci-upgrade-test.sh /tmp/old-clickhouse/clickhouse
