@@ -542,7 +542,9 @@ SELECT
 
     -- acct.ops: one JSON object per op, with NESTED objects (see the column comment above). A
     -- flat JSONExtract into the column's Tuple type cannot follow a nested path, so each entry is
-    -- read member by member with a JSON path, then CAST by name to the column's Tuple type. A
+    -- read member by member with a JSON path, then CAST to the column's Tuple type. The inner
+    -- tuple() has no names, so the CAST is BY POSITION: keep its members in the same order as the
+    -- column's Tuple type, or a member lands in the wrong column. A
     -- missing path gives NULL for a Nullable member and the type default for a plain one, the
     -- same result the old flat JSONExtract gave for a missing key.
     arrayMap(o -> CAST(tuple(

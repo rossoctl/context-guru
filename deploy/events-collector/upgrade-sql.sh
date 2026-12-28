@@ -90,6 +90,7 @@ SQL
 fi
 
 shopt -s nullglob
+[ -d "$dir/migrations" ] || { echo "$dir/migrations: no such folder" >&2; exit 1; }
 for m in "$dir"/migrations/*.sql; do
   echo "-- $(basename "$m")"
   cat "$m"
