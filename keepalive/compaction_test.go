@@ -2,6 +2,7 @@ package keepalive
 
 import (
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -121,5 +122,62 @@ func TestTouchPassesCompactionToRecord(t *testing.T) {
 	}
 	if got := liveCount(k); got != 0 {
 		t.Errorf("live entries = %d, want 0", got)
+	}
+}
+
+// Compaction requests alone never grow the turn map past MaxTurnKeys (#1843 review): the gate shares the trim
+// of the tracked path.
+func TestCompactionTurnCountStaysBounded(t *testing.T) {
+	k, _, clock := testKeeper(t)
+	for i := 0; i < MaxTurnKeys+50; i++ {
+		key := Key{Tenant: "t1", Session: "sess-" + strconv.Itoa(i)}
+		recCompaction(k, key, clock.now(), http.StatusOK, true)
+	}
+	k.mu.Lock()
+	n := len(k.turns)
+	k.mu.Unlock()
+	if n > MaxTurnKeys {
+		t.Fatalf("turns holds %d keys, want at most %d", n, MaxTurnKeys)
+	}
+	if n == 0 {
+		t.Fatal("turns is empty: the current thread must keep its count")
+	}
+}
+
+// A tenant that is not opted in grows no turn count and is not counted: the consent check returns first.
+func TestCompactionOfAnUnopttedTenantGrowsNothing(t *testing.T) {
+	k, _, clock := testKeeper(t)
+	k.Record(Record{Key: sess1, StartedAt: clock.now(), Body: []byte(kaBody), Provider: bschemas.Anthropic,
+		Route: "/v1/messages", Status: http.StatusOK, Usage: Usage{CacheRead: 48576, CacheWrite: 1200}, UsageOK: true,
+		Policy: Policy{}, Header: kaHeader(), Hold: fakeOf(k).hold(sess1), Compaction: true})
+	k.mu.Lock()
+	n := len(k.turns)
+	k.mu.Unlock()
+	if n != 0 {
+		t.Errorf("turns holds %d keys, want 0", n)
+	}
+	if got := k.Stats().CompactionSkipped; got != 0 {
+		t.Errorf("CompactionSkipped = %d, want 0", got)
+	}
+}
+
+// A compaction of a thread held only for the Ping button gives no manual hold, and says why.
+func TestCompactionWithAManualHoldGivesNoEntryReason(t *testing.T) {
+	k, _, clock := testKeeper(t)
+	pol := Policy{ManualHold: true}
+	k.Record(Record{Key: sess1, StartedAt: clock.now(), Body: []byte(kaBody), Provider: bschemas.Anthropic,
+		Route: "/v1/messages", Status: http.StatusOK, Usage: Usage{CacheRead: 48576, CacheWrite: 1200}, UsageOK: true,
+		Policy: pol, Header: kaHeader(), Hold: fakeOf(k).hold(sess1), Compaction: true})
+	if got := liveCount(k); got != 0 {
+		t.Fatalf("live entries = %d, want 0", got)
+	}
+	k.mu.Lock()
+	reason := k.reasons[sess1.id()]
+	k.mu.Unlock()
+	if reason.reason != ReasonNoEntry {
+		t.Errorf("reason = %+v, want %q", reason, ReasonNoEntry)
+	}
+	if got := k.Stats().CompactionSkipped; got != 1 {
+		t.Errorf("CompactionSkipped = %d, want 1", got)
 	}
 }

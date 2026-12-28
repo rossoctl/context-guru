@@ -348,11 +348,15 @@ sends may shorten that.**
 - **A client compaction is no ping target** (#1843). The request is the whole old history plus a
   "summarize this" turn. The next request starts from the client's short summary and shares no
   prefix with it. A ping would renew a prefix that no request reads. `keepalive.Record.Compaction`
-  (`TouchInput.Compaction`, from `Ctx.ClientCompaction`) makes the keeper track nothing for an
-  accepted compaction and drop the thread's older target. This never stops a ping on the thread's
-  live prefix: the live prefix is the one the next request after the summary builds. A failed
-  compaction records nothing, as any failed request. Unknown flag (bifrost adapter): as before.
-  The counter is `compaction_skipped` in the keeper's stats.
+  (`TouchInput.Compaction`) makes the keeper track nothing for an accepted compaction and drop the
+  thread's older target. The check runs after the consent check, so a tenant that is not opted in
+  is not affected. The host sets the flag from `agent.IsClientCompaction`: the proxy passes `serve`'s
+  `agentCompaction`, and `apply` sets `Ctx.ClientCompaction` from the same call. **A host with its own
+  Touch call, such as Cortex, must pass the flag in `TouchInput.Compaction`.** Without it the keeper
+  pings as before. The flag never stops a ping on the thread's live prefix: that prefix is the one the
+  next request after the summary builds. A failed compaction records nothing, as any failed request.
+  The counter is `compaction_skipped` in the keeper's stats. It counts only a thread the keeper could
+  have pinged.
 - **Which request takes that slot.** One slot, 30 s before the normal hold deadline: 210 s after the
   last ping at the 5-minute defaults. **The hold limit never changes.** One request only, and
   nothing after it. A missed slot is never sent late. The slot gets the same route-breaker and

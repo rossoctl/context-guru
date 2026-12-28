@@ -591,7 +591,9 @@ type Keeper struct {
 	// getting nothing?". Every one of them is a way the mechanism can be useless.
 	pings   atomic.Int64
 	skipped atomic.Int64 // due, but a limit or a cap or a gate refused
-	// compactionSkipped counts accepted client compaction requests that were not recorded as a ping target (#1843).
+	// compactionSkipped counts accepted client compaction requests of a thread the keeper could have pinged (a
+	// schedule on, or a Ping-button hold) that were not recorded as a ping target (#1843). A tenant that is not
+	// opted in is not counted: nothing would have been pinged for it.
 	compactionSkipped atomic.Int64
 	mm                manualMetrics // manual-hold measures (#1103); guarded by mu
 	failed            atomic.Int64
@@ -945,23 +947,6 @@ func (k *Keeper) Record(r Record) {
 		k.retire(key)
 		return
 	}
-	// The client's own compaction (#1843): its prefix is the whole old history plus the summarize turn, and
-	// the next request starts from the client's short summary. Nothing will read this prefix again, so a ping
-	// would pay for nothing. Do not track it, and drop the thread's older target: that one covers the old
-	// history, which is dead too. Only this thread's key is touched, so a subagent's request never drops the
-	// main thread's target. A failed compaction (non-2xx) returned above, before this point: it records
-	// nothing, as any failed request. The turn count still grows, so the next request is not "the first".
-	if r.Compaction {
-		k.mu.Lock()
-		k.retireLocked(key)
-		k.turns[key]++
-		if r.Policy.ManualHold {
-			k.setReasonLocked(r.Key, ReasonNoEntry)
-		}
-		k.mu.Unlock()
-		k.compactionSkipped.Add(1)
-		return
-	}
 	// Consent is re-read on EVERY request rather than trusted from when the hold began, and
 	// withdrawing it retires what is already held: the host resolves r.Policy per request (in
 	// cmd/context-guru-proxy, from the tenancy, the manager strategy and the session override, and
@@ -982,6 +967,30 @@ func (k *Keeper) Record(r Record) {
 		k.setReasonLocked(r.Key, ReasonNotOptedIn)
 		k.mu.Unlock()
 		k.retire(key)
+		return
+	}
+	// The client's own compaction (#1843): its prefix is the whole old history plus the summarize turn, and
+	// the next request starts from the client's short summary. Nothing will read this prefix again, so a ping
+	// would pay for nothing. Do not track it, and drop the thread's older target: that one covers the old
+	// history, which is dead too. Only this thread's key is touched, so a subagent's request never drops the
+	// main thread's target. A failed compaction (non-2xx) returned above, before this point: it records
+	// nothing, as any failed request.
+	//
+	// The gate sits AFTER the consent check on purpose. A request the consent check refuses already retired
+	// the thread's entry and returned, and it grows no per-thread state. So a tenant that is not opted in
+	// grows no turn count here, and compactionSkipped counts only compactions of a thread the keeper could
+	// have pinged (a schedule on, or the Ping button's hold).
+	if r.Compaction {
+		k.mu.Lock()
+		k.retireLocked(key)
+		// The turn count still grows, so the next request is not "the first". The same bound as the tracked path.
+		k.turns[key]++
+		k.trimTurnKeysLocked(key)
+		if pol.ManualHold {
+			k.setReasonLocked(r.Key, ReasonNoEntry)
+		}
+		k.mu.Unlock()
+		k.compactionSkipped.Add(1)
 		return
 	}
 	refuse := func(reason string) {
@@ -1159,34 +1168,11 @@ func (k *Keeper) Record(r Record) {
 	k.toolSeen[key] = seen
 	e.noTool = guard && !seen
 	// A write bills a tier; a read-only turn bills none and leaves the remembered one alone.
+	// Bound the per-thread maps first, keeping this thread (its tier below is set after the trim).
+	k.trimTurnKeysLocked(key)
 	if usageOK && (u.CacheWrite > 0 || ttl1h) {
 		k.tier1h[key] = ttl1h
 		k.headTok[key] = head
-	}
-	if len(k.turns) > MaxTurnKeys {
-		// Reset both, keeping the current thread: dropping its tier here would send its next
-		// read-only turn back to the 5-minute schedule.
-		k.turns = map[string]int{key: k.turns[key]}
-		k.tier1h = map[string]bool{}
-		k.headTok = map[string]int64{}
-		k.toolSeen = map[string]bool{key: seen}
-		// Keep the step of every thread that still holds a live entry, and of this one: a live
-		// thread that lost its step would send its next ping at step 0, the same bytes as a ping 1
-		// it may have just sent (#712 review). k.live is bounded, so this stays bounded too.
-		old := k.lastVary
-		k.lastVary = make(map[string]int, len(k.live)+1)
-		for id := range k.live {
-			if v, ok := old[id]; ok {
-				k.lastVary[id] = v
-			}
-		}
-		if v, ok := old[key]; ok {
-			k.lastVary[key] = v
-		}
-		if usageOK && (u.CacheWrite > 0 || ttl1h) {
-			k.tier1h[key] = ttl1h
-			k.headTok[key] = head
-		}
 	}
 	// Drop any previous entry either way: it is stale now, and if the gate refuses this request
 	// its body and credential must not be left behind.
@@ -1436,6 +1422,40 @@ func (k *Keeper) expectedRefreshSavingUSD(model, endpoint string, prefix int64, 
 		return 0
 	}
 	return float64(tailTokens) * price.CacheWrite
+}
+
+// trimTurnKeysLocked keeps the per-thread maps (turns, tier1h, headTok, toolSeen, lastVary) bounded. When turns
+// holds more than MaxTurnKeys keys it resets them, keeping the turn count, the tool-seen flag and the vary step of
+// key. Every writer of turns calls it right after the write: the tracked path and the compaction gate (#1843).
+// k.mu must be held. The caller sets key's tier after the call, because the reset drops it.
+func (k *Keeper) trimTurnKeysLocked(key string) {
+	if len(k.turns) <= MaxTurnKeys {
+		return
+	}
+	// Reset all of them, keeping the current thread: dropping its tier here would send its next
+	// read-only turn back to the 5-minute schedule.
+	turn := k.turns[key]
+	seen, hadSeen := k.toolSeen[key]
+	k.turns = map[string]int{key: turn}
+	k.tier1h = map[string]bool{}
+	k.headTok = map[string]int64{}
+	k.toolSeen = map[string]bool{}
+	if hadSeen {
+		k.toolSeen[key] = seen
+	}
+	// Keep the step of every thread that still holds a live entry, and of this one: a live
+	// thread that lost its step would send its next ping at step 0, the same bytes as a ping 1
+	// it may have just sent (#712 review). k.live is bounded, so this stays bounded too.
+	old := k.lastVary
+	k.lastVary = make(map[string]int, len(k.live)+1)
+	for id := range k.live {
+		if v, ok := old[id]; ok {
+			k.lastVary[id] = v
+		}
+	}
+	if v, ok := old[key]; ok {
+		k.lastVary[key] = v
+	}
 }
 
 // retire releases one session's held material now: zeroized, deadline cancelled, entry gone.
@@ -2196,7 +2216,8 @@ type Stats struct {
 	Live    int   `json:"live_sessions"`
 	Pings   int64 `json:"pings"`
 	Skipped int64 `json:"skipped"`
-	// CompactionSkipped counts client compaction requests the keeper did not track as a ping target (#1843).
+	// CompactionSkipped counts accepted client compactions of a pingable thread that the keeper did not track as a
+	// ping target (#1843). Not counted: a tenant with the keep-alive off and no Ping-button hold.
 	CompactionSkipped int64 `json:"compaction_skipped"`
 	Failed            int64 `json:"failed"`
 	// TimedOut is the part of Failed that ran to pingTimeout (#754). Unlike a fast failure, such a
