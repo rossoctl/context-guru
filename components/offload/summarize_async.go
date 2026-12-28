@@ -548,22 +548,35 @@ func reasonOf(trigger string, o callOrigin) string {
 }
 
 // maxOverflowRows bounds the overflow rows a full list may add (mergeOverflow): one for each component,
-// model and reason, up to this many. So a session's record holds at most maxDeferredCallDetails +
-// maxOverflowRows rows.
+// model, reason and booking marks, up to this many, plus at most one more row for each set of booking marks
+// that has no row yet (bookingMarkSets). So a session's record holds at most maxDeferredCallDetails +
+// maxOverflowRows + bookingMarkSets rows.
 const maxOverflowRows = 4
 
-// mergeOverflow adds detail to calls, whose first maxDeferredCallDetails rows are full: into the overflow
-// row of the same component, model and reason, else into a new overflow row while there are fewer than
-// maxOverflowRows, else into the last overflow row. That last-resort merge keeps the row's first component,
-// model and reason, so the merged tokens can be priced at the wrong model and counted for the wrong component
-// in a per-component query; its tokens are all there. It happens only past maxDeferredCallDetails +
-// maxOverflowRows late calls of different kinds in one window.
+// bookingMarkSets is the number of different (EventSent, SpendBooked) pairs a row can have.
+const bookingMarkSets = 4
+
+// mergeOverflow adds detail to calls, whose first maxDeferredCallDetails rows are full:
+//
+//  1. into the overflow row of the same component, model, reason and booking marks;
+//  2. else into a new overflow row, while there are fewer than maxOverflowRows;
+//  3. else into the last overflow row with the same booking marks (the last-resort merge);
+//  4. else into a new overflow row: no row has these marks yet (at most bookingMarkSets such rows).
+//
+// A merge never mixes booking marks: a row's EventSent and SpendBooked say what a host's hook booked for every
+// call in it, so a call that no hook booked never merges into a row whose event or spend was booked (its
+// event or spend would then be skipped at the next request, #1870 round 2). The last-resort merge keeps the
+// row's first component, model and reason, so the merged tokens can be priced at the wrong model and counted
+// for the wrong component in a per-component query; its tokens are all there. It happens only past
+// maxDeferredCallDetails + maxOverflowRows late calls of different kinds in one window.
 func mergeOverflow(calls []deferredCall, detail deferredCall) []deferredCall {
 	over := calls[maxDeferredCallDetails:]
+	sameMarks := func(o deferredCall) bool {
+		return o.EventSent == detail.EventSent && o.SpendBooked == detail.SpendBooked
+	}
 	for i := range over {
 		o := &over[i]
-		if o.Component == detail.Component && o.Model == detail.Model && o.Reason == detail.Reason &&
-			o.EventSent == detail.EventSent && o.SpendBooked == detail.SpendBooked {
+		if o.Component == detail.Component && o.Model == detail.Model && o.Reason == detail.Reason && sameMarks(*o) {
 			addOverflow(o, detail)
 			return calls
 		}
@@ -572,8 +585,14 @@ func mergeOverflow(calls []deferredCall, detail deferredCall) []deferredCall {
 		detail.Overflow = 1
 		return append(calls, detail)
 	}
-	addOverflow(&calls[len(calls)-1], detail)
-	return calls
+	for i := len(over) - 1; i >= 0; i-- {
+		if sameMarks(over[i]) {
+			addOverflow(&over[i], detail)
+			return calls
+		}
+	}
+	detail.Overflow = 1
+	return append(calls, detail)
 }
 
 // addOverflow merges the tokens and the latency of detail into the overflow row o.

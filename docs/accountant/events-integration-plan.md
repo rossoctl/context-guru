@@ -422,7 +422,7 @@ proxy does. It books none at its own transport.
      off.
    - `LateCallIn.ThreadOf` maps the engine's thread id to the host's, for a host whose ids differ.
 5. **No call is lost to the detail cap.** Past 4 rows, a session's deferred record merges each further
-   billed call into an overflow row (at most 4 more rows), so every billed token reaches a `ModelCall`.
+   billed call into an overflow row (at most 4 more rows, plus one for each set of booking marks that has none yet; a row never mixes booking marks), so every billed token reaches a `ModelCall`.
    `ModelCall.Merged` is the number of calls in an overflow row.
 
 Known gaps:

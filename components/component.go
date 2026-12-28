@@ -1158,8 +1158,9 @@ type ModelCall struct {
 	// already booked its spend (CallBooking.Spend): accrec.LateSpendOps skips it. A call with both marks is on
 	// the report for the dashboard's rows only.
 	EventSent, SpendBooked bool
-	// Merged is the number of calls merged into this row when the session's deferred record was full (an
-	// overflow row), 0 for a row of one call. A merged row's tokens are those of every merged call.
+	// Merged is the number of calls in an overflow row (a row the session's deferred record made when it was
+	// full): 0 for a normal row; an overflow row counts every call it holds, also when it holds one. An overflow
+	// row's tokens are those of every call it holds.
 	Merged int
 	// GateReason is what the economic gate concluded, including when it was overridden — the
 	// counterfactual an operator needs to see after choosing to override it.

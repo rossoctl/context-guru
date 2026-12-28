@@ -257,3 +257,46 @@ func TestAnOverflowRowReportsItsMergedCount(t *testing.T) {
 		t.Errorf("merged counts = %d (last row %d), want 3 on the overflow row", merged, last.Merged)
 	}
 }
+
+// A last-resort merge never mixes booking marks (#1870 round 2): with every overflow row EventSent, a call that
+// no hook booked (observe mode's off-path run) gets a row of its own, so its event is still sent at the next
+// request. The rows stay bounded.
+func TestTheLastResortMergeKeepsBookingMarksApart(t *testing.T) {
+	calls := make([]deferredCall, maxDeferredCallDetails)
+	for i := 0; i < maxOverflowRows+3; i++ {
+		calls = mergeOverflow(calls, deferredCall{ID: fmt.Sprintf("s-%d", i), Component: fmt.Sprintf("c%d", i), Model: "m", In: 1, EventSent: true})
+	}
+	if len(calls) != maxDeferredCallDetails+maxOverflowRows {
+		t.Fatalf("rows = %d, want %d", len(calls), maxDeferredCallDetails+maxOverflowRows)
+	}
+	calls = mergeOverflow(calls, deferredCall{ID: "plain", Component: "other", Model: "m", In: 7})
+	calls = mergeOverflow(calls, deferredCall{ID: "plain-2", Component: "other-2", Model: "m", In: 5})
+	if len(calls) != maxDeferredCallDetails+maxOverflowRows+1 {
+		t.Fatalf("rows = %d, want one more row for the unmarked calls", len(calls))
+	}
+	for _, c := range calls[maxDeferredCallDetails : len(calls)-1] {
+		if !c.EventSent {
+			t.Errorf("an unmarked call merged into marked row %+v", c)
+		}
+	}
+	plain := calls[len(calls)-1]
+	if plain.EventSent || plain.SpendBooked || plain.In != 12 || plain.Overflow != 2 {
+		t.Errorf("the unmarked row = %+v, want both unmarked calls (12 tokens, 2 calls)", plain)
+	}
+	// The next request still sends the unmarked row's event, and skips the marked rows.
+	rows := calls[maxDeferredCallDetails:]
+	for i := range rows {
+		rows[i].Reason = components.ReasonDeferred
+	}
+	if evs := accrec.LateCalls(callsOfRecord(deferredUsage{Calls: rows}, nil), accrec.LateCallIn{}); len(evs) != 1 || evs[0].ID != "plain" {
+		t.Errorf("events = %+v, want the unmarked row only", evs)
+	}
+	// Every mark set gets at most one extra row.
+	for i, m := range []deferredCall{{SpendBooked: true}, {EventSent: true, SpendBooked: true}, {SpendBooked: true}} {
+		m.ID, m.Component, m.In = fmt.Sprintf("x-%d", i), fmt.Sprintf("x%d", i), 1
+		calls = mergeOverflow(calls, m)
+	}
+	if max := maxDeferredCallDetails + maxOverflowRows + bookingMarkSets; len(calls) > max {
+		t.Errorf("rows = %d, over the bound %d", len(calls), max)
+	}
+}
