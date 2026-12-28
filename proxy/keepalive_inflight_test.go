@@ -568,7 +568,8 @@ func sweepAfter(k *keeper, clock *testClock, d time.Duration) {
 // holds. The keeper records a turn after the response reaches the client, and only then closes the
 // thread's open-request count. A sweep in that gap skips the thread and nothing sweeps again, so
 // one sweep can be lost. The instant is fixed, so a repeat never makes a second ping due: a ping
-// moves the entry's start to that instant, and the next ping is Idle later.
+// moves the entry's start to that instant, and the next ping is Idle later. The one exception is the
+// keeper's own retry after a failed send (giveBackFailedPing).
 func sweepUntil(t *testing.T, k *keeper, clock *testClock, d time.Duration, what string, done func() bool) {
 	t.Helper()
 	now := anchorClock(clock, d)
