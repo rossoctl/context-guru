@@ -1609,6 +1609,7 @@ func (k *Keeper) Sweep(now time.Time) int {
 	}
 	k.mu.Lock()
 	var due []pingJob
+	var refused []pingRefusal
 	for key, e := range k.live {
 		// EAGER release of a span that can do nothing more, so material goes as soon as it is
 		// useless rather than at the outer deadline. The GUARANTEE is kaEntry.timer, which fires
@@ -1630,9 +1631,9 @@ func (k *Keeper) Sweep(now time.Time) int {
 		if e.extraWaiting() && e.pingable() && k.inflight[key] == 0 && k.extraReadyLocked(e, now) {
 			// The same re-check a planned ping gets below: the extra slot waits a full Idle after the last
 			// ping, and a breaker can trip or a credential be marked dead in that time. Nothing is sent.
-			if k.routeIsTrippedLocked(routeKey(e.tenant, e.endpoint, e.route, e.model), now) ||
-				k.credIsDeadLocked(e.tenant, e.cred, e.model, now) {
+			if reason := k.dueRefusalLocked(e, now); reason != "" {
 				e.stopped = true
+				refused = append(refused, refusalOf(e, e.pings+1, reason, now))
 				continue
 			}
 			// The extra request (extraDue): sent from the held copy, before any release. It is not a ping:
@@ -1662,9 +1663,9 @@ func (k *Keeper) Sweep(now time.Time) int {
 		// The route breaker and the dead-credential mark can trip or land WHILE an entry is
 		// sitting idle waiting for its next ping, not only at Record time — so this is
 		// checked again here, right before a ping would be sent.
-		if k.routeIsTrippedLocked(routeKey(e.tenant, e.endpoint, e.route, e.model), now) ||
-			k.credIsDeadLocked(e.tenant, e.cred, e.model, now) {
+		if reason := k.dueRefusalLocked(e, now); reason != "" {
 			e.stopped = true
+			refused = append(refused, refusalOf(e, e.pings+1, reason, now))
 			continue
 		}
 		// Everything the ping needs, taken HERE under the lock. Nothing outside it may read the
@@ -1693,11 +1694,66 @@ func (k *Keeper) Sweep(now time.Time) int {
 	}
 	k.mu.Unlock()
 
+	for _, r := range refused {
+		reportRefused(r.emitter, r.report) // outside the lock: a sink may be slow
+	}
 	for _, j := range due {
 		j := j
 		k.o.Go(func() { k.fire(j) })
 	}
 	return len(due)
+}
+
+// Refuse reasons of a due ping that the keeper does not send. The values are the accountant events list
+// (docs/events/events.md §6.10, cg.ping.refuse_reason); a value outside it reads as "other" there.
+const (
+	RefuseRouteBreaker   = "route_breaker"   // the route failed too often in a row (the breaker tripped)
+	RefuseDeadCredential = "dead_credential" // the provider refused this credential
+	RefuseOther          = "other"           // no free slot under the tenant's limits, or no ping body could be built
+)
+
+// pingRefusal is one due ping the keeper refused, with the sink to report it to.
+type pingRefusal struct {
+	emitter components.Emitter
+	report  components.KeepAliveReport
+}
+
+// dueRefusalLocked is why a due ping of e must not be sent, or "" to send it: the route breaker tripped, or
+// the credential is dead. Both can land while the entry waits for its next ping. k.mu must be held.
+func (k *Keeper) dueRefusalLocked(e *kaEntry, now time.Time) string {
+	switch {
+	case k.routeIsTrippedLocked(routeKey(e.tenant, e.endpoint, e.route, e.model), now):
+		return RefuseRouteBreaker
+	case k.credIsDeadLocked(e.tenant, e.cred, e.model, now):
+		return RefuseDeadCredential
+	}
+	return ""
+}
+
+// refusalOf is the report of a due ping of e that the keeper refused: ping is its index in the window. e is
+// read under k.mu.
+func refusalOf(e *kaEntry, ping int, reason string, now time.Time) pingRefusal {
+	return pingRefusal{emitter: e.emitter, report: components.KeepAliveReport{
+		Tenant: e.tenant, Session: e.session, Thread: e.thread, Model: e.model, Provider: string(e.provider),
+		Route: e.route, Pings: ping, TS: now.UnixMilli(), Preset: e.preset, Agent: e.agentLabel(), Strategy: e.tag,
+		Window: e.gapStart, RefuseReason: reason,
+	}}
+}
+
+// refuseJob reports a ping job that fire refused before it sent anything.
+func (k *Keeper) refuseJob(j pingJob, reason string) {
+	k.mu.Lock()
+	r := refusalOf(j.e, j.ping, reason, k.now())
+	k.mu.Unlock()
+	reportRefused(j.emitter, r.report)
+}
+
+// reportRefused sends a refused ping to the sink, when the sink records refusals
+// (components.KeepAliveRefusalEmitter). A sink that counts pings never sees it.
+func reportRefused(em components.Emitter, r components.KeepAliveReport) {
+	if ka, ok := em.(components.KeepAliveRefusalEmitter); ok {
+		ka.KeepAliveRefused(r)
+	}
 }
 
 // pingJob is one ping's material, copied out of the entry under the keeper's lock. It exists
@@ -1780,6 +1836,7 @@ func (k *Keeper) fire(j pingJob) {
 	release, err := k.spare(j.key.Tenant)
 	if err != nil {
 		k.skipped.Add(1)
+		k.refuseJob(j, RefuseOther)
 		return
 	}
 
@@ -1814,6 +1871,7 @@ func (k *Keeper) fire(j pingJob) {
 	release, err = k.spare(j.key.Tenant)
 	if err != nil {
 		k.skipped.Add(1)
+		k.refuseJob(j, RefuseOther)
 		return
 	}
 	defer release()
@@ -1825,6 +1883,7 @@ func (k *Keeper) fire(j pingJob) {
 	if !ok {
 		k.markStopped(j.e)
 		k.skipped.Add(1)
+		k.refuseJob(j, RefuseOther)
 		return
 	}
 	j.sentOneHour = apply.AllBreakpointsAskExtendedTTL(body)

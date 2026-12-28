@@ -418,6 +418,9 @@ keepalive	ReasonStopped	2	untyped string	"stopped"
 keepalive	ReasonTooLarge	2	untyped string	"too large"
 keepalive	ReasonUnavailable	2	untyped string	"unavailable"
 keepalive	ReasonUnsupported	2	untyped string	"unsupported"
+keepalive	RefuseDeadCredential	2	untyped string	"dead_credential"
+keepalive	RefuseOther	2	untyped string	"other"
+keepalive	RefuseRouteBreaker	2	untyped string	"route_breaker"
 keepalive	VerdictNotWorth	3	github.com/rossoctl/context-guru/keepalive.Verdict	2
 keepalive	VerdictOK	3	github.com/rossoctl/context-guru/keepalive.Verdict	0
 keepalive	VerdictOverCap	3	github.com/rossoctl/context-guru/keepalive.Verdict	1

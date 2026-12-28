@@ -41,3 +41,12 @@ func (s *eventsKeepAliveSink) KeepAlivePing(r components.KeepAliveReport) {
 	}()
 	em.Ping(accrec.BuildPing(r))
 }
+
+// KeepAliveRefused emits a ping the keeper decided not to send (components.KeepAliveRefusalEmitter): one
+// record with outcome "refused" and its reason (accrec.PingFields). Nil-safe and fail-open, as KeepAlivePing.
+func (s *eventsKeepAliveSink) KeepAliveRefused(r components.KeepAliveReport) {
+	if r.RefuseReason == "" {
+		return
+	}
+	s.KeepAlivePing(r)
+}

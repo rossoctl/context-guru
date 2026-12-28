@@ -45,6 +45,9 @@ type Config struct {
 	// PrefixAtMessages turns on events.WithPrefixAtMessages (accountant#243): one keyed hash plus
 	// a cumulative byte count per message position, on the forwarded body only. Off by default.
 	PrefixAtMessages bool
+	// KeepAliveCalls turns on events.WithKeepAliveCalls (§6.15): a keep-alive goes out as an
+	// accountant.call with reason keepalive, not as the deprecated accountant.ping. Off by default.
+	KeepAliveCalls bool
 
 	// InstanceID is the persisted service.instance.id (32 hex digits). It is the SAME id the metrics
 	// push keeps (proxyapp/metricspush.MachineID): one process has one instance id, so the caller
@@ -131,6 +134,9 @@ func Start(ctx context.Context, cfg Config) (*events.Emitter, Shutdown, error) {
 	opts := []events.Option{events.WithNames(names)}
 	if cfg.PrefixAtMessages {
 		opts = append(opts, events.WithPrefixAtMessages())
+	}
+	if cfg.KeepAliveCalls {
+		opts = append(opts, events.WithKeepAliveCalls())
 	}
 	emitter, err := events.New(logger, hasher, producer, opts...)
 	if err != nil {

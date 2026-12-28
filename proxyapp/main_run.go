@@ -778,6 +778,7 @@ func Main(hooks Hooks) {
 		HashKeyFile:      cfg.Events.HashKeyFile,
 		HashKeyID:        cfg.Events.HashKeyID,
 		PrefixAtMessages: cfg.Events.PrefixAtMessages,
+		KeepAliveCalls:   cfg.Events.KeepAliveCalls,
 		InstanceID:       eventsInstanceIDValue,
 		Kind:             "context-guru",
 		Version:          buildinfo.Version,

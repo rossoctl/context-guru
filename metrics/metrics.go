@@ -61,6 +61,16 @@ func (t Tee) KeepAlivePing(r components.KeepAliveReport) {
 	}
 }
 
+// KeepAliveRefused forwards to whichever tee'd emitters implement components.KeepAliveRefusalEmitter, as
+// KeepAlivePing does for pings.
+func (t Tee) KeepAliveRefused(r components.KeepAliveReport) {
+	for _, e := range t {
+		if ka, ok := e.(components.KeepAliveRefusalEmitter); ok {
+			ka.KeepAliveRefused(r)
+		}
+	}
+}
+
 // Slog logs each component and run with context_engineering.* keys.
 //
 // At DEBUG, not INFO. These are per-component records — several per request — so at
