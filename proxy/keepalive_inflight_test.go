@@ -117,7 +117,9 @@ func TestASlowSubagentRequestDoesNotDelayTheMainThreadsPing(t *testing.T) {
 	case <-time.After(30 * time.Second): //timing:ok safety bound on a channel, not a delay
 		t.Fatal("the slow request never arrived")
 	}
-	sweepAfter(h.keeper, clock, 61*time.Second) // the main thread is due; the subagent's call is still open
+	// The main thread is due; the subagent's call is still open. The main thread's own record may not be
+	// closed yet, so the sweep repeats until its ping is counted.
+	sweepUntil(t, h.keeper, clock, 61*time.Second, "the main thread's ping", func() bool { return pings.Load() >= 1 })
 	if n := pings.Load(); n != 1 {
 		t.Errorf("%d main-thread pings while a subagent request was in flight, want 1 (on time)", n)
 	}
@@ -542,15 +544,37 @@ func TestA403BlocksTheKeyOnThatModelOnly(t *testing.T) {
 	}
 }
 
-// sweepAfter sweeps d after the real "now". A keeper that serves real HTTP stamps each entry with
-// the real time, but the test clock was anchored at the start of the test. Sweeping at
-// clock+d makes the ping due only if the setup took less than d minus Idle of real time, and a
-// loaded box breaks that. So it re-anchors the test clock to the real time first (never back).
-func sweepAfter(k *keeper, clock *testClock, d time.Duration) {
+// anchorClock re-anchors the test clock to the real time (never back) and advances it by d. A
+// keeper that serves real HTTP stamps each entry with the real time, but the test clock was
+// anchored at the start of the test. Sweeping at clock+d makes the ping due only if the setup took
+// less than d minus Idle of real time, and a loaded box breaks that.
+func anchorClock(clock *testClock, d time.Duration) time.Time {
 	clock.mu.Lock()
 	if now := time.Now(); now.After(clock.at) {
 		clock.at = now
 	}
 	clock.mu.Unlock()
-	k.Sweep(clock.advance(d))
+	return clock.advance(d)
+}
+
+// sweepAfter sweeps d after the real "now", once. Use it only when the keeper has nothing open: a
+// sweep skips a thread whose request is still open, and a lost sweep is not repeated. After a real
+// request through the proxy, use sweepUntil.
+func sweepAfter(k *keeper, clock *testClock, d time.Duration) {
+	k.Sweep(anchorClock(clock, d))
+}
+
+// sweepUntil sweeps d after the real "now" and repeats the sweep at that same instant until done
+// holds. The keeper records a turn after the response reaches the client, and only then closes the
+// thread's open-request count. A sweep in that gap skips the thread and nothing sweeps again, so
+// one sweep can be lost. The instant is fixed, so a repeat never makes a second ping due: a ping
+// moves the entry's start to that instant, and the next ping is Idle later. The one exception is the
+// keeper's own retry after a failed send (giveBackFailedPing).
+func sweepUntil(t *testing.T, k *keeper, clock *testClock, d time.Duration, what string, done func() bool) {
+	t.Helper()
+	now := anchorClock(clock, d)
+	testutil.WaitForState(t, what, func() bool {
+		k.Sweep(now)
+		return done()
+	}, func() string { return fmt.Sprintf("%+v", k.Stats()) })
 }

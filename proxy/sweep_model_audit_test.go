@@ -167,6 +167,8 @@ func TestEveryCallAfterASweepOnlyProxyOnANonClaudeModelCarriesTheRequestsModel(t
 	for i := 0; i < 20; i++ { // the real ticker's 2 s steps, over the 40 s the test used to sleep
 		sweepAfter(h.keeper, clock, 2*time.Second)
 	}
+	// All 20 sweeps can run before the last record closes, and each skips the open thread. Repeat the last one.
+	sweepUntil(t, h.keeper, clock, 0, "a ping upstream", func() bool { mu.Lock(); defer mu.Unlock(); return len(seen) >= 5 })
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -270,6 +272,9 @@ func TestANonClaudeModelOnARelayIsNotPingedUnlessNamed(t *testing.T) {
 	for i := 0; i < 20; i++ { // the real ticker's 2 s steps, over 40 s
 		sweepAfter(h.keeper, clock, 2*time.Second)
 	}
+	// The glm thread is never pinged, so a counted ping is the Claude marker's. Wait for it: a sweep lost to
+	// the marker's open record would leave the check below with no ping to compare against.
+	sweepUntil(t, h.keeper, clock, 0, "the Claude marker's ping", func() bool { return h.keeper.Stats().Pings >= 1 })
 	mu.Lock()
 	defer mu.Unlock()
 	if calls != turns {

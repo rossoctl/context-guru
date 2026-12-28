@@ -138,6 +138,9 @@ func TestEarlyScanPlansABackgroundTurnAtResponseTime(t *testing.T) {
 	scanPost(t, srv) // request 1: a tool call
 	scanPost(t, srv) // request 2: end_turn after a background start
 	k := h.keeper.Keeper
+	// The keeper records each turn in serve's defer, after the response reaches the client.
+	testutil.WaitForState(t, "the keeper holds the background turn", func() bool { return k.Stats().Live >= 1 },
+		func() string { return fmt.Sprintf("%+v", k.Stats()) })
 	if h.scan.used.Load() == 0 {
 		t.Fatalf("scan counters used=%d notReady=%d unknown=%d: the keeper never used the scan",
 			h.scan.used.Load(), h.scan.notReady.Load(), h.scan.unknown.Load())

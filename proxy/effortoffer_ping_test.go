@@ -95,8 +95,7 @@ func TestKeepAlivePingCarriesTheEffortMarkerAndItsBeta(t *testing.T) {
 	post("fix the bug", "Switch to low effort? Reply yes or no. [cg:effort-offer=low]", "yes")
 	settled("the second turn is held", func(st KeepAliveStats) bool { return st.Live >= 1 })
 
-	sweepAfter(h.keeper, clock, 61*time.Second)
-	waitPings(t, h.keeper, 1)
+	sweepUntil(t, h.keeper, clock, 61*time.Second, "1 pings", func() bool { return h.keeper.Stats().Pings >= 1 })
 	mu.Lock()
 	defer mu.Unlock()
 	if len(pings) != 1 {
