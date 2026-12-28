@@ -23,6 +23,19 @@
 name: events-collector
 
 services:
+  # One-shot: chowns the queue volume to the collector image's own uid (10001) before
+  # otel-collector starts. The collector image is FROM scratch with nothing at
+  # /var/lib/otelcol, so Docker creates the fresh named volume root-owned; the collector does
+  # not run as root (see otel-collector's own default user), so file_storage/events_queue
+  # (otel-collector.yml) could not open its file there without this (context-guru#1854 item 7).
+  otel-collector-queue-init:
+    image: ${BUSYBOX_IMAGE:-busybox:1.37}
+    user: "0:0"
+    command: ["chown", "-R", "10001:10001", "/var/lib/otelcol/file_storage"]
+    volumes:
+      - otel-collector-queue:/var/lib/otelcol/file_storage
+    restart: "no"
+
   otel-collector:
     image: ${OTELCOL_IMAGE:-otel/opentelemetry-collector-contrib:0.165.0}
     command: ["--config=/etc/otelcol/config.yml"]
@@ -33,7 +46,11 @@ services:
       - otel-collector-queue:/var/lib/otelcol/file_storage
     ports:
       - "127.0.0.1:4320:4320"   # both hosts (Cortex, context-guru) push here
-    depends_on: [clickhouse]
+    depends_on:
+      clickhouse:
+        condition: service_started
+      otel-collector-queue-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   grafana:

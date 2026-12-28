@@ -146,7 +146,11 @@ see "Sizing for a small pod", below):
      --from-file=deploy/events-collector/clickhouse-config/small-pod-profile.xml
    ```
 
-2. Mount it in the `clickhouse` container. Each file goes to its own folder, so use `subPath`:
+2. Mount it in the `clickhouse` container. Each file goes to its own folder, so use `subPath`.
+   **The 4 `add` ops below are for a fresh Deployment with no `clickhouse-config` mounts yet.**
+   On a Deployment that already has `system-logs.xml`/`no-query-profiler.xml` mounted (#1853),
+   drop those two ops and keep only the `small-pod.xml`/`small-pod-profile.xml` ones -- `add` on
+   an index that already exists fails:
 
    ```
    oc -n <ns> patch deployment events-clickhouse --type=json -p '[
@@ -192,10 +196,18 @@ pod instead of the image's node-sized defaults (context-guru#1854 item 5):
 |---|---|---|---|
 | `background_pool_size` | 4 | 16 | Sized for a multi-core bare-metal node, not a pod's CPU share. |
 | `max_threads` (`users.d`, `default` profile) | 4 | `auto(N)` | `auto(N)` reads the NODE's core count, not the pod's CPU request/limit. |
-| `max_memory_usage` (`users.d`, `default` profile) | 1 GiB | unbounded | Caps one query instead of letting it alone push the server to its pod memory limit -- the failure mode #1853 and these two files both guard against. |
+| `max_memory_usage` (`users.d`, `default` profile) | 1 GiB | unbounded | Caps one query instead of letting it alone push the server to its pod memory limit -- the failure mode #1853 and this file both guard against. |
 
 `compose.yaml` and `install.sh` mount both files the same way as `system-logs.xml` and
 `no-query-profiler.xml` (see "OpenShift", above, for the ConfigMap/patch pattern).
+
+**A later profile wins on a setting both set.** `max_threads` reaches every account (none of
+`clickhouse/007_access.sql`'s three profiles set it), but `max_memory_usage` reaches only an
+account with no profile of its own (`default`, `events_collector`): `events_researcher_profile`,
+`events_grafana_profile` and `events_download_profile` each already set their own
+`max_memory_usage` (4 GiB) and keep it. A researcher, Grafana or download query can still take up
+to 4 GiB on this small pod. Lowering those three profiles too is a behavior change for researcher
+accounts and needs a human developer's yes first (see RELEASING.md); not done in this PR.
 
 **Not done here:** the pod's own memory request/limit (making the pod QoS `Guaranteed` by
 setting the request equal to the limit). That is a Kubernetes/OpenShift pod spec field, and the
@@ -456,7 +468,7 @@ belt-and-braces against the same class of bug either guard alone would catch.
 | Event | Effect |
 |---|---|
 | Collector down for a while | A host's own export queue is in-memory only (events.md §9, non-goal 4: no disk spool). An export that fails while the collector is down is lost; `producer.seq` surfaces the resulting gap (see the `gaps` view) so a researcher can see it happened, rather than silently undercounting. |
-| ClickHouse down for a while | The collector's own retry (`retry_on_failure` in `otel-collector.yml`) retries for up to 1h (`max_elapsed_time`), queued on disk (`sending_queue`'s `file_storage/events_queue`, context-guru#1854 item 7) so queued batches also survive the collector itself restarting during the outage; an outage longer than 1h still loses whatever didn't fit in that window. |
+| ClickHouse down for a while | The collector's own retry (`retry_on_failure` in `otel-collector.yml`) retries for up to 1h (`max_elapsed_time`), queued on disk (`sending_queue`'s `file_storage/events_queue`, context-guru#1854 item 7) so queued batches also survive the collector itself restarting during the outage; an outage longer than min(1h, the time to fill the queue's 1000-batch capacity, `sending_queue`'s own `queue_size` default) still loses whatever didn't fit. |
 | A host restarts mid-session | `producer.run_id` changes; `producer.seq` restarts at 0 for the new run. No event is corrupted, but a researcher correlating across the restart needs both run ids. |
 | An `event_id` is older than `otel_logs`' 7-day TTL | The download link gives a 404. The event's typed columns are still in the 4 typed tables (180-day default) and the curated views -- only the raw, full-attribute download is gone. |
 

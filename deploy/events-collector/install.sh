@@ -166,9 +166,10 @@ cmd_install() {
   install -d -m0755 -o 472 -g 0 "$STATE/grafana"
   # The collector's disk-backed sending_queue (otel-collector.yml's file_storage/events_queue):
   # queued batches survive ec-collector restarting while ClickHouse is down (context-guru#1854
-  # item 7), not just a live retry loop. The collector image's own entrypoint runs as root here
-  # (same as the other two dirs), so no fixed uid needed.
-  install -d -m0755 "$STATE/collector-queue"
+  # item 7), not just a live retry loop. Like the collector's own image, which runs as
+  # $COLLECTOR_UID (see create_collector_account, below), not root: the bbolt file the extension
+  # opens here needs that uid to own the directory, or the collector fails to start.
+  install -d -m0755 -o "$COLLECTOR_UID" -g "$COLLECTOR_UID" "$STATE/collector-queue"
   ok "$STATE/clickhouse, $STATE/grafana, $STATE/collector-queue"
 
   say "Network"
