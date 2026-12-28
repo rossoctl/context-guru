@@ -120,7 +120,7 @@ were kept only in `otel_logs`, for 7 days. Now `request_events` keeps them for i
 The migration also adds the `prefix_at_messages` column (#1842) to a running server. All the
 fields are positions, TTLs, keyed hashes, model ids and counts, and this row already describes each
 of them. `kind: metadata` and the `off`/`metadata_only`/`everything` lines above are unchanged.
-**decided-by not yet recorded.**
+Decided by: David Boaz, rossoctl/context-guru#1852 (2026-12-28).
 
 The `cg.ping.kind` fix (rossoctl/context-guru#1785, #1790, 2026-12-21): a behavior change for one
 edge case — a ping `cache_aware_summarizer`'s own committed call substituted for used to read as
