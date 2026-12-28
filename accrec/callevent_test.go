@@ -123,3 +123,36 @@ func TestErrorClassOf(t *testing.T) {
 		t.Errorf("type only = %+v", f)
 	}
 }
+
+// A late call that failed and billed nothing: one call event, outcome failed, no tokens and no cost
+// (owner decision on #1855). CallOps books no spend for it.
+func TestLateCallOfAFailedUnbilledCall(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		c         components.ModelCall
+		wantKind  string
+		wantClass string
+	}{
+		{"timeout", components.ModelCall{Failure: "upstream_timeout"}, "upstream_timeout", ""},
+		{"4xx", components.ModelCall{Status: 400, ProviderError: providerfacts.ProviderError{Type: "invalid_request_error", Class: "prompt_too_long", PromptTokens: 9, Limit: 8}}, "upstream_error", "prompt_too_long"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.c
+			c.ID, c.Component, c.Model, c.Reason = "f", "cache_aware_summarizer", "aws/claude-sonnet-5", components.ReasonDeferred
+			ev, ok := LateCall(c, LateCallIn{Pricer: costTable(t), ParentAt: time.Now()})
+			if !ok {
+				t.Fatal("want a call event")
+			}
+			f := ev.Host.Fields
+			if f.Outcome != "failed" || f.ErrorKind != tc.wantKind || ev.UsagePresent || f.Cost != nil || f.Currency != "" {
+				t.Errorf("fields = %+v, usage present %v", f, ev.UsagePresent)
+			}
+			if tc.wantClass == "" && f.Error != nil || tc.wantClass != "" && (f.Error == nil || f.Error.Class != tc.wantClass) {
+				t.Errorf("error = %+v, want class %q", f.Error, tc.wantClass)
+			}
+			if ops, _, _ := CallOps([]components.ModelCall{c}, costTable(t), time.Now()); len(ops) != 0 {
+				t.Errorf("ops = %+v, want none", ops)
+			}
+		})
+	}
+}

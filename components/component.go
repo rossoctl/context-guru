@@ -1165,6 +1165,15 @@ type ModelCall struct {
 	After     string
 }
 
+// FailedUnbilled says the call failed (a transport failure, or a status of 400 or above) and billed nothing:
+// all four token tiers and the output are 0. Such a call is on a report only so its accountant.call event
+// says it was sent and why it failed (#1844). A view of spend or of work done (the dashboard's call list, a
+// fresh-or-replay count) leaves it out, so it shows no row of zeros and changes no total or average.
+func (c ModelCall) FailedUnbilled() bool {
+	failed := c.Failure != "" || c.Status >= 400
+	return failed && c.PromptTokens == 0 && c.CompletionTokens == 0 && c.CacheRead == 0 && c.CacheWrite == 0
+}
+
 // Gate records that one candidate was declined by the named gate. Names are the
 // component's own vocabulary (e.g. "min_size", "no_filter_match", "marker_no_win");
 // keep them stable, they are read off /stats.

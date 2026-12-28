@@ -358,3 +358,47 @@ func TestDeferredRecordKeepsTheCallOutcome(t *testing.T) {
 		t.Errorf("call = %+v", c)
 	}
 }
+
+// A late call that failed and billed nothing writes its record (owner decision on #1855), so its call event
+// says it was sent and failed. A call that billed nothing and did not fail writes none, as before.
+func TestZeroUsageCallWritesARecordOnlyWhenItFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result cheapmodel.CallResult
+		want   bool
+	}{
+		{"timeout", cheapmodel.CallResult{Failure: "upstream_timeout"}, true},
+		{"4xx", cheapmodel.CallResult{Status: 400, Error: providerfacts.ProviderError{Type: "invalid_request_error", Class: "prompt_too_long", PromptTokens: 9, Limit: 8}}, true},
+		{"5xx", cheapmodel.CallResult{Status: 529}, true},
+		{"success", cheapmodel.CallResult{Status: 200}, false},
+		{"never sent", cheapmodel.CallResult{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := store.NewMemory(store.Options{MaxEntries: 50})
+			callCtx, callSink := cheapmodel.WithDetachedSink(context.Background())
+			if tc.result != (cheapmodel.CallResult{}) {
+				cheapmodel.NoteResultForTest(callCtx, time.UnixMilli(1_700_000_000_000), tc.result)
+			}
+			landed := deferUsageAs(callOrigin{RequestID: "r1"}, st, "s1", "cache_aware_summarizer", "prefix_ask", "turn", 7, callSink, false, "id-z")
+			if landed != tc.want {
+				t.Fatalf("landed = %v, want %v", landed, tc.want)
+			}
+			var rep components.Report
+			takeDeferredUsage(&components.Ctx{Ctx: context.Background(), Session: "s1", Store: st}, &rep)
+			if !tc.want {
+				if len(rep.Calls) != 0 {
+					t.Errorf("calls = %+v, want none", rep.Calls)
+				}
+				return
+			}
+			if len(rep.Calls) != 1 {
+				t.Fatalf("calls = %+v, want one", rep.Calls)
+			}
+			c := rep.Calls[0]
+			if c.ID != "id-z" || !c.FailedUnbilled() || c.Status != tc.result.Status || c.Failure != string(tc.result.Failure) ||
+				c.ProviderError != tc.result.Error || c.Reason != components.ReasonDeferred || c.ParentRequestID != "r1" {
+				t.Errorf("call = %+v", c)
+			}
+		})
+	}
+}

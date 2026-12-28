@@ -138,6 +138,7 @@ func TestCallOpsAndLateCallSplitTheCalls(t *testing.T) {
 		{ID: "retry", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonRetryAfterError},
 		{ID: "substitute", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonSubstitute},
 		{ID: "billed", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonSubstitute, BilledElsewhere: true},
+		{ID: "failed", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", Reason: components.ReasonDeferred, Status: 400},
 	}
 	ops, facts, parents := CallOps(calls, costTable(t), time.Now())
 	booked := map[string]bool{}

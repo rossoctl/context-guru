@@ -569,7 +569,7 @@ func deferDetailOnly(origin callOrigin, st store.Store, session, component, path
 // result goes to, sumCheckpoint.CallID) mints the id first and passes it.
 //
 // landed reports whether the call's detail row was written. It is false when there is nothing to record (no
-// store, no session, no sink, or a call that billed nothing) and when the session's detail list is full
+// store, no session, no sink, or a call that billed nothing and did not fail) and when the session's detail list is full
 // (maxDeferredCallDetails). Then no report will carry the id, so a caller must not name it elsewhere: a
 // checkpoint that named it would point at a call no record holds.
 func deferUsageAs(origin callOrigin, st store.Store, session, component, path, trigger string, latencyMs float64,
@@ -581,8 +581,17 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 	defer deferredUsageMu.Unlock()
 	calls, in, out := sink.Totals()
 	cw, cr := sink.CacheTotals()
+	res := sink.Result()
 	if calls == 0 || (in == 0 && out == 0 && cw == 0 && cr == 0) {
-		return false
+		// A call that billed nothing writes a row only when it FAILED (a transport failure, or a status of
+		// 400 or above): its accountant.call event is then the one record that the call was sent and why it
+		// failed (#1844, owner decision on #1855). Its tokens are all 0, so the ledger below adds nothing.
+		// A call that billed nothing and did not fail keeps no row, as before: it either never reached the
+		// provider (no prefix, a stale one, so no Result), or it answered with no usage at all, and a row of
+		// zeros for it would only add an empty line to the dashboard's call list.
+		if res.Failure == "" && res.Status < 400 {
+			return false
+		}
 	}
 	detail := deferredCall{Model: sink.Model(), In: int(in), Out: int(out), CacheWrite: int(cw), CacheRead: int(cr),
 		Component: component, Path: path, Trigger: trigger, LatencyMs: latencyMs, BilledElsewhere: billedElsewhere,
@@ -594,7 +603,6 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 	if t := sink.Start(); !t.IsZero() {
 		detail.StartMs = t.UnixMilli()
 	}
-	res := sink.Result()
 	detail.Status, detail.Failure = res.Status, string(res.Failure)
 	if res.Error != (providerfacts.ProviderError{}) {
 		pe := res.Error
