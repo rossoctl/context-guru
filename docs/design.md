@@ -19,7 +19,7 @@ infrastructure the components sit on.
 | `accwire/` | the accountant's reader for each wire (Anthropic Messages and Chat Completions, Responses): hashed body positions, cache-mark breakpoints, envelope operations, slot path to wire position. Chosen once per body by `accwire.For` |
 | `accrec/` | the accountant's glue rules, shared by every host: the billed body of a tool deferral, entry facts and the billed-tier TTL, ping pricing, the rules for which request books no figure, `HeldFloorUSD` (the floor of a held figure), the `Recorder` (`Begin`/`End`/`Record`/`LowerTTL`/`Price`: the per-thread state and the finish-time pricing; a host calls `accountant/host/record`'s `PingStore`/`TierStore`/`SiblingStore` directly, no accrec alias), and the state-file format over `accountant/host/snapshot.Payload` (`BuildPayload`/`RestoreFrom`; the host does the file I/O through `snapshot.Save`/`Load`, `proxy/accountant_state.go`) |
 | `acadapter/` | the context-guru glue for `github.com/rossoctl/accountant/host` (accountant#150, phase 5 item 1): the injector `Owner` callback and envelope op binding for `host/wire`, the primary-thread mapping for `host/record`, a usage-struct field copy for `host/usage`, and the bifrost-provider classifier for `host/providerfacts`. `accrec` (`EnvelopeOpsFor`) and `respfacts` (usage parsing) import it (phase 5 item 2, context-guru#1599 Part 1) |
-| `hostcheck/` | classifies a host-input struct's fields (Required/Optional/ProxyOnly) and reports the unset Required ones, each with its effect: `apply.Opts.Check()`, `keepalive.Options.Check()`, `keepalive.Record.Check()`, `keepalive.TouchInput.Check()`, `lifecycle.Pre.Check()`, `lifecycle.Fin.Check()`. See [Host input classification](#host-input-classification) |
+| `hostcheck/` | classifies a host-input struct's fields (Required/Optional/ProxyOnly) and reports the unset Required ones, each with its effect: `apply.Opts.Check()`, `keepalive.Options.Check()`, `keepalive.Record.Check()`, `keepalive.TouchInput.Check()`, `keepalive.SweepAtPingInput.Check()`, `lifecycle.Pre.Check()`, `lifecycle.Fin.Check()`, `lifecycle.ModeInput.Check()`. See [Host input classification](#host-input-classification) |
 | `apply/` | the one place the pipeline meets a raw wire body: extract `messages` → run → byte-lossless splice |
 | `expand/` | reversibility: `<<cg:HASH>>` marker, the `context_guru_expand` tool def, response parsing + continuation |
 | `inband/` | the in-band loop: answers our own tool calls (expand, adjudicate, tool search), the follow-up body, the retry without deferral, and the SSE splicers that hide our call from the client. Its test helpers are in `internal/inbandtest` |
@@ -59,14 +59,14 @@ infrastructure the components sit on.
 
 ## Host input classification
 
-`apply.Opts`, `keepalive.Options`, `keepalive.Record`, `keepalive.TouchInput`, `lifecycle.Pre` and
-`lifecycle.Fin` are plain structs: a nil hook or a zero field is valid Go, and the library reads it
+`apply.Opts`, `keepalive.Options`, `keepalive.Record`, `keepalive.TouchInput`,
+`keepalive.SweepAtPingInput`, `lifecycle.Pre`, `lifecycle.Fin` and `lifecycle.ModeInput` are plain structs: a nil hook or a zero field is valid Go, and the library reads it
 as "this host does not support the feature" — fail open, on purpose. That also means a host that
 forgets to wire a field gets the same answer as a host that genuinely does not want the feature,
 with no error and no log line. It happened 3 times in Cortex before anyone noticed, from odd
 savings figures weeks later (#1616).
 
-Every field of those six types has a `hostcheck.Class` (`hostcheck/hostcheck.go`):
+Every field of those eight types has a `hostcheck.Class` (`hostcheck/hostcheck.go`):
 
 - **Required** — every host that wants the field's feature must set it. A zero value is a gap, not
   a choice: `Check()` reports it, with its effect, for example `"Tracker unset: no cold detection;
@@ -77,7 +77,8 @@ Every field of those six types has a `hostcheck.Class` (`hostcheck/hostcheck.go`
   has a reason to set the field; every other host's zero value is fine.
 
 Each owning package keeps a `hostcheck.Registry` next to its type (`apply/opts.go`,
-`keepalive/hostcheck.go` for both `Options` and `Record` and `TouchInput`, `lifecycle/hostcheck.go`)
+`keepalive/hostcheck.go` for `Options`, `Record`, `TouchInput` and `SweepAtPingInput`,
+`lifecycle/hostcheck.go` for `Pre`, `Fin` and `ModeInput`)
 and a reflection test that fails when a field
 of the struct has no entry, or an entry names a field the struct no longer has — so a new field
 cannot ship without its author deciding its class.
@@ -98,6 +99,17 @@ naming every unset Required field. This library does that once per process:
   worth a host knowing about even while keep-alive itself is off, and the Required fields it
   checks (`StartedAt`, `Body`, `Provider`, `Status`, `Usage`, `Store`, `Account`, `CauseOf`,
   `OneHourTier`, `Resolve`) are not kill-switch-specific.
+- `lifecycle.ApplyMode`, for `ModeInput` (#1850), guarded by its own `sync.Once`. The 4 hooks of
+  `ModeInput` are nil by default, and each nil is a fallback, so a host that forgot one got the
+  fallback and no warning. `OneHourFirst` and `CanSweepAtPing` are Required, with the same text as
+  in `apply.Opts` (`apply.OptsFieldClass`). `PrefixAsk` is Optional: the proxy gives nil on a
+  route with no prefix question, request by request. `ResolveHeadTTL` is Optional: nil is a full
+  answer (the account's own pair) for a host with no manager strategies. A host with them must set
+  it. The check is live for every host that calls `ApplyMode`.
+- `keepalive.CanSweepAtPing`, for `SweepAtPingInput` (#1850), guarded by its own `sync.Once`, on
+  the first call that passes the kill-switch, provider and session gates. Four of its fields are
+  facts (`false`, `""`, the zero `Policy` are real answers), so they are Optional. `ToolSeen` is
+  the one hook, and a nil one panics once the per-wait plan is on, so it is Required.
 - `keepalive.Keeper.Start`, for `Options`, after the `CONTEXT_GURU_KEEPALIVE` kill-switch check (no
   WARN, like no sweep, when the switch is off). **This one cannot fire in practice today:**
   `Options.Dispatcher` is the only Required field `Options` has, and `keepalive.New` already panics
@@ -110,6 +122,11 @@ naming every unset Required field. This library does that once per process:
 `apply.Opts` and `keepalive.Record` carry no at-start hook in this library — a host that builds a
 `keepalive.Record` directly (not through `Keeper.Touch`) calls `Check()` on its own wiring, at a
 point of its choosing.
+
+`tooldefer.StateOptions` is not classified (#1850). Its 3 fields (`HistDB`, `SeedDB`, `Retention`) are
+stores and a limit where nil or zero is a normal input: no database means memory only, no seed
+means no seed, and a non-positive retention uses the default. No field is a forgotten hook, so
+`Check()` would never report anything.
 
 This classifies and reports only; it changes no request-path behavior. A host-side conformance
 test that asserts `Check()` is empty on its real inputs (so a new Required field fails that host's

@@ -1,8 +1,10 @@
 package keepalive
 
 import (
+	"sync"
 	"time"
 
+	"github.com/rossoctl/context-guru/hostcheck"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/tenant"
 )
@@ -134,6 +136,9 @@ func CanKeepAlive(pol Policy, toolSeen func() bool) bool {
 	return !(pol.WaitPlan && !toolSeen())
 }
 
+// sweepWarnOnce logs SweepAtPingInput.Check() at most once per process (#1850): see touchWarnOnce.
+var sweepWarnOnce sync.Once
+
 // SweepAtPingInput is the generic part of the record-time gate "can the sweep ask its question at a
 // keep-alive ping". A host resolves each field from its own state and calls CanSweepAtPing. The
 // library reads no environment and knows no host concept; it only composes the booleans.
@@ -168,5 +173,8 @@ func CanSweepAtPing(in SweepAtPingInput) bool {
 	if in.KillSwitchOn || in.OpenAI || in.Session == "" {
 		return false
 	}
+	// Only a call that passed the cheap gates samples the wiring (#1850), as Touch does for
+	// TouchInput: a call those gates stop is no evidence that a field is missing.
+	sweepWarnOnce.Do(func() { hostcheck.Warn("keepalive.SweepAtPingInput", in.Check()) })
 	return CanKeepAlive(in.Policy, in.ToolSeen)
 }

@@ -2,9 +2,11 @@ package lifecycle
 
 import (
 	"context"
+	"sync"
 
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/hostcheck"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
@@ -28,17 +30,25 @@ type ModeInput struct {
 	// pair to use. A host with manager strategies reads them here (keepalive.ResolveHeadTTL). Nil gives
 	// the account's own pair.
 	ResolveHeadTTL func(accountHeadTTL1h bool, accountHeadTTLMinBytes int) (bool, int)
-	// PrefixAsk, CanSweepAtPing and OneHourFirst are ModeOpts' hooks. Nil is valid for each.
+	// PrefixAsk, CanSweepAtPing and OneHourFirst are ModeOpts' hooks. Nil is valid for each, and means
+	// a fallback: no prefix question, no sweep at a ping, no 1-hour relabel. ModeInput.Check reports
+	// a nil CanSweepAtPing or OneHourFirst (hostcheck.go).
 	PrefixAsk      components.PrefixAsker
 	CanSweepAtPing func(session, thread string) bool
 	OneHourFirst   func(session, threadID, model string, toolsDeclared bool) bool
 }
 
+// modeWarnOnce logs ModeInput.Check() at most once per process (#1850): see preWarnOnce in
+// prepare.go. A host's wiring of the hooks does not change request to request.
+var modeWarnOnce sync.Once
+
 // ApplyMode runs the pipeline on the enforced path in one fixed order: it reads the account's head-TTL
 // gate, resolves the head-TTL pair, assembles the options (ModeOpts) and runs apply.BodyOpts. The
 // host calls it once, so a second host gets the same order. It does not handle observe mode: the host
-// decides that first (Observing) and never calls this function then.
+// decides that first (Observing) and never calls this function then. It logs one WARN per process
+// when a Required hook of ModeInput is unset (ModeInput.Check); the request is not changed.
 func ApplyMode(ctx context.Context, pipe *components.Pipeline, st store.Store, in ModeInput) apply.Result {
+	modeWarnOnce.Do(func() { hostcheck.Warn("lifecycle.ModeInput", in.Check()) })
 	return apply.BodyOpts(ctx, pipe, st, in.opts())
 }
 

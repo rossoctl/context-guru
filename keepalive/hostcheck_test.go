@@ -3,6 +3,7 @@ package keepalive
 import (
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,7 +147,7 @@ func TestTouchInputCheckNeverFlagsMayHoldFalse(t *testing.T) {
 // a nil Dispatcher makes a *Keeper with an unset Required field unreachable in real use — see
 // Start's doc comment for why the call is a forward-looking guard today, not a live one.
 func TestStartWarnsWhenARequiredFieldIsMissing(t *testing.T) {
-	buf := captureLog(t)
+	buf := captureLogs(t)
 	k := bareKeeper(Options{}) // Dispatcher unset: the only Required field in optionsClass today
 
 	k.Start()
@@ -162,12 +163,58 @@ func TestStartWarnsWhenARequiredFieldIsMissing(t *testing.T) {
 // sweep, no WARN").
 func TestStartDoesNotWarnWhenTheKillSwitchIsSet(t *testing.T) {
 	t.Setenv("CONTEXT_GURU_KEEPALIVE", "off")
-	buf := captureLog(t)
+	buf := captureLogs(t)
 	k := bareKeeper(Options{})
 
 	k.Start()
 
 	if got := buf.String(); strings.Contains(got, "keepalive.Options") {
 		t.Errorf("Start WARNed with the kill switch set; log = %q", got)
+	}
+}
+
+// TestSweepAtPingClassCoversEveryField is the same guard for SweepAtPingInput (#1850).
+func TestSweepAtPingClassCoversEveryField(t *testing.T) {
+	if missing := hostcheck.Unclassified(reflect.TypeOf(SweepAtPingInput{}), sweepAtPingClass); len(missing) > 0 {
+		t.Errorf("SweepAtPingInput field(s) with no class in sweepAtPingClass: %v", missing)
+	}
+	if stale := hostcheck.Stale(reflect.TypeOf(SweepAtPingInput{}), sweepAtPingClass); len(stale) > 0 {
+		t.Errorf("sweepAtPingClass names field(s) SweepAtPingInput no longer has: %v", stale)
+	}
+}
+
+// TestSweepAtPingCheckReportsTheForgottenHook: a zero input reports ToolSeen only, a wired one nothing.
+func TestSweepAtPingCheckReportsTheForgottenHook(t *testing.T) {
+	got := SweepAtPingInput{}.Check()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "ToolSeen unset:") {
+		t.Errorf("Check() = %v; want one line starting %q", got, "ToolSeen unset:")
+	}
+	if got := (SweepAtPingInput{ToolSeen: func() bool { return false }}).Check(); len(got) != 0 {
+		t.Errorf("a wired input reported %v; want none", got)
+	}
+}
+
+// TestCanSweepAtPingWarnsOnceAndKeepsItsAnswer drives CanSweepAtPing itself. A call the cheap gates
+// stop does not WARN. The first call past them WARNs once, and the answer is the same as before.
+func TestCanSweepAtPingWarnsOnceAndKeepsItsAnswer(t *testing.T) {
+	sweepWarnOnce = sync.Once{}
+	buf := captureLogs(t)
+	on := Policy{KeepAlive: true, Idle: time.Minute, MaxPings: 1}
+	if CanSweepAtPing(SweepAtPingInput{KillSwitchOn: true, Policy: on, Session: "s"}) {
+		t.Fatal("the kill switch must answer no")
+	}
+	if strings.Contains(buf.String(), "SweepAtPingInput") {
+		t.Fatalf("a call stopped by a cheap gate logged a WARN: %q", buf.String())
+	}
+	if !CanSweepAtPing(SweepAtPingInput{Policy: on, Session: "s"}) {
+		t.Fatal("a policy that is on, with no per-wait plan, must answer yes; the WARN must not change it")
+	}
+	first := buf.String()
+	if !strings.Contains(first, "keepalive.SweepAtPingInput") || !strings.Contains(first, "ToolSeen unset:") {
+		t.Fatalf("no WARN for the forgotten ToolSeen; log = %q", first)
+	}
+	CanSweepAtPing(SweepAtPingInput{Policy: on, Session: "s"})
+	if second := buf.String(); second != first {
+		t.Errorf("a second call logged again: got %q, want no change from %q", second, first)
 	}
 }
