@@ -20,7 +20,7 @@ func h6Check(t *testing.T, id string) archcheck.Check {
 	t.Helper()
 	for _, c := range archcheck.Checks() {
 		if c.ID == id {
-			c.Mode = archcheck.Block // a Report check prints to stderr, and analysistest reads only diagnostics
+			c.Mode = archcheck.Block // keeps the test independent of the shipped mode
 			return c
 		}
 	}

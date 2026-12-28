@@ -19,7 +19,7 @@ import (
 // One exception: an agent that owns a route, such as Bob's gateway." Rule 5: code in proxy/ or
 // internal/ must not depend on the proxy's route paths.
 //
-// C3 is a rule of thumb, so it runs in report mode. It uses type information. It reports, in
+// C3 is a rule of thumb. It runs in block mode since the traffic test on #1712 found no new finding. It uses type information. It reports, in
 // non-test code outside agent/ and agent/<client>:
 //
 //  1. A path test and a client name in one place. A path test is a condition on a request path:
@@ -56,7 +56,7 @@ func init() {
 	archcheck.Register(archcheck.Check{
 		ID:   "c3",
 		Doc:  `a client is chosen by the route path; find it with agent.Identify from headers`,
-		Mode: archcheck.Report,
+		Mode: archcheck.Block,
 		Run:  runC3,
 	})
 }

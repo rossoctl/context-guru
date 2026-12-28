@@ -57,7 +57,7 @@ func init() {
 	archcheck.Register(archcheck.Check{
 		ID:    "h2",
 		Doc:   `a numeric literal in a host package looks like a calibrated threshold, default or bound`,
-		Mode:  archcheck.Report,
+		Mode:  archcheck.Block,
 		Scope: archcheck.HostDirs,
 		Run:   runH2,
 	})
