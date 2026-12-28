@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cgevents"
@@ -354,5 +355,25 @@ func TestNames(t *testing.T) {
 	}
 	if !found {
 		t.Error(`Names().Operators does not contain the bare "keeper" operator`)
+	}
+}
+
+// Every reason a model call can carry is declared, so call.reason and acct.ops[].call.reason never read
+// "other" for one of this engine's own values. The built-in keepalive is the module's own, not declared here.
+func TestNamesDeclaresTheCallReasons(t *testing.T) {
+	got := cgevents.Names().Enums["call.reason"]
+	want := []string{components.ReasonInline, components.ReasonDeferred, components.ReasonRetryAfterError, components.ReasonSubstitute}
+	if len(got) != len(want) {
+		t.Fatalf("call.reason = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("call.reason[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	for _, v := range got {
+		if v == events.ReasonKeepAlive {
+			t.Errorf("call.reason declares the built-in %q", v)
+		}
 	}
 }

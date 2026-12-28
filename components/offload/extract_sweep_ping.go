@@ -354,7 +354,7 @@ func (e *ExtractSweep) snapshotCandidate(c *components.Ctx, req *bschemas.Bifros
 	cc := &components.Ctx{
 		// context.WithoutCancel: the registering request is long finished by the time a ping asks, and
 		// net/http cancels its context when the handler returns. Same detachment as the summarizer's.
-		Ctx: context.WithoutCancel(baseCtx), Session: c.Session, Thread: c.Thread, Store: c.Store,
+		Ctx: context.WithoutCancel(baseCtx), Session: c.Session, Thread: c.Thread, RequestID: c.RequestID, Store: c.Store,
 		PrefixAsk: c.PrefixAsk, ModelName: c.ModelName, SelfRates: c.SelfRates, RatesFor: c.RatesFor,
 		CtxWindow: c.CtxWindow, CacheAware: c.CacheAware,
 		// At the ping the stash holds THIS request's forwarded body, so every message in the snapshot

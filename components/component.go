@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/store"
@@ -997,6 +998,12 @@ type Report struct {
 	// extract_llm fans out into a pre-sized slice and assigns the result once, which is the
 	// same shape its projected-output collection already uses.
 	Calls []ModelCall
+	// AppliedCall is the id (ModelCall.ID) of the model call whose result this run put in the body, for
+	// example a summary that an earlier call made and a checkpoint kept. "" when the run applied no call's
+	// result, or when the call has no id (a checkpoint written before ids existed). A host maps it to
+	// OpsHostFacts.AppliedCalls of the run's rewrite operation (accrec.AppliedCalls), so a later request
+	// names the call whose result it used (acct.ops[].applied_call).
+	AppliedCall string
 	// Replays counts changes this component made by REPLAYING a decision it had already taken
 	// and frozen — the same bytes it emitted on an earlier turn, spliced again with no model
 	// call and no new spend.
@@ -1136,6 +1143,16 @@ type ModelCall struct {
 	// keep-alive substitute on the ping it replaced (accrec.KeepAliveEntries). A host that books spend operations
 	// must not book this call again (accrec.CallOps skips it). The call's tokens and cost still show in a report.
 	BilledElsewhere bool
+	// StartedAt, Status, Failure and ProviderError are the call's own outcome, as metadata only (#1844): when it
+	// was sent (the zero time when unknown), the upstream status (0: no answer, or unknown), the class of a
+	// transport failure (an events.Failure value, "" for none), and the provider error class of a 4xx
+	// (providerfacts.ClassifyProviderError: a type, a fixed class and numbers, never the message text). A late
+	// call carries them from its deferred record, so its accountant.call event has its own time and outcome
+	// (accrec.LateCall).
+	StartedAt     time.Time
+	Status        int
+	Failure       string
+	ProviderError providerfacts.ProviderError
 	// GateReason is what the economic gate concluded, including when it was overridden — the
 	// counterfactual an operator needs to see after choosing to override it.
 	GateReason string
@@ -1146,6 +1163,15 @@ type ModelCall struct {
 	Summary   string
 	Before    string
 	After     string
+}
+
+// FailedUnbilled says the call failed (a transport failure, or a status of 400 or above) and billed nothing:
+// all four token tiers and the output are 0. Such a call is on a report only so its accountant.call event
+// says it was sent and why it failed (#1844). A view of spend or of work done (the dashboard's call list, a
+// fresh-or-replay count) leaves it out, so it shows no row of zeros and changes no total or average.
+func (c ModelCall) FailedUnbilled() bool {
+	failed := c.Failure != "" || c.Status >= 400
+	return failed && c.PromptTokens == 0 && c.CompletionTokens == 0 && c.CacheRead == 0 && c.CacheWrite == 0
 }
 
 // Gate records that one candidate was declined by the named gate. Names are the
@@ -1377,6 +1403,11 @@ type KeepAliveReport struct {
 	// usage field is 0. A sink should count it as spend, mark it as an estimate, and not count it
 	// as a refresh: nobody knows whether the provider read the cached entry.
 	TimedOut bool
+	// RefuseReason is set on a report of a ping the keeper decided NOT to send: one of the refuse reasons of
+	// the accountant events spec (§6.10 cg.ping.refuse_reason, for example "cost_ceiling", "max_pings",
+	// "over_budget"). "" for a ping that was sent or failed. A refused report has no status, no usage and no
+	// cost (accrec.PingFields reports outcome "refused"). No keeper code sets it yet.
+	RefuseReason string
 }
 
 // KeepAliveEmitter is an OPTIONAL capability an Emitter implementation may add. Most Emitter

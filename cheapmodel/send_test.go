@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/dispatch/dispatchtest"
 )
@@ -101,5 +103,32 @@ func TestSendNotesTheHeaderOfAnErrorAnswerButNotOfATransportError(t *testing.T) 
 	// No sink in ctx: send still works and notes nothing anywhere.
 	if _, err := send(context.Background(), f, ref, bschemas.Anthropic, "/v1/messages", "", nil, []byte(`{}`)); err == nil {
 		t.Fatal("want an error on 429")
+	}
+}
+
+// send keeps the call's start, status and provider error class on the sink, never the message text; a
+// transport error keeps only its failure class (#1844).
+func TestSendNotesTheCallResultOnTheSink(t *testing.T) {
+	answer := dispatch.Response{Status: 400, Body: []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 203,705 > 200,000"}}`)}
+	var sendErr error
+	f := dispatchtest.NewFake(func(dispatch.Request) (dispatch.Response, error) { return answer, sendErr })
+	ref := f.Pin()
+	ctx, sink := WithDetachedSink(context.Background())
+	if !sink.Start().IsZero() || sink.Result() != (CallResult{}) {
+		t.Fatal("a sink with no call must have no start and no result")
+	}
+	_, _ = send(ctx, f, ref, bschemas.Anthropic, "/v1/messages", "", nil, []byte(`{}`))
+	first := sink.Start()
+	r := sink.Result()
+	if first.IsZero() || r.Status != 400 || r.Failure != "" || r.Error.Class != "prompt_too_long" || r.Error.PromptTokens != 203705 {
+		t.Fatalf("start %v, result %+v", first, r)
+	}
+	sendErr = context.DeadlineExceeded
+	_, _ = send(ctx, f, ref, bschemas.Anthropic, "/v1/messages", "", nil, []byte(`{}`))
+	if r := sink.Result(); r.Status != 0 || r.Failure != events.FailureUpstreamTimeout || r.Error != (providerfacts.ProviderError{}) {
+		t.Errorf("after a timeout: %+v", r)
+	}
+	if !sink.Start().Equal(first) {
+		t.Error("the first call keeps the start time")
 	}
 }

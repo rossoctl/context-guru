@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/context-guru/dispatch"
 )
 
@@ -25,13 +28,21 @@ func send(ctx context.Context, d dispatch.Dispatcher, ref dispatch.Ref, p bschem
 	if d == nil {
 		return nil, errors.New("cheapmodel: no dispatcher")
 	}
+	sink := SinkFrom(ctx)
+	sink.noteStart(time.Now())
 	resp, err := d.Do(ctx, dispatch.Request{Purpose: dispatch.PurposeCheapModel, Ref: ref,
 		Provider: p, Method: http.MethodPost, Path: path, Header: hdr, Body: body})
 	if err != nil {
+		// The class only, never the error text (events.FailureOf). The caller's own deadline is a
+		// timeout, not a client that left: no client waits on a cheap-model call.
+		sink.noteResult(CallResult{Failure: events.FailureOf(err, false)})
 		return nil, err
 	}
+	// The status and the provider error class (metadata only: ClassifyProviderError keeps no
+	// message text), for the call's own record (Sink.Result).
+	sink.noteResult(CallResult{Status: resp.Status, Error: providerfacts.ClassifyProviderError(resp.Status, resp.Body)})
 	// Before the status check: an error answer carries the same metadata headers (#1016).
-	SinkFrom(ctx).noteHeader(resp.Header)
+	sink.noteHeader(resp.Header)
 	if resp.Status != http.StatusOK {
 		return nil, fmt.Errorf("cheapmodel: %sstatus %d: %s", label, resp.Status, clipErr(resp.Body))
 	}

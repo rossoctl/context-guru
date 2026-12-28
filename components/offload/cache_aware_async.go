@@ -154,6 +154,9 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 	copy(spanCopy, span)
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
 	origin := originOf(c)
+	// The call's id, minted HERE so the deferred usage record and the checkpoint name the same call
+	// (sumCheckpoint.CallID, components.Report.AppliedCall).
+	callID := components.NewCallID(origin.RequestID, "cache_aware_summarizer")
 	// Snapshotted HERE too, same reason as session/st/mode above: commitAsyncSummary and
 	// deferUsage both check it right before they write, against st's state at COMMIT time — a
 	// read from inside the goroutine would never see an erase that ran and finished before the
@@ -195,8 +198,12 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 		// Deferred BEFORE the error check: a call that timed out may still have been billed for its
 		// input, and a cost we incurred is a cost we report. Gated on the same erase check
 		// commitAsyncSummary uses below (#1801 review, finding 3).
-		if eraseStillSafe(st, before, hasGen) {
-			deferUsage(origin, st, session, "cache_aware_summarizer", path, trigger, callMs, callSink)
+		// The checkpoint names the call only when its record landed (deferUsageAs), so a later splice never
+		// names a call that no report holds.
+		checkpointCall := ""
+		if eraseStillSafe(st, before, hasGen) &&
+			deferUsageAs(origin, st, session, "cache_aware_summarizer", path, trigger, callMs, callSink, false, callID) {
+			checkpointCall = callID
 		}
 		if err != nil {
 			classifyCallErr(ctx, session, err)
@@ -212,7 +219,7 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 				"session", session)
 			return
 		}
-		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved, before, hasGen)
+		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved, before, hasGen, checkpointCall)
 	}()
 	return ""
 }
@@ -243,7 +250,7 @@ func recordCacheAwareCacheTokens(sink *cheapmodel.Sink) {
 // finding 2).
 func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, st store.Store,
 	span []bschemas.ChatMessage, raw string, coveredCount int, reserved bool,
-	before store.EraseSnapshot, hasGen bool) {
+	before store.EraseSnapshot, hasGen bool, callID string) {
 	if !eraseStillSafe(st, before, hasGen) {
 		return
 	}
@@ -266,10 +273,27 @@ func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, 
 	summaryText := cacheAwareSummaryWrapper(summary, key, mode)
 	if b, err := json.Marshal(sumCheckpoint{
 		SummaryMsg: summaryText, CoveredCount: coveredCount,
-		CoveredHash: spanHash(span), Key: key, Reserved: reserved,
+		CoveredHash: spanHash(span), Key: key, Reserved: reserved, CallID: callID,
 	}); err == nil {
 		st.Put(sumKey(conv), b)
 		atomic.AddInt64(&cacheAwareAsyncCommitted, 1)
+	}
+}
+
+// clearCheckpointCall removes callID from conv's checkpoint, when the checkpoint still names it. Every other
+// field stays as it is.
+func clearCheckpointCall(st store.Store, conv, callID string) {
+	b, ok := st.Get(sumKey(conv))
+	if !ok {
+		return
+	}
+	var cp sumCheckpoint
+	if json.Unmarshal(b, &cp) != nil || cp.CallID != callID {
+		return
+	}
+	cp.CallID = ""
+	if nb, err := json.Marshal(cp); err == nil {
+		st.Put(sumKey(conv), nb)
 	}
 }
 
@@ -337,6 +361,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
 	origin := originOf(c)
+	callID := components.NewCallID(origin.RequestID, "cache_aware_summarizer") // as startAsyncSummary's
 	// Snapshotted before the call below, which can run for up to timeout (cacheAwareTimeout by
 	// default): the same race commitAsyncSummary's other callers guard against, just synchronous
 	// here instead of in a detached goroutine.
@@ -399,9 +424,14 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 			return
 		}
 		if res.Committed {
-			deferDetailOnly(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute_billed", callMs, callSink)
+			// The checkpoint is written before this record (commitAsyncSummary below runs first). If the
+			// record did not land, take the id off the checkpoint again, so a later splice never names a
+			// call that no report holds. The session's single-flight (inFlight) is still held here.
+			if !deferUsageAs(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute_billed", callMs, callSink, true, callID) {
+				clearCheckpointCall(st, conv, callID)
+			}
 		} else {
-			deferUsage(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute", callMs, callSink)
+			deferUsageAs(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute", callMs, callSink, false, callID)
 		}
 	}()
 	if err != nil {
@@ -418,7 +448,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		return res
 	}
 	committedBefore := atomic.LoadInt64(&cacheAwareAsyncCommitted)
-	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen)
+	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen, callID)
 	res.Committed = atomic.LoadInt64(&cacheAwareAsyncCommitted) != committedBefore
 	return res
 }

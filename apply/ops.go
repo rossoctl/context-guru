@@ -588,3 +588,27 @@ func rebaseRemoved(ops []accountant.Operation, k int, groups map[int][]int, remo
 		}
 	}
 }
+
+// AppliedCallsByChange maps the ChangeID of each splice operation of rr (OpsFromRun) to the model call whose
+// result the splice put in the body (components.Report.AppliedCall): for example a summary that an earlier
+// call made. A report that was skipped or reverted, or that names no call, has no entry. Only the splice
+// change is named: the call's result is the inserted message, and a later change of the same run is a
+// rewrite of its own. nil when no report names a call.
+func AppliedCallsByChange(rr components.RunReport) map[string]string {
+	var out map[string]string
+	for _, r := range rr.Components {
+		if r.Skipped || r.Reverted || r.AppliedCall == "" {
+			continue
+		}
+		for _, c := range r.Changes {
+			if c.Splice == nil {
+				continue
+			}
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[changeID(r.Component, c)] = r.AppliedCall
+		}
+	}
+	return out
+}

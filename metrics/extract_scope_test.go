@@ -366,3 +366,15 @@ func TestActedSeparatesFreeReplaysFromPaidWork(t *testing.T) {
 		t.Errorf("dedup: fresh=%d replay=%d, want 1/0", d.ActedFresh, d.ActedReplay)
 	}
 }
+
+// A failed call that billed nothing did no paid work, so a replay that carries one stays a replay (#1844).
+func TestActedReplayIgnoresAFailedUnbilledCall(t *testing.T) {
+	a := NewAggregator()
+	r := components.Report{Component: "cache_aware_summarizer", Kind: "offload", TokensBefore: 10_000, TokensAfter: 6_000,
+		Calls: []components.ModelCall{{Component: "cache_aware_summarizer", Failure: "upstream_timeout"}}}
+	r.Replay("reused_checkpoint")
+	a.Component(r)
+	if cs := a.Snapshot().Components["cache_aware_summarizer"]; cs.ActedReplay != 1 || cs.ActedFresh != 0 {
+		t.Errorf("fresh=%d replay=%d, want 0/1", cs.ActedFresh, cs.ActedReplay)
+	}
+}

@@ -809,6 +809,9 @@ func (e *Event) FromTrace(tr apply.Trace, uniqueSaved map[string]int) {
 			e.SavedUnique += row.SavedUnique
 			e.Components = append(e.Components, row)
 			for _, mc := range r.Calls {
+				if mc.FailedUnbilled() {
+					continue // no spend and no work: a row of zeros would only skew the call counts and averages
+				}
 				e.Extractions = append(e.Extractions, ExtractionRow{
 					Component: mc.Component, Model: mc.Model, Strategy: mc.Strategy,
 					Aggressiveness: mc.Aggressiveness, Cold: mc.Cold, Escalated: mc.Escalated,

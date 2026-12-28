@@ -709,8 +709,9 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// now withholds a RESERVED checkpoint (one commissioned while the cache was still believed
 	// live) from this splice until phase graduates it — see tryReuse's own comment. `any` mode
 	// never reserves, so this call is exactly as unconditional for it as it always was.
-	out, keys, ok, stale := s.tryReuse(c, msgs, headCount, start, end, phase)
+	out, keys, ok, stale, appliedCall := s.tryReuse(c, msgs, headCount, start, end, phase)
 	if ok {
+		rep.AppliedCall = appliedCall
 		if len(keys) == 0 {
 			rep.Irreversible = true // reused a non-full checkpoint (nothing stashed)
 		}
@@ -726,7 +727,8 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// from here on tries it before giving up. See replayStale.
 	declineButReplayStale := func() ([]string, error) {
 		if stale {
-			if out, keys, ok := s.replayStale(c, msgs, headCount, start); ok {
+			if out, keys, ok, appliedCall := s.replayStale(c, msgs, headCount, start); ok {
+				rep.AppliedCall = appliedCall
 				if len(keys) == 0 {
 					rep.Irreversible = true
 				}
@@ -1148,18 +1150,21 @@ func cacheAwareApplyPhase(phase components.CachePhase) bool {
 // not "has the trigger decided to pay", but "has this specific checkpoint earned the right to be
 // LIVE yet" — and keeping both decisions in the one function that already owns the checkpoint's
 // shape keeps a future change to one from silently missing the other.
-func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatMessage, headCount, start, end int, phase components.CachePhase) (out []bschemas.ChatMessage, keys []string, ok, stale bool) {
+//
+// callID is the checkpoint's sumCheckpoint.CallID when ok: the call whose summary this turn splices
+// (components.Report.AppliedCall).
+func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatMessage, headCount, start, end int, phase components.CachePhase) (out []bschemas.ChatMessage, keys []string, ok, stale bool, callID string) {
 	cp, found := loadCheckpoint(c)
 	if !found || cp.CoveredCount <= 0 || cp.SummaryMsg == "" {
-		return nil, nil, false, false
+		return nil, nil, false, false, ""
 	}
 	boundary := start + cp.CoveredCount
 	if boundary > end {
-		return nil, nil, false, false
+		return nil, nil, false, false, ""
 	}
 	covered := msgs[start:boundary]
 	if !spanHashMatches(covered, cp.CoveredHash) {
-		return nil, nil, false, false // prefix diverged (different session / edited) → fresh
+		return nil, nil, false, false, "" // prefix diverged (different session / edited) → fresh
 	}
 	// RESERVE GATING. Only ever true for a checkpoint commissioned under THIS component's
 	// CURRENT cache_state: pre_expiry — a leftover Reserved flag from a config that has since
@@ -1172,7 +1177,7 @@ func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatM
 			// does not arise until this one graduates — reporting it here would let
 			// declineButReplayStale's fallback splice a reserve into a WARM turn, which is
 			// exactly the cache-destructive rewrite pre_expiry's reserve design exists to defer.
-			return nil, nil, false, false
+			return nil, nil, false, false, ""
 		}
 		// Graduating NOW: splice whatever is held, however stale its tail has grown — a fresh
 		// re-summarize at this exact turn would reintroduce the same double-rewrite risk
@@ -1189,9 +1194,9 @@ func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatM
 		}
 		spliced := s.splice(msgs, headCount, boundary, cp.SummaryMsg)
 		if cp.Key != "" {
-			return spliced, []string{cp.Key}, true, false
+			return spliced, []string{cp.Key}, true, false, cp.CallID
 		}
-		return spliced, nil, true, false
+		return spliced, nil, true, false, cp.CallID
 	}
 	// resummarizeTokens <= 0 means "roll the checkpoint forward on every eligible turn" rather
 	// than "never reuse" — checked HERE, after the hash match, so it reports STALE rather than
@@ -1200,7 +1205,7 @@ func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatM
 	// would replay nothing and oscillate between the full and summarized shapes turn to turn.
 	if s.resummarizeTokens <= 0 ||
 		schema.MessagesTokens(&bschemas.BifrostChatRequest{Input: msgs[boundary:end]}) >= s.resummarizeTokens {
-		return nil, nil, false, true
+		return nil, nil, false, true, ""
 	}
 	// Refresh the stashed original so expand keeps resolving it.
 	if cp.Key != "" {
@@ -1210,9 +1215,9 @@ func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatM
 	}
 	spliced := s.splice(msgs, headCount, boundary, cp.SummaryMsg)
 	if cp.Key != "" {
-		return spliced, []string{cp.Key}, true, false
+		return spliced, []string{cp.Key}, true, false, cp.CallID
 	}
-	return spliced, nil, true, false
+	return spliced, nil, true, false, cp.CallID
 }
 
 // replayStale re-emits an existing-but-stale checkpoint when the fresh-commission gates decline
@@ -1224,14 +1229,16 @@ func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatM
 // summarize.replayStale; see that function's own comment for why the fresh gates must not also
 // gate this fallback (they decide whether to PAY for a new summary, never whether an old one
 // stays in the body).
-func (s *CacheAwareSummarizer) replayStale(c *components.Ctx, msgs []bschemas.ChatMessage, headCount, start int) ([]bschemas.ChatMessage, []string, bool) {
+//
+// The fourth return is the checkpoint's sumCheckpoint.CallID when the replay goes ahead, as tryReuse's callID.
+func (s *CacheAwareSummarizer) replayStale(c *components.Ctx, msgs []bschemas.ChatMessage, headCount, start int) ([]bschemas.ChatMessage, []string, bool, string) {
 	cp, ok := loadCheckpoint(c)
 	if !ok || cp.CoveredCount <= 0 || cp.SummaryMsg == "" {
-		return nil, nil, false // nothing to fall back to
+		return nil, nil, false, "" // nothing to fall back to
 	}
 	boundary := start + cp.CoveredCount
 	if boundary > len(msgs) {
-		return nil, nil, false
+		return nil, nil, false, ""
 	}
 	covered := msgs[start:boundary]
 	// The stash refresh, for the same reason tryReuse's does one: this payload was accepted on
@@ -1253,12 +1260,12 @@ func (s *CacheAwareSummarizer) replayStale(c *components.Ctx, msgs []bschemas.Ch
 	if len(out) >= len(msgs) ||
 		schema.MessagesTokens(&bschemas.BifrostChatRequest{Input: out}) >=
 			schema.MessagesTokens(&bschemas.BifrostChatRequest{Input: msgs}) {
-		return nil, nil, false
+		return nil, nil, false, ""
 	}
 	if cp.Key != "" {
-		return out, []string{cp.Key}, true
+		return out, []string{cp.Key}, true, cp.CallID
 	}
-	return out, nil, true
+	return out, nil, true, cp.CallID
 }
 
 func cacheAwareSummaryWrapper(summary, key string, mode markerMode) string {

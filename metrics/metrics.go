@@ -333,11 +333,22 @@ func (cs compStat) forSnapshot() compStat {
 // component had already frozen — see components.Report.Replays.
 func (cs *compStat) act(r components.Report) {
 	cs.Acted++
-	if len(r.Calls) == 0 && r.Replays > 0 {
+	if !madeBilledCall(r.Calls) && r.Replays > 0 {
 		cs.ActedReplay++
 		return
 	}
 	cs.ActedFresh++
+}
+
+// madeBilledCall says whether any call of a run billed something. A failed call that billed nothing
+// (components.ModelCall.FailedUnbilled) did no work, so a run with only such calls can still be a replay.
+func madeBilledCall(calls []components.ModelCall) bool {
+	for _, c := range calls {
+		if !c.FailedUnbilled() {
+			return true
+		}
+	}
+	return false
 }
 
 // verdict reads the counters. See compStat.Verdict for why this exists rather than leaving

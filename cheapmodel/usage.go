@@ -6,7 +6,10 @@ import (
 	"os"
 	"strconv"
 	"sync/atomic"
+	"time"
 
+	"github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
 
@@ -75,6 +78,11 @@ type Sink struct {
 	// its status. A keep-alive substitute call reports them on its ping row, so the host can read
 	// metadata such as the subscription limit headers from them (#1016).
 	header atomic.Pointer[http.Header]
+	// start is when the first call in this scope went to the host's Dispatcher, in Unix nanoseconds
+	// (0: none yet). result is the outcome of the newest call. A late call keeps both on its deferred
+	// record, so its accountant.call event has its own time, status and error class (#1844).
+	start  atomic.Int64
+	result atomic.Pointer[CallResult]
 	// parent is the sink this one nests inside, so a narrower scope can be measured without
 	// hiding the call from the wider one. The proxy installs a per-REQUEST sink; a component
 	// that wants per-CALL numbers installs a child for the duration of one call, and the
@@ -145,6 +153,56 @@ func (s *Sink) noteHeader(h http.Header) {
 	}
 	for cur := s; cur != nil; cur = cur.parent {
 		cur.header.Store(&h)
+	}
+}
+
+// CallResult is the outcome of one cheap-model call, as metadata only: the upstream status, the class of a
+// transport failure, and the provider error class of a 4xx answer. It never holds the error text.
+type CallResult struct {
+	// Status is the upstream status, 0 when the call got no answer.
+	Status int
+	// Failure is events.FailureOf of the transport error when the call got no answer, else "".
+	Failure events.Failure
+	// Error is providerfacts.ClassifyProviderError of a 4xx answer: the provider's error type, a fixed class
+	// and the numbers of the message. The zero value for any other answer.
+	Error providerfacts.ProviderError
+}
+
+// Start returns when the first call in this scope was sent, or the zero time.
+func (s *Sink) Start() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	if n := s.start.Load(); n != 0 {
+		return time.Unix(0, n)
+	}
+	return time.Time{}
+}
+
+// Result returns the outcome of the newest call in this scope, or the zero value when none was sent.
+func (s *Sink) Result() CallResult {
+	if s == nil {
+		return CallResult{}
+	}
+	if r := s.result.Load(); r != nil {
+		return *r
+	}
+	return CallResult{}
+}
+
+// noteStart records the send time of a call on this sink and every sink it nests inside. The first call
+// of a scope keeps its time.
+func (s *Sink) noteStart(t time.Time) {
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.start.CompareAndSwap(0, t.UnixNano())
+	}
+}
+
+// noteResult records the outcome of a call on this sink and every sink it nests inside. The newest call
+// wins, as for noteHeader.
+func (s *Sink) noteResult(r CallResult) {
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.result.Store(&r)
 	}
 }
 
@@ -375,4 +433,12 @@ func ReplayUsage(ctx context.Context, model string, inTok, outTok, cacheWrite, c
 func WithDetachedSink(ctx context.Context) (context.Context, *Sink) {
 	s := &Sink{} // no parent, deliberately
 	return context.WithValue(ctx, sinkKey{}, s), s
+}
+
+// NoteResultForTest records a call's send time and outcome on the sink scoping ctx, as send does, for a test
+// in another package that has no Dispatcher. Test-only.
+func NoteResultForTest(ctx context.Context, start time.Time, r CallResult) {
+	s := SinkFrom(ctx)
+	s.noteStart(start)
+	s.noteResult(r)
 }

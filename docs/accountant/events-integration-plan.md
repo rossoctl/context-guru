@@ -69,7 +69,9 @@ below but not started):
       `Route.Provider/Model/ClientName/Version`, the full `Timing` group (exact §6.4 anchor
       pairs) and `Response.Status`. Called from `proxy/eventsemit.go`'s `emitEvent`, from
       `accCompute`'s `AfterCompute` hook — so only a request that reached a figure sent a record.
-      By CLAUDE.md's Cortex test, the mapping lives in `accrec`, not `proxy/`.
+      By CLAUDE.md's Cortex test, the mapping lives in `accrec`, not `proxy/`. Since #1844
+      Phase 2a it lives in the accountant: `proxy/eventsemit.go` calls `events.BuildHostFacts`
+      (W6.9), and `accrec/eventfacts.go` is gone.
 - [x] **C3 — `accountant.ping`/`accountant.signal`** (rossoctl/context-guru#1709, approved round
       2). `accrec.BuildPing` (`accrec/eventping.go`) from the `KeepAlivePing(KeepAliveReport)`
       sink (`eventsKeepAliveSink`, tee'd into `metrics.Tee` in `main_run.go`). `accrec.BuildSignal`
@@ -87,10 +89,13 @@ below but not started):
       guarded by a new `evSent` flag so only one fires), after `accCompute`, sending a record with
       no `Result`/no `Usage` (E4) when the request has neither. A new `accrec.UpstreamErrorKind`/
       `StatusErrorKind` (`accrec/eventerror.go`) fills `resp.error_kind` from a transport failure
-      or from 429/529, never from the error text.
+      or from 429/529, never from the error text. Since #1844 Phase 2a the accountant owns this
+      rule (`events.FailureOf`, `events.ErrorKind`), and `accrec/eventerror.go` is gone.
   - [ ] `POST /tool-search` (`toolSearchSignal`) sends no signal: §6.13's `signal.event` enum has
         no value that fits it (not in scope; left out deliberately, not an oversight).
   - [ ] No ping is ever sent with `outcome: refused`: no call site reports a refusal decision yet.
+        The library path exists (#1844 Phase 2a): `KeepAliveReport.RefuseReason` makes
+        `accrec.PingFields` report `refused` and the reason. The keeper does not set it yet.
   - [ ] `Client`/`Forwarded` body fingerprints, `ClientBP`/`ForwardBP`, `Ops`, request structure,
         trigger, tool declarations, response blocks, cost, cache-host, ops-host, the CG
         engine group and plugins are still unfilled on `HostFacts` — left for a later sub-plan.
