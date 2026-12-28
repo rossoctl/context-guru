@@ -103,6 +103,77 @@ t "does not fully close URL" "Does not fully close https://github.com/rossoctl/c
 t "not a fix, then Refs" "Not a fix. Refs #4" 0
 t "negation far from the keyword" "We did not change the docs. Fixes #3" 0
 
+# 5. baseline raises. Main gets two baseline files first; the cases branch from that commit.
+bdir=internal/archcheck/baseline
+git checkout -q main; mkdir -p "$bdir"
+printf '# header\nproxy/proxy.go 1\ndash/a.go 3\n' > "$bdir/h7.txt"; printf 'x.go 2\n' > "$bdir/h1.txt"
+commit -s -m "main baselines"
+rb() { printf '%s\n' "$1" > "$d/body"; }   # rb <body text>: write the PR body
+setb() { printf '# header\n%s' "$2" > "$bdir/$1.txt"; }   # setb <id> <lines>: rewrite a baseline
+raised() { branch "$1"; setb h7 "$2"; commit -s -m "x"; }
+raised raise1 $'proxy/proxy.go 2\ndash/a.go 3\n'
+check "raise, no body given" 1 "pass --body-file"
+rb "no line here"
+check "raise, body has no line" 1 "h7 proxy/proxy.go 1 -> 2" "$d/body"
+check "raise names the expected format" 1 'Baseline raise: h7 proxy/proxy.go: <reason>' "$d/body"
+rb "Baseline raise: h7 proxy/proxy.go: the new step is a pair, not a sequence"
+check "raise, body has the line" 0 "pr-hygiene: ok" "$d/body"
+rb "- Baseline raise: h7 proxy/proxy.go: a list marker is fine"
+check "raise, line behind a list marker" 0 "pr-hygiene: ok" "$d/body"
+rb "1. Baseline raise: h7 proxy/proxy.go: a numbered list"
+check "raise, line behind a numbered marker" 0 "pr-hygiene: ok" "$d/body"
+rb "12) Baseline raise: h7 proxy/proxy.go: not a form we accept"
+check "raise, line behind a 12) marker is not accepted" 1 "h7 proxy/proxy.go 1 -> 2" "$d/body"
+rb "**Baseline raise: h7 proxy/proxy.go: the whole line is bold**"
+check "raise, bold line" 0 "pr-hygiene: ok" "$d/body"
+rb "- **Baseline raise: h7 proxy/proxy.go: bold in a list**  "
+check "raise, bold line in a list" 0 "pr-hygiene: ok" "$d/body"
+rb "**Baseline raise: h7 proxy/proxy.go:**"
+check "raise, bold line with an empty reason" 1 "h7 proxy/proxy.go 1 -> 2" "$d/body"
+rb "no line"
+check "the error names the accepted forms" 1 "a bullet, a number" "$d/body"
+rb $'text\r\nBaseline raise: h7 proxy/proxy.go: a CRLF body\r\n'
+check "raise, CRLF body" 0 "pr-hygiene: ok" "$d/body"
+rb "Baseline raise: h7 proxy/proxy.go:"
+check "raise, empty reason" 1 "h7 proxy/proxy.go 1 -> 2" "$d/body"
+rb "Baseline raise: h7 proxy/proxy.go:   "
+check "raise, blank reason" 1 "h7 proxy/proxy.go 1 -> 2" "$d/body"
+rb "Baseline raise: h7 dash/a.go: wrong file"
+check "raise, line names another file" 1 "h7 proxy/proxy.go 1 -> 2" "$d/body"
+rb "Baseline raise: h1 proxy/proxy.go: wrong id"
+check "raise, line names another id" 1 "h7 proxy/proxy.go 1 -> 2" "$d/body"
+rb "Baseline raise: h7 proxy/proxy.go.bak: a longer file name"
+check "raise, line names a longer path" 1 "h7 proxy/proxy.go 1 -> 2" "$d/body"
+raised raise2 $'proxy/proxy.go 1\ndash/a.go 3\nproxy/modes.go 1\n'
+rb "Baseline raise: h7 proxy/modes.go: new file"
+check "new line, body has the line" 0 "pr-hygiene: ok" "$d/body"
+rb "no line"
+check "new line, no body line" 1 "h7 proxy/modes.go 0 -> 1" "$d/body"
+branch raise3; setb h7 $'proxy/proxy.go 2\ndash/a.go 4\n'; printf '# header\nx.go 2\ny.go 1\n' > "$bdir/h1.txt"; commit -s -m x
+rb "Baseline raise: h7 proxy/proxy.go: r1"
+check "two raises in one id, one explained" 1 "h7 dash/a.go 3 -> 4" "$d/body"
+check "a raise in a second file is found" 1 "h1 y.go 0 -> 1" "$d/body"
+branch raise4; printf '# header\nz.go 1\n' > "$bdir/h9.txt"; commit -s -m x
+rb "no line"
+check "a new baseline file is a raise" 1 "h9 z.go 0 -> 1" "$d/body"
+raised lower $'proxy/proxy.go 1\ndash/a.go 1\n'
+rb "no line"
+check "lowered line needs no body line" 0 "pr-hygiene: ok" "$d/body"
+check "lowered line, no body given" 0 "pr-hygiene: ok"
+raised removed $'proxy/proxy.go 1\n'
+check "removed line needs no body line" 0 "pr-hygiene: ok"
+branch same; setb h7 $'proxy/proxy.go 1\ndash/a.go 3\n'; echo s > s.txt; commit -s -m x
+check "equal baseline needs no body line" 0 "pr-hygiene: ok"
+branch deleted; git rm -q "$bdir/h1.txt"; commit -s -m x
+check "a deleted baseline file is fine" 0 "pr-hygiene: ok"
+# A raise that only comes in with a merge of main does not count.
+branch viamain2; echo f2 > feature2.txt; commit -s -m feature
+git checkout -q main; setb h7 $'proxy/proxy.go 2\ndash/a.go 3\n'; commit -s -m "main raises"
+git checkout -q viamain2; git merge -q --no-edit main
+check "raise only from a merge of main" 0 "pr-hygiene: ok"
+git checkout -q main; git reset -q --hard HEAD~1
+git checkout -q main; git reset -q --hard HEAD~1   # drop the baselines commit
+
 # Exit 2 on bad input.
 for a in "" "--body-only" "main --body-file"; do
   "$script" $a >/dev/null 2>&1; rc=$?

@@ -7,11 +7,18 @@ root=$(cd "$here/../.." && pwd)
 script=$here/merge-check.sh
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 fails=0
+# The stub answers "pr view --json body" from $GH_BODY_FILE (or fails when $GH_BODY_FAIL exists), and names
+# the base for every other call.
 cat > "$d/gh" <<'STUB'
 #!/usr/bin/env bash
-echo main
+case "$*" in
+  *"--json body"*) [ -e "$GH_BODY_FAIL" ] && exit 1; cat "$GH_BODY_FILE" ;;
+  *) echo main ;;
+esac
 STUB
 chmod +x "$d/gh"; export PATH="$d:$PATH"
+export GH_BODY_FILE=$d/ghbody GH_BODY_FAIL=$d/ghfail
+: > "$GH_BODY_FILE"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 g() { git -C "$d/work" "$@"; }
 
@@ -68,6 +75,29 @@ pr 5 go.mod $'module example.com/m\n\ngo 1.21\n\nrequire example.com/dep v0.0.0-
 out=$(run 5); rc=$?
 check "pseudo-version flagged" 'hygiene: FAIL'
 [ "$rc" = 1 ] && echo "ok   hygiene exit 1" || { echo "FAIL hygiene exit $rc"; fails=1; }
+
+# A baseline raise needs a "Baseline raise:" line in the PR body, which the stub gh serves.
+mkdir -p "$d/work/internal/archcheck/baseline"
+pr 6 internal/archcheck/baseline/h7.txt $'# header\nproxy/proxy.go 1' "baseline raise"
+printf 'a body with no reason line\n' > "$GH_BODY_FILE"
+out=$(run 6); rc=$?
+check "raise without a reason line: hygiene fails" 'hygiene: FAIL'; check "it names the raised line" 'h7 proxy/proxy.go 0 -> 1'
+[ "$rc" = 1 ] && echo "ok   raise without a reason exit 1" || { echo "FAIL raise without a reason exit $rc"; fails=1; }
+printf 'Baseline raise: h7 proxy/proxy.go: a pair, not a sequence\n' > "$GH_BODY_FILE"
+out=$(run 6); rc=$?
+check "raise with a reason line: hygiene is clean" 'hygiene: clean'
+[ "$rc" = 0 ] && echo "ok   raise with a reason exit 0" || { echo "FAIL raise with a reason exit $rc: $out"; fails=1; }
+# An empty PR body is the word "null" in gh's output. It must not break the check.
+printf 'null\n' > "$GH_BODY_FILE"
+out=$(run 1); rc=$?
+check "a null body counts as empty" 'hygiene: clean'
+[ "$rc" = 0 ] && echo "ok   null body exit 0" || { echo "FAIL null body exit $rc"; fails=1; }
+# gh fails on the body: exit 2.
+: > "$GH_BODY_FAIL"
+out=$(run 1); rc=$?
+check "gh failing on the body is reported" 'ERROR: gh pr view failed'
+[ "$rc" = 2 ] && echo "ok   gh body failure exit 2" || { echo "FAIL gh body failure exit $rc"; fails=1; }
+rm -f "$GH_BODY_FAIL"
 
 # The temporary worktree is gone after every run.
 [ "$(g worktree list | wc -l | tr -d ' ')" = 1 ] && echo "ok   worktree removed" || { echo "FAIL worktree left: $(g worktree list)"; fails=1; }
