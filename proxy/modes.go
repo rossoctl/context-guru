@@ -103,9 +103,13 @@ type reqInfo struct {
 	session  string
 	// requestID is the id of the request's accountant record (Ctx.RequestID); "" when none.
 	requestID string
-	bypassed  bool
-	models    components.ModelSpec
-	window    int
+	// project and at are the request's project and start time. The off-path run of observe mode needs them for the
+	// call events of its model calls (sendRunCalls).
+	project  string
+	at       time.Time
+	bypassed bool
+	models   components.ModelSpec
+	window   int
 	// windowExact says window is published for THIS model rather than a family guess —
 	// carried alongside it so a component deciding "how full is the context" can decline
 	// rather than act on a figure the substring table of last resort got 5x wrong.
@@ -200,7 +204,11 @@ func (h *Handler) observe(r *reqInfo) {
 		// clean (a real request must never replay a decision that was never enforced),
 		// but the frozen decisions still have to accumulate across turns or the
 		// projection under-reports what enforcing would achieve.
-		apply.BodyOpts(logging.With(ctx, lg), info.tn.Pipe, info.tn.Shadow, oo)
+		res := apply.BodyOpts(logging.With(ctx, lg), info.tn.Pipe, info.tn.Shadow, oo)
+		// The off-path run makes real model calls (extraction, summaries), and the request path gets no trace of
+		// them (applyMode gives the zero trace in observe mode). So this job sends their call events: once, as
+		// the request path does in the other modes (#1844).
+		sendRunCalls(h.opts.Events, res.Trace, info.tn.ID, info.project, info.at, h.opts.Prices)
 		// The pipeline already emitted mode-stamped reports through the emitter; the
 		// Aggregator routes anything stamped observe into the potential_* namespace. No
 		// separate recording call here, which is what keeps the two namespaces from

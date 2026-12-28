@@ -57,6 +57,7 @@ func NameAppliedOps(rr *components.RunReport, ops []accountant.Operation) (named
 		return ops, nil
 	}
 	named = ops
+	copied := false
 	for i, op := range ops {
 		if op.Kind != accountant.KindRewrite || op.DryRun || op.ID != "" || op.ChangeID == "" {
 			continue
@@ -64,8 +65,8 @@ func NameAppliedOps(rr *components.RunReport, ops []accountant.Operation) (named
 		if _, ok := byChange[op.ChangeID]; !ok {
 			continue
 		}
-		if &named[0] == &ops[0] { // first change: copy once
-			named = append([]accountant.Operation(nil), ops...)
+		if !copied { // first change: copy once
+			named, copied = append([]accountant.Operation(nil), ops...), true
 		}
 		named[i].ID = AppliedCallPrefix + op.ChangeID
 	}

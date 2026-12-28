@@ -1,15 +1,22 @@
 package proxy
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	bschemas "github.com/maximhq/bifrost/core/schemas"
 
 	"github.com/rossoctl/accountant"
 	acevents "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/internal/testutil"
+	"github.com/rossoctl/context-guru/store"
 )
 
 // newCallsEmitter is an emitter with the engine's own names, so call.reason keeps the engine's values.
@@ -101,5 +108,56 @@ func TestEmitEventNamesTheAppliedCall(t *testing.T) {
 	c2.emitEvent(Usage{FreshInput: 1}, true)
 	if ops, _ := attr(onlyRecord(t, logger2), "acct.ops"); strings.Contains(ops.AsString(), "applied_call") {
 		t.Errorf("acct.ops = %q, want no applied_call", ops.AsString())
+	}
+}
+
+// callMaker is a component that reports one model call on its report, as extract_llm does.
+type callMaker struct{}
+
+func (callMaker) Name() string                 { return "callmaker" }
+func (callMaker) Enabled(*components.Ctx) bool { return true }
+func (callMaker) Reformat(_ *bschemas.BifrostChatRequest, rep *components.Report, c *components.Ctx) error {
+	rep.Calls = []components.ModelCall{{Component: "extract_llm", Model: "claude-3", PromptTokens: 20, CompletionTokens: 4,
+		Reason: components.ReasonInline, ParentRequestID: c.RequestID, Status: 200}}
+	return nil
+}
+
+// A call that the pipeline makes is reported once in every mode. Observe mode runs the pipeline off-path on a
+// copy, and the request path gets the zero trace, so the off-path job must send the events (#1844).
+func TestEveryModeSendsOneCallEventForTheRunsCall(t *testing.T) {
+	for _, mode := range []components.Mode{components.ModeSync, components.ModeObserve} {
+		t.Run(string(mode), func(t *testing.T) {
+			em, logger := newCallsEmitter(t)
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"ok":true}`))
+			}))
+			defer up.Close()
+			h := New(components.NewPipeline([]components.Component{callMaker{}}, nil), store.NewMemory(store.Options{}), nil,
+				Options{OpenAIUpstream: up.URL, AnthropicUpstream: up.URL, Mode: mode, Events: em})
+			defer h.Close()
+			srv := httptest.NewServer(h.Mux())
+			defer srv.Close()
+			body := `{"model":"gpt-4o","messages":[{"role":"user","content":"hello there"}]}`
+			resp, err := http.Post(srv.URL+"/openai/v1/chat/completions", "application/json", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+
+			isCall := func() (n int) {
+				for _, r := range logger.all() {
+					if _, ok := attr(r, "call.reason"); ok {
+						n++
+					}
+				}
+				return n
+			}
+			testutil.WaitFor(t, "the call event", func() bool { return isCall() >= 1 })
+			if n := isCall(); n != 1 {
+				t.Errorf("got %d call events, want 1", n)
+			}
+		})
 	}
 }

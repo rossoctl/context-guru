@@ -1450,6 +1450,8 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 					endpoint:              up.base,
 					route:                 up.path,
 					requestID:             accRequestID,
+					project:               project,
+					at:                    capStart,
 				})
 			},
 			Applied: func(tr apply.Trace, added time.Duration) {
@@ -1474,7 +1476,6 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				// request after the agent's own compaction is found here (thread.Result.AfterCompaction,
 				// #947). It was read off `orig`, the request as the agent sent it.
 				cp.noteThread(th)
-				ac.emitCalls(tr) // observe mode: the run still reports its calls
 				// ac's own copy (round-2 review on #1710): with the dashboard off, ac is the lean
 				// capture accCapture built, a different value from cp (nil). Without this, a record
 				// accDrop drops before accEnd ever runs carries no thread id at all, and emitEvent's
