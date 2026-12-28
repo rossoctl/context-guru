@@ -26,9 +26,9 @@ func TestDeferDetailOnlyListsTheCallButDoesNotBillItAgain(t *testing.T) {
 			callCtx, callSink := cheapmodel.WithDetachedSink(context.Background())
 			cheapmodel.ReplayUsage(callCtx, "claude-sonnet-5", 281, 683, 0, 43400)
 			if tc.detailOnly {
-				deferDetailOnly(st, "s1", "cache_aware_summarizer", "prefix_ask", "keepalive_substitute", 12, callSink)
+				deferDetailOnly(callOrigin{}, st, "s1", "cache_aware_summarizer", "prefix_ask", "keepalive_substitute", 12, callSink)
 			} else {
-				deferUsage(st, "s1", "cache_aware_summarizer", "prefix_ask", "keepalive_substitute", 12, callSink)
+				deferUsage(callOrigin{}, st, "s1", "cache_aware_summarizer", "prefix_ask", "keepalive_substitute", 12, callSink)
 			}
 
 			turnSink := &cheapmodel.Sink{}
@@ -38,6 +38,10 @@ func TestDeferDetailOnlyListsTheCallButDoesNotBillItAgain(t *testing.T) {
 			if len(rep.Calls) != 1 || rep.Calls[0].Strategy != "prefix_ask/keepalive_substitute" ||
 				rep.Calls[0].CacheRead != 43400 {
 				t.Fatalf("want one detail row for the call, got %+v", rep.Calls)
+			}
+			if rep.Calls[0].BilledElsewhere != tc.detailOnly {
+				t.Fatalf("the reported call has BilledElsewhere = %v, want %v: a host that books spend operations would book it twice",
+					rep.Calls[0].BilledElsewhere, tc.detailOnly)
 			}
 			if calls, _, _ := turnSink.Totals(); calls != tc.wantCalls {
 				t.Fatalf("next turn's ledger saw %d calls, want %d", calls, tc.wantCalls)

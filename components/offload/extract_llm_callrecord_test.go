@@ -80,10 +80,10 @@ func TestExtractLLMLogsOneRecordPerCall(t *testing.T) {
 		},
 	}
 	c := &components.Ctx{
-		Session: "callrecord-test",
-		Store:   store.NewMemory(store.Options{}),
-		Ctx:     ctx,
-		Model:   components.ModelSpec{Static: model, Incoming: model},
+		Session: "callrecord-test", RequestID: "r5", Thread: "th-1",
+		Store: store.NewMemory(store.Options{}),
+		Ctx:   ctx,
+		Model: components.ModelSpec{Static: model, Incoming: model},
 	}
 	rep := &components.Report{Component: "extract_llm"}
 	if _, err := e.Offload(req, rep, c); err != nil {
@@ -96,6 +96,13 @@ func TestExtractLLMLogsOneRecordPerCall(t *testing.T) {
 	}
 	if len(rep.Calls) == 0 {
 		t.Fatal("no ModelCall was reported, so there was no call to log")
+	}
+
+	// The call names its parent request and thread, and why it ran (#1844).
+	if mc := rep.Calls[0]; mc.ID == "" || mc.ParentRequestID != "r5" || mc.ParentThread != "th-1" ||
+		mc.Reason != components.ReasonInline {
+		t.Errorf("call = id %q parent %q/%q reason %q, want an id, r5/th-1 and inline",
+			mc.ID, mc.ParentRequestID, mc.ParentThread, mc.Reason)
 	}
 
 	got := records(t, buf, "cg.extract_llm.call")

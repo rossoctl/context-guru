@@ -71,7 +71,7 @@ var finClass = hostcheck.Registry{
 	"RatioTokens": {Kind: hostcheck.Optional, Effect: "the next turn's byte-to-token fallback uses the model's table, not the live ratio (#1533)"},
 	"RatioBytes":  {Kind: hostcheck.Optional, Effect: "same fallback as RatioTokens"},
 	"Forwarded": {Kind: hostcheck.Optional,
-		Effect: "treated as not forwarded; the warm sweep's question does not run for this response"},
+		Effect: "treated as not forwarded; the warm sweep's question does not run for this response, and each held cache-aware summary the host releases is recorded with the reason retry_after_error"},
 	"CacheRead":      {Kind: hostcheck.Optional, Effect: "0 cache-read tokens recorded for the response"},
 	"ObserveSession": {Kind: hostcheck.Optional, Effect: "the shadow record is skipped"},
 	"ObserveThread":  {Kind: hostcheck.Optional, Effect: "the off-path run keeps Fin.ThreadID"},

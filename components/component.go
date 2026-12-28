@@ -520,6 +520,10 @@ type Ctx struct {
 	OnSpliceInput func(at int, removed []schemas.ChatMessage)
 	Ctx           context.Context
 	Session       string
+	// RequestID is the host's id for this request ("" when the host has none). A component copies it into
+	// ModelCall.ParentRequestID of each call it starts, also a call that ends after the request. It is an
+	// opaque id: no component reads it for a decision.
+	RequestID string
 	// Thread is the thread of the session this request belongs to (main agent, a subagent, a
 	// fork): "" for the primary thread. A component that keeps per-CONVERSATION state between
 	// requests, outside the Store's session keys, keys it by thread.Key(Session, Thread) — each
@@ -1112,8 +1116,26 @@ type ModelCall struct {
 	CompletionTokens int64
 	CacheRead        int64
 	CacheWrite       int64
-	CostUSD          float64
-	Accepted         bool
+	// CacheWrite1h is the part of CacheWrite the provider billed at the one-hour rate: a subset, never an
+	// addition (0 when unknown or none).
+	CacheWrite1h int64
+	CostUSD      float64
+	Accepted     bool
+	// ID is the op id of this call, from NewCallID. It is the same on every record of the call: the report,
+	// the accountant operation (accrec.CallOps) and any later request that names the call. "" when the
+	// component does not mint one.
+	ID string
+	// ParentRequestID and ParentThread name the request that caused the call and its thread ("" for the
+	// primary thread). A late call carries them, so it can be joined to its parent after the parent's own
+	// record is written. ParentRequestID is "" when the host gave the pipeline no request id (Ctx.RequestID).
+	ParentRequestID string
+	ParentThread    string
+	// Reason is why the call started: one of the Reason* constants, "" when unknown.
+	Reason string
+	// BilledElsewhere says another record already books this call's spend: the keeper books a committed
+	// keep-alive substitute on the ping it replaced (accrec.KeepAliveEntries). A host that books spend operations
+	// must not book this call again (accrec.CallOps skips it). The call's tokens and cost still show in a report.
+	BilledElsewhere bool
 	// GateReason is what the economic gate concluded, including when it was overridden — the
 	// counterfactual an operator needs to see after choosing to override it.
 	GateReason string

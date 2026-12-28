@@ -153,6 +153,7 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 	spanCopy := make([]bschemas.ChatMessage, len(span))
 	copy(spanCopy, span)
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
+	origin := originOf(c)
 	// Snapshotted HERE too, same reason as session/st/mode above: commitAsyncSummary and
 	// deferUsage both check it right before they write, against st's state at COMMIT time — a
 	// read from inside the goroutine would never see an erase that ran and finished before the
@@ -195,7 +196,7 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 		// input, and a cost we incurred is a cost we report. Gated on the same erase check
 		// commitAsyncSummary uses below (#1801 review, finding 3).
 		if eraseStillSafe(st, before, hasGen) {
-			deferUsage(st, session, "cache_aware_summarizer", path, trigger, callMs, callSink)
+			deferUsage(origin, st, session, "cache_aware_summarizer", path, trigger, callMs, callSink)
 		}
 		if err != nil {
 			classifyCallErr(ctx, session, err)
@@ -335,6 +336,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		"session", c.Session)
 
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
+	origin := originOf(c)
 	// Snapshotted before the call below, which can run for up to timeout (cacheAwareTimeout by
 	// default): the same race commitAsyncSummary's other callers guard against, just synchronous
 	// here instead of in a detached goroutine.
@@ -397,9 +399,9 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 			return
 		}
 		if res.Committed {
-			deferDetailOnly(st, session, "cache_aware_summarizer", path, "keepalive_substitute_billed", callMs, callSink)
+			deferDetailOnly(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute_billed", callMs, callSink)
 		} else {
-			deferUsage(st, session, "cache_aware_summarizer", path, "keepalive_substitute", callMs, callSink)
+			deferUsage(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute", callMs, callSink)
 		}
 	}()
 	if err != nil {

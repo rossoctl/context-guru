@@ -27,6 +27,10 @@ type Opts struct {
 	API string
 	// Session is the host-supplied session id ("" => content hash).
 	Session string
+	// RequestID is the host's id for this request, "" when it has none. It reaches the components as
+	// Ctx.RequestID, and from there each model call a component starts (ModelCall.ParentRequestID), so a call
+	// that ends after the request can still be joined to it. Use the id the host gives the request's own record.
+	RequestID string
 	// ThreadOf, when set, finds the thread of the session this request belongs to (see
 	// package thread). It is called once, as soon as the session id is resolved and BEFORE the
 	// pipeline runs, so components see the thread on Ctx.Thread; the result rides on
@@ -183,6 +187,8 @@ var optsClass = hostcheck.Registry{
 		Effect: "selects Chat Completions/Messages, the default wire shape"},
 	"Session": {Kind: hostcheck.Optional,
 		Effect: "falls back to a content hash of the system prompt and the first user message; two tenants running the same agent on the same repository collide without Tenant set"},
+	"RequestID": {Kind: hostcheck.Optional,
+		Effect: "each model call a component makes has no parent request id, so a call that ends after its request cannot be joined to it"},
 	"ThreadOf": {Kind: hostcheck.Optional,
 		Effect: "every request stays on the primary thread; no thread-aware splitting"},
 	"Tenant": {Kind: hostcheck.Optional,
