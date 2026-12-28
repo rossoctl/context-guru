@@ -149,8 +149,9 @@ see "Sizing for a small pod", below):
 2. Mount it in the `clickhouse` container. Each file goes to its own folder, so use `subPath`.
    **The 4 `add` ops below are for a fresh Deployment with no `clickhouse-config` mounts yet.**
    On a Deployment that already has `system-logs.xml`/`no-query-profiler.xml` mounted (#1853),
-   drop those two ops and keep only the `small-pod.xml`/`small-pod-profile.xml` ones -- `add` on
-   an index that already exists fails:
+   drop those two ops and keep only the `small-pod.xml`/`small-pod-profile.xml` ones -- the
+   `-` path appends, so all 4 apply without error, but the API server then rejects the pod spec
+   for a duplicate volume name and duplicate `mountPath`s:
 
    ```
    oc -n <ns> patch deployment events-clickhouse --type=json -p '[
