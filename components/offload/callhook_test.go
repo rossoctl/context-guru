@@ -291,12 +291,18 @@ func TestTheLastResortMergeKeepsBookingMarksApart(t *testing.T) {
 	if evs := accrec.LateCalls(callsOfRecord(deferredUsage{Calls: rows}, nil), accrec.LateCallIn{}); len(evs) != 1 || evs[0].ID != "plain" {
 		t.Errorf("events = %+v, want the unmarked row only", evs)
 	}
-	// Every mark set gets at most one extra row.
-	for i, m := range []deferredCall{{SpendBooked: true}, {EventSent: true, SpendBooked: true}, {SpendBooked: true}} {
+	// Every mark set gets at most one extra row, and a later call of that set merges into it (rule 3 for a rule-4
+	// row): the record ends at exactly the bound, 11 rows.
+	for i, m := range []deferredCall{{SpendBooked: true}, {EventSent: true, SpendBooked: true}, {SpendBooked: true}, {SpendBooked: true}} {
 		m.ID, m.Component, m.In = fmt.Sprintf("x-%d", i), fmt.Sprintf("x%d", i), 1
 		calls = mergeOverflow(calls, m)
 	}
-	if max := maxDeferredCallDetails + maxOverflowRows + bookingMarkSets; len(calls) > max {
-		t.Errorf("rows = %d, over the bound %d", len(calls), max)
+	if want := maxDeferredCallDetails + maxOverflowRows + bookingMarkSets - 1; len(calls) != want || want != 11 {
+		t.Fatalf("rows = %d, want exactly %d (11)", len(calls), want)
+	}
+	for _, c := range calls[maxDeferredCallDetails:] {
+		if c.SpendBooked && !c.EventSent && c.Overflow != 3 {
+			t.Errorf("the {SpendBooked} row holds %d calls, want 3", c.Overflow)
+		}
 	}
 }

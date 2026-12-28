@@ -478,9 +478,9 @@ type deferredCall struct {
 	// Result): when it was sent (Unix ms, 0 unknown), the upstream status (0: no answer), the class of a
 	// transport failure (an events.Failure value) and the provider error class of a 4xx. Metadata only: the
 	// error class holds a type, a fixed class and numbers, never the message text (#1844).
-	// Overflow is the number of calls merged into this row when the session's list of rows was full
-	// (maxDeferredCallDetails): 0 for a row of one call. A merged row keeps the tokens of every call merged
-	// into it, so each billed token reaches a components.ModelCall (#1844). Its id is the first merged
+	// Overflow is the number of calls in an overflow row (a row made when the session's list of rows was full,
+	// maxDeferredCallDetails): 0 for a normal row; an overflow row counts every call it holds, also when it holds
+	// one. An overflow row keeps the tokens of every call merged into it, so each billed token reaches a components.ModelCall (#1844). Its id is the first merged
 	// call's, and no checkpoint names it.
 	Overflow int `json:"overflow,omitempty"`
 	// EventSent and SpendBooked say what the host's hook booked when this row was written
@@ -549,8 +549,9 @@ func reasonOf(trigger string, o callOrigin) string {
 
 // maxOverflowRows bounds the overflow rows a full list may add (mergeOverflow): one for each component,
 // model, reason and booking marks, up to this many, plus at most one more row for each set of booking marks
-// that has no row yet (bookingMarkSets). So a session's record holds at most maxDeferredCallDetails +
-// maxOverflowRows + bookingMarkSets rows.
+// that has no row yet (rule 4 of mergeOverflow). The first maxOverflowRows rows always hold at least one set of
+// marks, so rule 4 adds at most bookingMarkSets-1 rows. A session's record holds at most
+// maxDeferredCallDetails + maxOverflowRows + bookingMarkSets - 1 = 11 rows.
 const maxOverflowRows = 4
 
 // bookingMarkSets is the number of different (EventSent, SpendBooked) pairs a row can have.
@@ -561,7 +562,8 @@ const bookingMarkSets = 4
 //  1. into the overflow row of the same component, model, reason and booking marks;
 //  2. else into a new overflow row, while there are fewer than maxOverflowRows;
 //  3. else into the last overflow row with the same booking marks (the last-resort merge);
-//  4. else into a new overflow row: no row has these marks yet (at most bookingMarkSets such rows).
+//  4. else into a new overflow row: no row has these marks yet (at most bookingMarkSets-1 such rows, because
+//     the rows of rule 2 already hold at least one set of marks).
 //
 // A merge never mixes booking marks: a row's EventSent and SpendBooked say what a host's hook booked for every
 // call in it, so a call that no hook booked never merges into a row whose event or spend was booked (its
