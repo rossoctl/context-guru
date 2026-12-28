@@ -1,0 +1,20 @@
+<!--
+  ClickHouse users override: turn off the per-query sampling profiler.
+
+  Mount at /etc/clickhouse-server/users.d/no-query-profiler.xml. It is a users.d file, not a
+  config.d file, because these are query settings of the `default` settings profile. The server
+  applies that profile first, to every account, also to the SQL accounts of
+  clickhouse/007_access.sql. Their own profiles do not set these two settings.
+
+  Why: the default samples each query thread every 1 s (1000000000 ns). The samples go to
+  system.trace_log. system-logs.xml removes that log, so the samples have no use. 0 turns the
+  profiler off, so no query pays for it. See README.md, "ClickHouse system logs".
+-->
+<clickhouse>
+    <profiles>
+        <default>
+            <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
+            <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
+        </default>
+    </profiles>
+</clickhouse>

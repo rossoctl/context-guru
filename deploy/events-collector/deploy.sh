@@ -81,6 +81,9 @@ validate_local() {
     shellcheck -x "$HERE/install.sh" && ok "shellcheck: install.sh is clean"
     shellcheck -x "$HERE/deploy.sh" && ok "shellcheck: deploy.sh is clean"
   fi
+  if command -v xmllint >/dev/null 2>&1; then
+    xmllint --noout "$HERE"/clickhouse-config/*.xml && ok "xmllint: the ClickHouse config files are well-formed"
+  fi
   if command -v otelcol-contrib >/dev/null 2>&1; then
     otelcol-contrib validate --config="$HERE/otel-collector.yml" >/dev/null && ok "otelcol-contrib validate: config is valid"
   else

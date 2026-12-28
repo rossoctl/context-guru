@@ -1,0 +1,80 @@
+<!--
+  ClickHouse server override: limit ClickHouse's OWN system logs (system.*_log tables).
+
+  Mount at /etc/clickhouse-server/config.d/system-logs.xml. The server merges it into its
+  config.xml at start. It is NOT a DDL file: never put it in ../clickhouse/, because every file
+  in that folder runs as an init script at first start.
+
+  Why: with the image defaults, the system logs grew to ~5.8 GiB in 5.5 days, while the event
+  tables held < 10 MiB. The merges of those logs used 2.4 CPU cores and pushed the server to its
+  memory limit (427,385 MEMORY_LIMIT_EXCEEDED errors). The collector's INSERTs then failed about
+  once an hour. See README.md, "ClickHouse system logs".
+
+  Checked against the defaults in /etc/clickhouse-server/config.xml of
+  clickhouse/clickhouse-server:25.12 (25.12.11.4). Element names are the image's own.
+-->
+<clickhouse>
+    <!-- Server log file (/var/log/clickhouse-server/). The image default is `trace` with 10 files
+         of 1000M each, which can fill 10 GB of an emptyDir. `warning` keeps errors and warnings
+         only; 5 files of 100M are enough for that. -->
+    <logger>
+        <level>warning</level>
+        <size>100M</size>
+        <count>5</count>
+    </logger>
+
+    <!-- The server-wide sampling profiler. The default samples every thread every 10 s
+         (10000000000 ns), with or without a query. In production these samples were most of
+         system.trace_log: 85,642 of 86,261 `Real` samples had no query_id. 0 turns it off. -->
+    <global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>
+    <global_profiler_cpu_time_period_ns>0</global_profiler_cpu_time_period_ns>
+
+    <!-- KEEP, with a short TTL: the logs that help to debug this stack. -->
+
+    <!-- Every query, with its error and its memory use: the first place to look when the
+         collector's INSERT fails. The default has no TTL. -->
+    <query_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </query_log>
+    <!-- Part creation, merges and removals: shows whether merges keep up with the inserts.
+         The default has no TTL. -->
+    <part_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </part_log>
+    <!-- One row for each error code that changed, each second: the history of
+         MEMORY_LIMIT_EXCEEDED. system.errors holds only the totals since the start. Small (about
+         1.5 MiB in 5.5 days). The default has no TTL. -->
+    <error_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </error_log>
+    <!-- Not changed: crash_log (normally empty) and asynchronous_insert_log (default TTL 3 days). -->
+
+    <!-- REMOVE: logs this stack does not read. Each one writes rows all the time, and each
+         table costs background merges. The live views (system.metrics,
+         system.asynchronous_metrics, system.events, system.errors, system.processes) stay. -->
+
+    <!-- Stack samples from the profilers. 4.20 GiB / 242M rows in 5.5 days in production. -->
+    <trace_log remove="1"/>
+    <!-- A copy of the server log, at `trace` level by default. 977 MiB / 17.5M rows. The log file
+         above keeps the warnings and errors. -->
+    <text_log remove="1"/>
+    <!-- Snapshot of every asynchronous metric, every second. 299 MiB / 1.24 billion rows. -->
+    <asynchronous_metric_log remove="1"/>
+    <!-- Snapshot of every metric and profile event, every second. 128 MiB. -->
+    <metric_log remove="1"/>
+    <!-- Metrics of each query, every second. query_log already has the totals. -->
+    <query_metric_log remove="1"/>
+    <!-- One row for each pipeline step of each query. Profiling only. -->
+    <processors_profile_log remove="1"/>
+    <!-- One row for each view that each INSERT runs. The *_mv views of clickhouse/ run on every
+         collector INSERT, so this log grows with the traffic. The views work without it. -->
+    <query_views_log remove="1"/>
+    <!-- One row for each thread of each query (off by default with log_query_threads = 0). -->
+    <query_thread_log remove="1"/>
+    <!-- ClickHouse's own tracing spans. We do not send trace context to ClickHouse. -->
+    <opentelemetry_span_log remove="1"/>
+    <!-- Background tasks that take more than 30 ms. Profiling only. -->
+    <background_schedule_pool_log remove="1"/>
+    <!-- XRay function profiling. Profiling only. -->
+    <instrumentation_trace_log remove="1"/>
+</clickhouse>

@@ -38,6 +38,7 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `clickhouse/006_curated_views.sql` | The views a researcher actually queries (`requests`, `threads`, `savings`, etc). |
 | `clickhouse/007_access.sql` | The read-only role, settings profile and quota every researcher account gets. |
 | `clickhouse/check_allowlist.py` | Checks `otel-collector.yml`'s E3 allowlist against every key `002-005_*.sql` reads (see Tests, below). |
+| `clickhouse-config/system-logs.xml`, `clickhouse-config/no-query-profiler.xml` | ClickHouse server config (`config.d`, `users.d`) that limits ClickHouse's own system logs. Not DDL. See "ClickHouse system logs". |
 | `compose.yaml` | The whole stack on one machine, for development. |
 | `install.sh` | Installs the stack on a server (also `status`, `account`, `nginx`, `remove`). |
 | `deploy.sh` | Runs `install.sh` on the server from your laptop, over ssh. |
@@ -68,6 +69,111 @@ typed tables' `CREATE TABLE IF NOT EXISTS` does not alter an existing table's `T
 re-install with a new retention value keeps whichever TTL the table already had. `upgrade-sql.sh`
 (see "Upgrade a running server") does not change a `TTL` either -- an operator who needs a real
 retention change today runs `ALTER TABLE ... MODIFY TTL` by hand against the live table.
+
+## ClickHouse system logs
+
+ClickHouse writes its own logs into `system.*_log` tables. **With the image defaults, these logs
+filled the server.** `clickhouse-config/` limits them. Both files are server config, not DDL, so
+they live outside `clickhouse/` (every file there runs as an init script).
+
+What we saw in one production deployment (8Gi memory limit), after 5.5 days:
+
+- `system.trace_log` 4.20 GiB (242M rows), `text_log` 977 MiB, `asynchronous_metric_log`
+  299 MiB (1.24 billion rows), `part_log` 232 MiB, `metric_log` 128 MiB.
+- The event tables together: less than 10 MiB.
+- The merges of the system logs used 2.4 CPU cores. The server reached its memory limit
+  (427,385 `MEMORY_LIMIT_EXCEEDED` errors). The collector's INSERTs into `otel_logs` failed
+  about once an hour.
+
+What the two files do (each choice has its reason in a comment in the file):
+
+| Log or setting | New value | Default |
+|---|---|---|
+| `trace_log`, `text_log`, `metric_log`, `asynchronous_metric_log`, `query_metric_log`, `processors_profile_log`, `query_views_log`, `query_thread_log`, `opentelemetry_span_log`, `background_schedule_pool_log`, `instrumentation_trace_log` | off (`remove="1"`) | on |
+| `query_log`, `part_log`, `error_log` | TTL 7 days | no TTL |
+| `global_profiler_real_time_period_ns`, `global_profiler_cpu_time_period_ns` (server-wide profiler) | 0 (off) | 10 s |
+| `query_profiler_real_time_period_ns`, `query_profiler_cpu_time_period_ns` (`users.d`, `default` profile) | 0 (off) | 1 s |
+| Server log file (`logger`) | `warning`, 5 files of 100M | `trace`, 10 files of 1000M |
+
+`compose.yaml` and `install.sh` mount both files. `deploy.sh` copies them with the rest of the
+folder.
+
+### What happens to the old tables
+
+ClickHouse does not drop a system log table when you change its config. Checked on 25.12:
+
+- A **removed** log keeps its old table. ClickHouse stops writing to it. The data stays on disk.
+- A log whose **definition changed** (here: the new TTL) gets a new table. ClickHouse renames the
+  old one to `<name>_0` (for example `query_log_0`). The old table keeps the old data and has no
+  TTL.
+
+To get the disk space back, drop the old tables after the restart:
+
+```sql
+DROP TABLE IF EXISTS system.trace_log SYNC;
+DROP TABLE IF EXISTS system.text_log SYNC;
+DROP TABLE IF EXISTS system.metric_log SYNC;
+DROP TABLE IF EXISTS system.asynchronous_metric_log SYNC;
+DROP TABLE IF EXISTS system.query_metric_log SYNC;
+DROP TABLE IF EXISTS system.processors_profile_log SYNC;
+DROP TABLE IF EXISTS system.query_views_log SYNC;
+DROP TABLE IF EXISTS system.query_thread_log SYNC;
+DROP TABLE IF EXISTS system.opentelemetry_span_log SYNC;
+DROP TABLE IF EXISTS system.background_schedule_pool_log SYNC;
+DROP TABLE IF EXISTS system.instrumentation_trace_log SYNC;
+DROP TABLE IF EXISTS system.query_log_0 SYNC;
+DROP TABLE IF EXISTS system.part_log_0 SYNC;
+DROP TABLE IF EXISTS system.error_log_0 SYNC;
+```
+
+A later change of a definition makes `_1`, and so on. To list all the renamed tables, run
+`SELECT name FROM system.tables WHERE database = 'system' AND match(name, '_log_[0-9]+$')`.
+
+### OpenShift
+
+The OpenShift manifests are not in this repo. To add the two files to an existing
+`events-clickhouse` Deployment:
+
+1. Create a ConfigMap from the two files:
+
+   ```
+   oc -n <ns> create configmap events-clickhouse-config \
+     --from-file=deploy/events-collector/clickhouse-config/system-logs.xml \
+     --from-file=deploy/events-collector/clickhouse-config/no-query-profiler.xml
+   ```
+
+2. Mount it in the `clickhouse` container. Each file goes to its own folder, so use `subPath`:
+
+   ```
+   oc -n <ns> patch deployment events-clickhouse --type=json -p '[
+     {"op":"add","path":"/spec/template/spec/volumes/-",
+      "value":{"name":"clickhouse-config","configMap":{"name":"events-clickhouse-config"}}},
+     {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts/-",
+      "value":{"name":"clickhouse-config","mountPath":"/etc/clickhouse-server/config.d/system-logs.xml","subPath":"system-logs.xml","readOnly":true}},
+     {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts/-",
+      "value":{"name":"clickhouse-config","mountPath":"/etc/clickhouse-server/users.d/no-query-profiler.xml","subPath":"no-query-profiler.xml","readOnly":true}}
+   ]'
+   ```
+
+   Container index 0 must be the `clickhouse` container. Check it first with
+   `oc -n <ns> get deploy events-clickhouse -o jsonpath='{.spec.template.spec.containers[*].name}'`.
+   The patch changes the pod template, so OpenShift starts a new pod.
+
+3. Wait for the new pod: `oc -n <ns> rollout status deploy/events-clickhouse`.
+4. Check the result:
+
+   ```
+   oc -n <ns> exec deploy/events-clickhouse -c clickhouse -- clickhouse-client -q \
+     "SELECT name, value FROM system.server_settings WHERE name LIKE 'global_profiler%'"
+   oc -n <ns> exec deploy/events-clickhouse -c clickhouse -- clickhouse-client -q \
+     "SHOW CREATE TABLE system.query_log" | grep -o 'TTL event_date[^\\]*'
+   ```
+
+   Expect both profiler values to be 0, and `TTL event_date + toIntervalDay(7)`.
+5. Drop the old tables (see above).
+
+A `subPath` mount does not follow a later change to the ConfigMap. After you change a file,
+update the ConfigMap and run `oc -n <ns> rollout restart deploy/events-clickhouse`.
 
 ## Deploy from your laptop
 
@@ -334,6 +440,7 @@ belt-and-braces against the same class of bug either guard alone would catch.
 | Collector config | `otelcol-contrib validate --config=otel-collector.yml` | The config is valid. |
 | Shell syntax | `bash -n install.sh && bash -n deploy.sh && bash -n upgrade-sql.sh` | The scripts parse. |
 | Shell lint | `shellcheck -x install.sh deploy.sh upgrade-sql.sh` | No obvious shell bugs. |
+| ClickHouse config is well-formed | `xmllint --noout clickhouse-config/*.xml` | The two server config files parse as XML. |
 | Upgrade applies | Apply the old `clickhouse/*.sql` to an empty ClickHouse, then pipe `./upgrade-sql.sh` into it twice | The migrations and `MODIFY QUERY` apply, and a second run changes nothing. |
 | DDL applies | `docker compose -f compose.yaml up -d`, then check `clickhouse-client --query 'SHOW TABLES'` | The schema in `clickhouse/*.sql` applies cleanly end to end. |
 | Allowlist/view agreement | `python3 clickhouse/check_allowlist.py` | Every `LogAttributes[...]` key the SQL reads matches `otel-collector.yml`'s E3 allowlist regex -- the two layers cannot silently drift apart. |
