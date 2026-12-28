@@ -105,7 +105,12 @@ naming every unset Required field. This library does that once per process:
   in `apply.Opts` (`apply.OptsFieldClass`). `PrefixAsk` is Optional: the proxy gives nil on a
   route with no prefix question, request by request. `ResolveHeadTTL` is Optional: nil is a full
   answer (the account's own pair) for a host with no manager strategies. A host with them must set
-  it. The check is live for every host that calls `ApplyMode`.
+  it. The check is live for every host that calls `ApplyMode`. It also looks inside `Request`
+  (#1864). A whole `Request` with every field zero is reported as `Request`. A `Request` with some
+  field set is checked field by field, and `Tracker` is Required, with the class and text of
+  `apply.Opts`. The other fields are facts of one request, such as `Provider`, `Body` and `Models`
+  (resolved per request, zero with no incoming client and no static model), and are never reported.
+  The line reads `Request.Tracker unset: ...`.
 - `keepalive.CanSweepAtPing`, for `SweepAtPingInput` (#1850), guarded by its own `sync.Once`, on
   the first call that passes the kill-switch, provider and session gates. Four of its fields are
   facts (`false`, `""`, the zero `Policy` are real answers), so they are Optional. `ToolSeen` is
