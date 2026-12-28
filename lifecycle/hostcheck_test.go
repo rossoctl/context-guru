@@ -174,10 +174,18 @@ func TestModeInputClassCoversEveryField(t *testing.T) {
 	}
 }
 
-// TestModeInputClassTakenFromApplyIsReal fails when a field that modeInputClass reads from
-// apply.Opts has no entry there (a rename), which optsFieldClass would hide as Optional.
-func TestModeInputClassTakenFromApplyIsReal(t *testing.T) {
-	for _, name := range []string{"Bypass", "SelfRates", "RatesFor", "ThreadOf", "Mode", "PrefixAsk", "CanSweepAtPing", "OneHourFirst"} {
+// TestModeInputBorrowedClassesAreKnownToApply walks every entry of modeInputClass whose class comes
+// from apply.Opts (borrowOptsClasses records them while the registry is built, so there is no second
+// list of names here). It fails when apply has no such field (a rename or a typo), which
+// borrowOptsClasses would hide as Optional. It also fails when ModeInput has no such field.
+func TestModeInputBorrowedClassesAreKnownToApply(t *testing.T) {
+	if len(borrowedFromApply) == 0 {
+		t.Fatal("no entry of modeInputClass is borrowed from apply.Opts; the walk checks nothing")
+	}
+	if len(unknownToApply) > 0 {
+		t.Errorf("modeInputClass borrows field(s) apply.Opts does not classify: %v", unknownToApply)
+	}
+	for _, name := range borrowedFromApply {
 		c, ok := apply.OptsFieldClass(name)
 		if !ok || c.Effect == "" {
 			t.Errorf("apply.Opts has no classified field %q", name)
@@ -185,6 +193,9 @@ func TestModeInputClassTakenFromApplyIsReal(t *testing.T) {
 		if modeInputClass[name] != c {
 			t.Errorf("modeInputClass[%q] = %+v, want apply's %+v", name, modeInputClass[name], c)
 		}
+	}
+	if stale := hostcheck.Stale(reflect.TypeOf(ModeInput{}), modeInputClass); len(stale) > 0 {
+		t.Errorf("modeInputClass names field(s) ModeInput no longer has: %v", stale)
 	}
 }
 

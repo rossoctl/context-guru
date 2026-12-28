@@ -20,8 +20,9 @@ func TestProxyWiresEveryRequiredHostInputHook(t *testing.T) {
 	h, _ := dashHandler(t, up.URL, dash.Options{})
 	defer h.Close()
 
-	// One request on each provider, and one with no thread resolver, no rate card and no incoming
-	// client: the shapes where an Optional hook (PrefixAsk, ThreadOf, RatesFor) is nil.
+	// One Anthropic request and one OpenAI Responses request. The second is the shape where an
+	// Optional hook (PrefixAsk) is nil. The test sets no thread resolver and no rate card on either,
+	// so ThreadOf and RatesFor are nil on both.
 	reqs := map[string]*reqInfo{
 		"anthropic": {ctx: context.Background(), provider: bschemas.Anthropic, body: threadBody("hi"), tn: h.static.Load()},
 		"openai": {ctx: context.Background(), provider: bschemas.OpenAI, api: "responses", body: threadBody("hi"),

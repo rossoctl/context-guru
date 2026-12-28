@@ -92,15 +92,26 @@ func (f Fin) Check() []string {
 	return hostcheck.Check(reflect.ValueOf(f), finClass)
 }
 
-// optsFieldClass is the class apply.Opts gives the field of the same name. ModeInput carries
-// several Opts fields through to ModeOpts unchanged, so it reads their class from apply and does
-// not write the same text again. A name apply does not know reads as Optional with no effect;
-// hostcheck_test.go fails on it, so a rename in apply cannot pass unnoticed.
-func optsFieldClass(name string) hostcheck.Class {
-	if c, ok := apply.OptsFieldClass(name); ok {
-		return c
+// borrowedFromApply names every ModeInput field whose class modeInputClass takes from apply.Opts,
+// and unknownToApply names those apply does not know. Both are filled while modeInputClass is
+// built, so hostcheck_test.go checks the real entries and not a second list of names.
+var borrowedFromApply, unknownToApply []string
+
+// borrowOptsClasses sets reg[name] to the class apply.Opts gives the field of the same name.
+// ModeInput carries several Opts fields through to ModeOpts unchanged, so it reads their class
+// from apply and does not write the same text again. A name apply does not know gets Optional with
+// no effect, so a request never fails on it (fail open), and the name goes in unknownToApply.
+// TestModeInputBorrowedClassesAreKnownToApply fails on that, so a rename in apply cannot pass.
+func borrowOptsClasses(reg hostcheck.Registry, names ...string) {
+	for _, name := range names {
+		borrowedFromApply = append(borrowedFromApply, name)
+		c, ok := apply.OptsFieldClass(name)
+		if !ok {
+			unknownToApply = append(unknownToApply, name)
+			c = hostcheck.Class{Kind: hostcheck.Optional}
+		}
+		reg[name] = c
 	}
-	return hostcheck.Class{Kind: hostcheck.Optional}
 }
 
 // modeInputClass classifies every field of ModeInput (#1850, the same #1796 pattern as preClass
@@ -113,22 +124,20 @@ func optsFieldClass(name string) hostcheck.Class {
 // and CanSweepAtPing are Required, as they are in apply.Opts: no host that runs the pipeline in
 // enforce mode has a reason to leave them nil.
 // hostcheck_test.go fails when a field here has no entry, or an entry here names no field.
-var modeInputClass = hostcheck.Registry{
-	"Request": {Kind: hostcheck.Required,
-		Effect: "apply has no provider, body or model spec to read; the request forwards unchanged"},
-	"Bypass":    optsFieldClass("Bypass"),
-	"SelfRates": optsFieldClass("SelfRates"),
-	"RatesFor":  optsFieldClass("RatesFor"),
-	"ThreadOf":  optsFieldClass("ThreadOf"),
-	"Mode":      optsFieldClass("Mode"),
-	"Cache": {Kind: hostcheck.Optional,
-		Effect: "the zero policy: the account's keep-alive and 1-hour head gate are off"},
-	"ResolveHeadTTL": {Kind: hostcheck.Optional,
-		Effect: "the account's own head-TTL pair (Cache) is used; right for a host with no manager strategies, and a host with them must set it or its strategy never reaches the request that creates the entry"},
-	"PrefixAsk":      optsFieldClass("PrefixAsk"),
-	"CanSweepAtPing": optsFieldClass("CanSweepAtPing"),
-	"OneHourFirst":   optsFieldClass("OneHourFirst"),
-}
+var modeInputClass = func() hostcheck.Registry {
+	reg := hostcheck.Registry{
+		"Request": {Kind: hostcheck.Required,
+			Effect: "apply has no provider, body or model spec to read; the request forwards unchanged"},
+		"Cache": {Kind: hostcheck.Optional,
+			Effect: "the zero policy: the account's keep-alive and 1-hour head gate are off"},
+		"ResolveHeadTTL": {Kind: hostcheck.Optional,
+			Effect: "the account's own head-TTL pair (Cache) is used; right for a host with no manager strategies, and a host with them must set it or its strategy never reaches the request that creates the entry"},
+	}
+	// These keep apply.Opts' class and text. A name here is also the ModeInput field name.
+	borrowOptsClasses(reg, "Bypass", "SelfRates", "RatesFor", "ThreadOf", "Mode",
+		"PrefixAsk", "CanSweepAtPing", "OneHourFirst")
+	return reg
+}()
 
 // Check returns every Required field of in that is currently unset, each with its effect.
 // ApplyMode calls it once per process and logs the result with hostcheck.Warn (#1850).
