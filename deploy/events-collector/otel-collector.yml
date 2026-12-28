@@ -51,6 +51,11 @@ extensions:
   #   filename: /etc/otelcol/tokens/events.txt
   health_check:
     endpoint: 0.0.0.0:13134   # deploy/central/ uses 13133; keep the two stacks' health ports apart
+  # Backs the clickhouse exporter's sending_queue (below): queued batches survive a collector
+  # restart, not just a brief retry, during a ClickHouse outage. compose.yaml and install.sh
+  # mount a persistent volume/dir at this path (context-guru#1854 item 7).
+  file_storage/events_queue:
+    directory: /var/lib/otelcol/file_storage
 
 receivers:
   otlp/events:
@@ -127,10 +132,18 @@ exporters:
       enabled: true
       initial_interval: 5s
       max_interval: 30s
-      max_elapsed_time: 300s
+      # 1h, not the exporter's 300s default: a ClickHouse restart or short outage (deploy, OOM
+      # kill, upgrade) now fits inside the retry window instead of dropping queued batches. See
+      # README.md, "What is lost when something fails".
+      max_elapsed_time: 3600s
+    # Disk-backed, not the default in-memory queue: queued batches survive a collector restart
+    # while ClickHouse is down, not just a live retry loop (context-guru#1854 item 7).
+    sending_queue:
+      enabled: true
+      storage: file_storage/events_queue
 
 service:
-  extensions: [health_check]   # + bearertokenauth/events when authentication is on
+  extensions: [health_check, file_storage/events_queue]   # + bearertokenauth/events when authentication is on
   pipelines:
     logs/events:
       receivers: [otlp/events]

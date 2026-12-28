@@ -1,0 +1,24 @@
+<!--
+  ClickHouse users override: size each query for a small pod, not the image's node-sized
+  defaults.
+
+  Mount at /etc/clickhouse-server/users.d/small-pod-profile.xml. It is a users.d file, not a
+  config.d file, because these are query settings of the `default` settings profile. The server
+  applies that profile first, to every account, also to the SQL accounts of
+  clickhouse/007_access.sql. Their own profiles do not set these two settings.
+
+  Why: `max_threads`'s default is `auto(N)`, where N is the NODE's core count (confirmed: it
+  reads cgroup-unaware core detection, not the pod's CPU request/limit), not the pod's own CPU
+  share. A query can then plan far more worker threads than the pod can run at once. A per-query
+  `max_memory_usage` caps one bad or unbounded query instead of letting it alone push the whole
+  server to its memory limit, the failure mode #1853 and this file both guard against
+  (context-guru#1854 item 5). See README.md, "Sizing for a small pod".
+-->
+<clickhouse>
+    <profiles>
+        <default>
+            <max_threads>4</max_threads>
+            <max_memory_usage>1073741824</max_memory_usage> <!-- 1 GiB -->
+        </default>
+    </profiles>
+</clickhouse>
