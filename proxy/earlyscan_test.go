@@ -284,7 +284,7 @@ func TestEarlyScanCountsIgnoreTheWindowForBackgroundWork(t *testing.T) {
 					use = Usage{CacheRead: 48576, CacheWrite: 1200, StopReason: "end_turn"}
 				}
 				k.recordTouch("", 0, 0, tn, "sess-1", "", ts, time.Time{}, []byte(kaBody), upstream{base: "http://up", path: "/v1/messages"}, r,
-					bschemas.Anthropic, "/v1/messages", http.StatusOK, use, true, tc.open)
+					bschemas.Anthropic, "/v1/messages", http.StatusOK, use, true, tc.open, false)
 			}
 			v, held := k.Keeper.Entry(keepalive.Key{Tenant: "t1", Session: "sess-1"})
 			if held != tc.wantHeld {
@@ -346,7 +346,7 @@ func TestEarlyScanCountsDoNotMoveTheWindowOfThe1HourTierOrOpenAI(t *testing.T) {
 					use.StopReason, use.ToolUseNames = "tool_use", []string{"Bash"}
 				}
 				k.recordTouch("", 0, 0, tn, "sess-1", "", ts, time.Time{}, []byte(tc.body), upstream{base: "http://up", path: route}, r,
-					tc.provider, route, http.StatusOK, use, true, &keepalive.TaskCounts{Background: 1})
+					tc.provider, route, http.StatusOK, use, true, &keepalive.TaskCounts{Background: 1}, false)
 			}
 			v, held := k.Keeper.Entry(keepalive.Key{Tenant: "t1", Session: "sess-1"})
 			if !held {
@@ -394,7 +394,7 @@ func TestEarlyScanCountsNeverRefuseAHoldTodayMakes(t *testing.T) {
 					use.StopReason, use.ToolUseNames = "tool_use", []string{"Bash"}
 				}
 				k.recordTouch("", 0, 0, tn, "sess-1", "", ts, time.Time{}, []byte(kaBody), upstream{base: "http://up", path: "/v1/messages"}, r,
-					bschemas.Anthropic, "/v1/messages", http.StatusOK, use, true, &keepalive.TaskCounts{Background: 1})
+					bschemas.Anthropic, "/v1/messages", http.StatusOK, use, true, &keepalive.TaskCounts{Background: 1}, false)
 			}
 			v, held := k.Keeper.Entry(keepalive.Key{Tenant: "t1", Session: "sess-1"})
 			if !held {
@@ -438,7 +438,7 @@ func TestEarlyScanCountsKeepATodayHoldOfAPolicyOutsideThePlan(t *testing.T) {
 			use.StopReason, use.ToolUseNames = "tool_use", []string{"Bash"}
 		}
 		k.recordTouch("", 0, 0, tn, "sess-1", "", ts, time.Time{}, []byte(kaBody), upstream{base: "http://up", path: "/v1/messages"}, r,
-			bschemas.Anthropic, "/v1/messages", http.StatusOK, use, true, &keepalive.TaskCounts{Background: 1})
+			bschemas.Anthropic, "/v1/messages", http.StatusOK, use, true, &keepalive.TaskCounts{Background: 1}, false)
 	}
 	v, held := k.Keeper.Entry(keepalive.Key{Tenant: "t1", Session: "sess-1"})
 	if !held {
