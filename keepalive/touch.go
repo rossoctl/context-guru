@@ -77,6 +77,10 @@ type TouchInput struct {
 	// OpenAI, so the header can never widen what those refuse.
 	ManualHoldRequested bool
 
+	// Compaction is Record.Compaction: the request is the client's own compaction (agent.IsClientCompaction).
+	// Touch passes it through; Record does not track the request as a ping target (#1843).
+	Compaction bool
+
 	// Campaign scores a learned campaign for this response (predictive.go) against the host's own
 	// per-tenant state, and reports (through the host's own closure, not a return value here)
 	// whatever its Resolve hook below needs. Touch calls it only when the response is tracked, the
@@ -167,7 +171,7 @@ func (k *Keeper) Touch(in TouchInput) *PlanInForce {
 		Provider: in.Provider, Endpoint: in.Endpoint, Route: in.Route, Status: in.Status,
 		Usage: in.Usage, UsageOK: in.UsageOK, ToolUseNames: in.ToolUseNames,
 		ToolUseIncomplete: in.ToolUseIncomplete, OpenTasks: open, Policy: pol, Tag: applied,
-		Identity: in.Identity, Preset: in.Preset, Header: in.Header, Store: in.Store,
+		Identity: in.Identity, Compaction: in.Compaction, Preset: in.Preset, Header: in.Header, Store: in.Store,
 		Emitter: in.Emitter, Hold: in.Hold,
 	}
 	plan := &PlanInForce{}
