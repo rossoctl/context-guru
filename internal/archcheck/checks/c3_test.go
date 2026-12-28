@@ -27,11 +27,10 @@ func c3Check(t *testing.T) archcheck.Check {
 	return archcheck.Check{}
 }
 
-// TestC3IsReportMode: C3 is a rule of thumb. It must not fail CI until the team switches it to
-// block mode.
-func TestC3IsReportMode(t *testing.T) {
-	if m := c3Check(t).Mode; m != archcheck.Report {
-		t.Errorf("c3 mode = %v, want report", m)
+// TestC3IsBlockMode pins the mode.
+func TestC3IsBlockMode(t *testing.T) {
+	if m := c3Check(t).Mode; m != archcheck.Block {
+		t.Errorf("c3 mode = %v, want block", m)
 	}
 }
 

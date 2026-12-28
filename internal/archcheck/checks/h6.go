@@ -57,7 +57,7 @@ func init() {
 	archcheck.Register(archcheck.Check{
 		ID:    "h6",
 		Doc:   `a host package imports an internal/ package that no public library package uses`,
-		Mode:  archcheck.Report,
+		Mode:  archcheck.Block,
 		Scope: archcheck.HostDirs,
 		Run:   runH6,
 	})

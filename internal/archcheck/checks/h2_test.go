@@ -30,8 +30,7 @@ const h2FakeIndex = `# fake
 keepalive	MaxSessions	3	int	50000
 `
 
-// TestH2Testdata runs the analyzer on testdata with an empty baseline. The check ships in Report
-// mode, which prints to stderr, so the test runs it in Block mode to see each finding. The package
+// TestH2Testdata runs the analyzer on testdata with an empty baseline. The test sets Block mode to see each finding. The package
 // "h2lib" is out of scope, and the test file of "proxy/h2case" is skipped.
 func TestH2Testdata(t *testing.T) {
 	useH1Index(t, h2FakeIndex)
@@ -41,9 +40,9 @@ func TestH2Testdata(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), a, "proxy/h2case", "h2lib")
 }
 
-func TestH2ShipsInReportMode(t *testing.T) {
-	if got := h2Check(t).Mode; got != archcheck.Report {
-		t.Errorf("h2 mode = %v, want report", got)
+func TestH2IsBlockMode(t *testing.T) {
+	if got := h2Check(t).Mode; got != archcheck.Block {
+		t.Errorf("h2 mode = %v, want block", got)
 	}
 }
 

@@ -35,7 +35,7 @@ func init() {
 	archcheck.Register(archcheck.Check{
 		ID:   "a2",
 		Doc:  `a cost formula or a price-like literal outside the accountant`,
-		Mode: archcheck.Report,
+		Mode: archcheck.Block,
 		Run:  runA2,
 	})
 }

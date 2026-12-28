@@ -98,9 +98,15 @@ CREATE TABLE IF NOT EXISTS request_events
     tool_result_max_bytes      Nullable(UInt32),
     opaque_bytes                Nullable(UInt32),
 
-    -- cache structure: breakpoints / prefix-at-breakpoints / common_prefix
+    -- cache structure: breakpoints / prefix-at-breakpoints / common_prefix.
+    -- `breakpoints` and `prefix_at_breakpoints` are the RECEIVED body (body.in.*): the client's own
+    -- cache marks. `out_breakpoints` and `out_prefix_at_breakpoints` are the FORWARDED body
+    -- (body.out.*): the marks after the host's rewrite. A producer that does not change the body
+    -- may send only one copy, so read the copy you need, not "whichever is set".
     breakpoints            Array(Tuple(section LowCardinality(String), index UInt32, ttl LowCardinality(String))),
     prefix_at_breakpoints  Array(String),
+    out_breakpoints            Array(Tuple(section LowCardinality(String), index UInt32, ttl LowCardinality(String))),
+    out_prefix_at_breakpoints  Array(String),
     prefix_at_messages     Array(Tuple(hash String, bytes UInt32)),
     common_prefix_section   LowCardinality(Nullable(String)),
     common_prefix_index     Nullable(UInt32),
@@ -210,8 +216,12 @@ CREATE TABLE IF NOT EXISTS request_events
     acct_oldest_op_turns     Nullable(UInt32),
     acct_estimate_held       Nullable(Bool),
 
-    -- §6.9 operations (list). `call` (spend only) is kept as a sparse sub-tuple; most rows leave
-    -- every `call.*` member NULL because `kind != "spend"`.
+    -- §6.9 operations (list). The sender nests `size_before`, `size_after`, `at` and `call` as
+    -- JSON objects (accountant events/ops.go opMap/callMap); the MV below flattens each nested
+    -- path into one member: `size_before.bytes` -> size_before_bytes, `at.section` -> at_section,
+    -- `call.route.host_hash` -> call_host_hash, `call.tokens.<tier>` -> call_<tier>_tokens.
+    -- `call` (spend only) is sparse: most entries leave every `call_*` member NULL because
+    -- `kind != "spend"`.
     acct_ops Array(Tuple(
         kind       LowCardinality(String),
         operator   LowCardinality(String),
@@ -232,6 +242,10 @@ CREATE TABLE IF NOT EXISTS request_events
         at_index      Nullable(UInt32),
         call_model          Nullable(String),
         call_host_hash      Nullable(String),
+        call_input_tokens          Nullable(UInt32),
+        call_cache_read_tokens     Nullable(UInt32),
+        call_cache_write_5m_tokens Nullable(UInt32),
+        call_cache_write_1h_tokens Nullable(UInt32),
         call_output_tokens  Nullable(UInt32),
         call_detached       Nullable(Bool),
         call_component      LowCardinality(Nullable(String)),
@@ -450,6 +464,8 @@ SELECT
     -- cache.shared_warm below, not like breakpoints (round-5 review findings 1 and 2).
     JSONExtract(LogAttributes['body.in.breakpoints'], 'Array(Tuple(section String, index UInt32, ttl String))')             AS breakpoints,
     JSONExtract(LogAttributes['body.in.prefix_at_breakpoints'], 'Array(String)')                                             AS prefix_at_breakpoints,
+    JSONExtract(LogAttributes['body.out.breakpoints'], 'Array(Tuple(section String, index UInt32, ttl String))')            AS out_breakpoints,
+    JSONExtract(LogAttributes['body.out.prefix_at_breakpoints'], 'Array(String)')                                            AS out_prefix_at_breakpoints,
     -- prefix_at_messages is sent on body.out only (never body.in): it is off by default
     -- (events.prefix_at_messages) and describes the forwarded body, not the one received.
     JSONExtract(LogAttributes['body.out.prefix_at_messages'], 'Array(Tuple(hash String, bytes UInt32))')                      AS prefix_at_messages,
@@ -524,7 +540,50 @@ SELECT
     toUInt32OrNull(LogAttributes['acct.oldest_op_turns'])        AS acct_oldest_op_turns,
     if(LogAttributes['acct.estimate_held'] = '', NULL, LogAttributes['acct.estimate_held'] IN ('true','1'))             AS acct_estimate_held,
 
-    JSONExtract(LogAttributes['acct.ops'], 'Array(Tuple(kind String, operator String, change String, reapplied Bool, dry_run Bool, saved Tuple(input UInt32, cache_write_5m UInt32, cache_write_1h UInt32, cache_read UInt32), caused Tuple(input UInt32, cache_write_5m UInt32, cache_write_1h UInt32, cache_read UInt32), estimated Bool, size_before_bytes Nullable(Int64), size_before_tokens Nullable(Int64), size_before_media_bytes Nullable(Int64), size_after_bytes Nullable(Int64), size_after_tokens Nullable(Int64), size_after_media_bytes Nullable(Int64), marker_bytes Nullable(UInt32), at_section Nullable(String), at_index Nullable(UInt32), call_model Nullable(String), call_host_hash Nullable(String), call_output_tokens Nullable(UInt32), call_detached Nullable(Bool), call_component Nullable(String), call_purpose Nullable(String), call_cold Nullable(Bool), call_escalated Nullable(Bool), call_candidate_tokens Nullable(UInt32), call_accepted Nullable(Bool), call_rejection Nullable(String), call_latency_ms Nullable(UInt32), call_cost Nullable(Float64)))') AS acct_ops,
+    -- acct.ops: one JSON object per op, with NESTED objects (see the column comment above). A
+    -- flat JSONExtract into the column's Tuple type cannot follow a nested path, so each entry is
+    -- read member by member with a JSON path, then CAST to the column's Tuple type. The inner
+    -- tuple() has no names, so the CAST is BY POSITION: keep its members in the same order as the
+    -- column's Tuple type, or a member lands in the wrong column. A
+    -- missing path gives NULL for a Nullable member and the type default for a plain one, the
+    -- same result the old flat JSONExtract gave for a missing key.
+    arrayMap(o -> CAST(tuple(
+            JSONExtractString(o, 'kind'),
+            JSONExtractString(o, 'operator'),
+            JSONExtractString(o, 'change'),
+            JSONExtract(o, 'reapplied', 'Bool'),
+            JSONExtract(o, 'dry_run', 'Bool'),
+            JSONExtract(o, 'saved', 'Tuple(input UInt32, cache_write_5m UInt32, cache_write_1h UInt32, cache_read UInt32)'),
+            JSONExtract(o, 'caused', 'Tuple(input UInt32, cache_write_5m UInt32, cache_write_1h UInt32, cache_read UInt32)'),
+            JSONExtract(o, 'estimated', 'Bool'),
+            JSONExtract(o, 'size_before', 'bytes', 'Nullable(Int64)'),
+            JSONExtract(o, 'size_before', 'tokens', 'Nullable(Int64)'),
+            JSONExtract(o, 'size_before', 'media_bytes', 'Nullable(Int64)'),
+            JSONExtract(o, 'size_after', 'bytes', 'Nullable(Int64)'),
+            JSONExtract(o, 'size_after', 'tokens', 'Nullable(Int64)'),
+            JSONExtract(o, 'size_after', 'media_bytes', 'Nullable(Int64)'),
+            JSONExtract(o, 'marker_bytes', 'Nullable(UInt32)'),
+            JSONExtract(o, 'at', 'section', 'Nullable(String)'),
+            JSONExtract(o, 'at', 'index', 'Nullable(UInt32)'),
+            JSONExtract(o, 'call', 'model', 'Nullable(String)'),
+            JSONExtract(o, 'call', 'route', 'host_hash', 'Nullable(String)'),
+            JSONExtract(o, 'call', 'tokens', 'input', 'Nullable(UInt32)'),
+            JSONExtract(o, 'call', 'tokens', 'cache_read', 'Nullable(UInt32)'),
+            JSONExtract(o, 'call', 'tokens', 'cache_write_5m', 'Nullable(UInt32)'),
+            JSONExtract(o, 'call', 'tokens', 'cache_write_1h', 'Nullable(UInt32)'),
+            JSONExtract(o, 'call', 'tokens', 'output', 'Nullable(UInt32)'),
+            JSONExtract(o, 'call', 'detached', 'Nullable(Bool)'),
+            JSONExtract(o, 'call', 'component', 'Nullable(String)'),
+            JSONExtract(o, 'call', 'purpose', 'Nullable(String)'),
+            JSONExtract(o, 'call', 'cold', 'Nullable(Bool)'),
+            JSONExtract(o, 'call', 'escalated', 'Nullable(Bool)'),
+            JSONExtract(o, 'call', 'candidate_tokens', 'Nullable(UInt32)'),
+            JSONExtract(o, 'call', 'accepted', 'Nullable(Bool)'),
+            JSONExtract(o, 'call', 'rejection', 'Nullable(String)'),
+            JSONExtract(o, 'call', 'latency_ms', 'Nullable(UInt32)'),
+            JSONExtract(o, 'call', 'cost', 'Nullable(Float64)')
+        ), 'Tuple(kind String, operator String, change String, reapplied Bool, dry_run Bool, saved Tuple(input UInt32, cache_write_5m UInt32, cache_write_1h UInt32, cache_read UInt32), caused Tuple(input UInt32, cache_write_5m UInt32, cache_write_1h UInt32, cache_read UInt32), estimated Bool, size_before_bytes Nullable(Int64), size_before_tokens Nullable(Int64), size_before_media_bytes Nullable(Int64), size_after_bytes Nullable(Int64), size_after_tokens Nullable(Int64), size_after_media_bytes Nullable(Int64), marker_bytes Nullable(UInt32), at_section Nullable(String), at_index Nullable(UInt32), call_model Nullable(String), call_host_hash Nullable(String), call_input_tokens Nullable(UInt32), call_cache_read_tokens Nullable(UInt32), call_cache_write_5m_tokens Nullable(UInt32), call_cache_write_1h_tokens Nullable(UInt32), call_output_tokens Nullable(UInt32), call_detached Nullable(Bool), call_component Nullable(String), call_purpose Nullable(String), call_cold Nullable(Bool), call_escalated Nullable(Bool), call_candidate_tokens Nullable(UInt32), call_accepted Nullable(Bool), call_rejection Nullable(String), call_latency_ms Nullable(UInt32), call_cost Nullable(Float64))'),
+        JSONExtractArrayRaw(LogAttributes['acct.ops'])) AS acct_ops,
 
     LogAttributes['cg.mode']                 AS cg_mode,
     (LogAttributes['cg.applied'] IN ('true','1'))  AS cg_applied,

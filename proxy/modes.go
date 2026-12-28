@@ -46,17 +46,16 @@ func (h *Handler) applyMode(r *reqInfo) ([]byte, time.Duration, apply.Trace) {
 		return r.body, time.Since(start), apply.Trace{}
 	}
 
-	// The mixed-TTL head, from this tenant's own cache policy, OR a manager-controlled
-	// strategy that matches right now and asks for the 1h tier — see
-	// keeper.resolveHeadTTL for why this is a second resolution, not just a field read
-	// off r.tn.Cache: a strategy's write-tier decision has to be visible to the request
-	// that creates the entry, not only to the ping that later refreshes it. Off for
-	// every account unless opted in (by either path); see apply/headttl.go for why it
-	// is off even then — the ttl field reaches the provider, but Bedrock grants the 1h
-	// tier only for the Claude 4.5 family and silently downgrades the models this
-	// service actually runs.
-	headTTL1h, headTTLMinBytes := h.keeper.resolveHeadTTL(r.tn.ID, h.keeper.clockNow(),
-		r.tn.Cache.HeadTTL1h, r.tn.Cache.HeadTTLGateBytes())
+	// The mixed-TTL head: the tenant's own cache policy, OR a manager-controlled strategy that matches
+	// right now and asks for the 1h tier — see keeper.resolveHeadTTL for why this is a second
+	// resolution, not just a field read off r.tn.Cache: a strategy's write-tier decision has to be
+	// visible to the request that creates the entry, not only to the ping that later refreshes it.
+	// Off for every account unless opted in (by either path); see apply/headttl.go for why it is off
+	// even then — the ttl field reaches the provider, but Bedrock grants the 1h tier only for the
+	// Claude 4.5 family and silently downgrades the models this service actually runs.
+	// The strategy list and the clock are this host's state, so the host gives the resolution as a
+	// function. lifecycle.ApplyMode owns the order of the steps.
+	//
 	// The asker a component may use to put a question to the request's own model over its
 	// cached transcript. nil on a non-Anthropic route or without an incoming client; a
 	// component decides for itself what nil means. See prefixask.go.
@@ -66,12 +65,19 @@ func (h *Handler) applyMode(r *reqInfo) ([]byte, time.Duration, apply.Trace) {
 	//
 	// The 1-hour modes (#1261): 1-hour-always, and 1-hour-on-wait (fallback D: a main thread writes at 1 hour
 	// from its first cold rebuild of a big prefix; keepalive.Keeper.OneHourFirst). Only for an account that opted in.
-	o := lifecycle.ModeOpts(h.requestOf(r).Opts(), r.bypassed, r.rates, r.ratesFor, r.threadOf,
-		headTTL1h, headTTLMinBytes, mode, h.prefixAskerForAPI(r.provider, r.api, r.models),
-		func(session, thread string) bool {
+	res := lifecycle.ApplyMode(r.ctx, r.tn.Pipe, r.tn.Store, lifecycle.ModeInput{
+		Request: h.requestOf(r),
+		Bypass:  r.bypassed, SelfRates: r.rates, RatesFor: r.ratesFor, ThreadOf: r.threadOf, Mode: mode,
+		Cache: r.tn.Cache,
+		ResolveHeadTTL: func(accountHeadTTL1h bool, accountHeadTTLMinBytes int) (bool, int) {
+			return h.keeper.resolveHeadTTL(r.tn.ID, h.keeper.clockNow(), accountHeadTTL1h, accountHeadTTLMinBytes)
+		},
+		PrefixAsk: h.prefixAskerForAPI(r.provider, r.api, r.models),
+		CanSweepAtPing: func(session, thread string) bool {
 			return h.keeper.canSweepAtPing(r.tn, session, thread, r.provider)
-		}, h.oneHourFirstFor(r))
-	res := apply.BodyOpts(r.ctx, r.tn.Pipe, r.tn.Store, o)
+		},
+		OneHourFirst: h.oneHourFirstFor(r),
+	})
 	added := time.Since(start)
 	if res.Body == nil {
 		return r.body, added, res.Trace

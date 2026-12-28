@@ -14,3 +14,6 @@ func Note(int) {}
 
 // Other is a second function of the same package.
 func Other(r Req) Req { return r }
+
+// Hook builds a callback. Building it does nothing: the callee runs it.
+func Hook(n int) func(int) { return func(int) { _ = n } }

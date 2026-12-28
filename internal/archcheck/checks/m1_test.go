@@ -26,10 +26,10 @@ func m1Reg(t *testing.T) archcheck.Check {
 	return archcheck.Check{}
 }
 
-// TestM1IsReportMode pins the mode. A later change to Block is a decision, so this test changes with it.
-func TestM1IsReportMode(t *testing.T) {
-	if m := m1Reg(t).Mode; m != archcheck.Report {
-		t.Fatalf("m1 mode is %v, want report", m)
+// TestM1IsBlockMode pins the mode.
+func TestM1IsBlockMode(t *testing.T) {
+	if m := m1Reg(t).Mode; m != archcheck.Block {
+		t.Fatalf("m1 mode is %v, want block", m)
 	}
 }
 

@@ -43,10 +43,10 @@ var h3FakeIndex = map[string]h3Field{
 	"max_tokens":    {"max_tokens", "respfacts/a.go"},
 }
 
-// TestH3IsReportMode pins the mode. A later change to Block is a decision, so this test changes with it.
-func TestH3IsReportMode(t *testing.T) {
-	if m := h3Check(t).Mode; m != archcheck.Report {
-		t.Fatalf("h3 mode is %v, want report", m)
+// TestH3IsBlockMode pins the mode.
+func TestH3IsBlockMode(t *testing.T) {
+	if m := h3Check(t).Mode; m != archcheck.Block {
+		t.Fatalf("h3 mode is %v, want block", m)
 	}
 }
 
