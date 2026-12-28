@@ -7,6 +7,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
 
 func TestCallOpsBooksASpendWithCostLatencyAndPurpose(t *testing.T) {
@@ -46,10 +47,17 @@ func TestCallOpsBooksASpendWithCostLatencyAndPurpose(t *testing.T) {
 	if cf.LatencyMs == nil || *cf.LatencyMs != 4321 {
 		t.Errorf("latency = %v, want 4321", cf.LatencyMs)
 	}
-	// The cost is the accountant's: the same figure as BuildCostFacts for these tokens.
-	wantCost := BuildCostFacts(costTable(t), "aws/claude-sonnet-5", time.Now(), want.Usage, 2000)
-	if cf.Cost == nil || wantCost.Amount == nil || *cf.Cost != *wantCost.Amount || *cf.Cost <= 0 {
-		t.Errorf("cost = %v, want %v (> 0)", cf.Cost, wantCost.Amount)
+	// The cost is the accountant's shared call price (W6.10): accountant.CallCost of the same call.
+	wantCost := accountant.CallCost(accountant.CallPriceInput{Call: *op.Call, At: time.Now()}, modelinfo.ChainRates(costTable(t))).Cost()
+	if cf.Cost == nil || wantCost == nil || *cf.Cost != *wantCost || *cf.Cost <= 0 {
+		t.Errorf("cost = %v, want %v (> 0)", cf.Cost, wantCost)
+	}
+	// The call facts name the call and its reason, so acct.ops[].call.id joins the call event (§6.15.2).
+	if cf.ID != calls[0].ID || cf.Reason != components.ReasonDeferred {
+		t.Errorf("facts id/reason = %q/%q, want %q/deferred", cf.ID, cf.Reason, calls[0].ID)
+	}
+	if got := facts.Calls[ops[1].ID]; got.ID != calls[1].ID || got.Reason != components.ReasonInline {
+		t.Errorf("inline facts id/reason = %q/%q", got.ID, got.Reason)
 	}
 	if facts.Calls[ops[1].ID].Purpose != "extract" {
 		t.Errorf("extract purpose = %q", facts.Calls[ops[1].ID].Purpose)
@@ -103,5 +111,22 @@ func TestCallOpsLeavesLatencyOutWhenZero(t *testing.T) {
 	_, facts, _ := CallOps([]components.ModelCall{{ID: "a", Component: "summarize", Model: "aws/claude-sonnet-5", PromptTokens: 5}}, costTable(t), time.Now())
 	if facts.Calls["a"].LatencyMs != nil {
 		t.Errorf("latency = %d, want absent for 0 (unknown)", *facts.Calls["a"].LatencyMs)
+	}
+}
+
+// The 1-hour write is priced at its own rate, at the call's own size (accountant.CallCost), not in the
+// stored-bill form of accountant.RequestCost. A cost the call states is not read: ModelCall.CostUSD is
+// context-guru's own price, so it never wins over the accountant's (events.CallCostOf).
+func TestCallOpsPricesWithCallCostAndIgnoresOwnCostUSD(t *testing.T) {
+	c := components.ModelCall{ID: "x", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5",
+		PromptTokens: 100, CacheWrite: 40_000, CacheWrite1h: 40_000, CompletionTokens: 50, CostUSD: 99, Reason: components.ReasonDeferred}
+	ops, facts, _ := CallOps([]components.ModelCall{c}, costTable(t), time.Time{})
+	if len(ops) != 1 || ops[0].Call.Usage.CostUSD != 0 {
+		t.Fatalf("ops = %+v, want one op with no stated cost", ops)
+	}
+	want := accountant.CallCost(accountant.CallPriceInput{Call: *ops[0].Call}, modelinfo.ChainRates(costTable(t))).Cost()
+	got := facts.Calls["x"].Cost
+	if got == nil || want == nil || *got != *want || *got == 99 {
+		t.Errorf("cost = %v, want %v", got, want)
 	}
 }

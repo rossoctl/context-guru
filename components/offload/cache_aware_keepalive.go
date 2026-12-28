@@ -190,7 +190,7 @@ func (s *CacheAwareSummarizer) registerKeepAliveCandidate(c *components.Ctx, cal
 		// every single dispatch, which is indistinguishable at a glance from the call itself
 		// failing — startAsyncSummary's own detached goroutine already needs the identical
 		// detachment for the identical reason (see its own baseCtx).
-		ctx:  &components.Ctx{Session: c.Session, Thread: c.Thread, Store: c.Store, Ctx: context.WithoutCancel(c.Ctx)},
+		ctx:  &components.Ctx{Session: c.Session, Thread: c.Thread, RequestID: c.RequestID, Store: c.Store, Ctx: context.WithoutCancel(c.Ctx)},
 		call: call, path: path,
 		span:             append([]bschemas.ChatMessage(nil), span...),
 		coveredCount:     coveredCount,

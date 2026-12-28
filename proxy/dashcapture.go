@@ -277,9 +277,10 @@ type capture struct {
 	triggers *accrec.TriggerState
 	// evSent is true once emitEvent sent this request's record, so a second end path sends none.
 	evSent bool
-	// upErrKind is resp.error_kind for an upstream call that got no response (noteUpstreamErr); "" when
-	// the upstream answered or the request never went upstream.
-	upErrKind string
+	// upFailure is the failure class of an upstream call that got no response (noteUpstreamErr):
+	// events.ErrorKind maps it to resp.error_kind. events.FailureNone when the upstream answered or the
+	// request never went upstream.
+	upFailure events.Failure
 	// cg is the request's cg.* facts (accountant/events §6.9.1-§6.9.3, package cgevents), filled in
 	// three stages as each stage's own input becomes known on the request path: noteCGEngineFacts
 	// (right after the pipeline runs, Applied's own callback) builds the request-time groups;

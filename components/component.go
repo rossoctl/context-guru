@@ -997,6 +997,12 @@ type Report struct {
 	// extract_llm fans out into a pre-sized slice and assigns the result once, which is the
 	// same shape its projected-output collection already uses.
 	Calls []ModelCall
+	// AppliedCall is the id (ModelCall.ID) of the model call whose result this run put in the body, for
+	// example a summary that an earlier call made and a checkpoint kept. "" when the run applied no call's
+	// result, or when the call has no id (a checkpoint written before ids existed). A host maps it to
+	// OpsHostFacts.AppliedCalls of the run's rewrite operation (accrec.AppliedCalls), so a later request
+	// names the call whose result it used (acct.ops[].applied_call).
+	AppliedCall string
 	// Replays counts changes this component made by REPLAYING a decision it had already taken
 	// and frozen — the same bytes it emitted on an earlier turn, spliced again with no model
 	// call and no new spend.
@@ -1377,6 +1383,11 @@ type KeepAliveReport struct {
 	// usage field is 0. A sink should count it as spend, mark it as an estimate, and not count it
 	// as a refresh: nobody knows whether the provider read the cached entry.
 	TimedOut bool
+	// RefuseReason is set on a report of a ping the keeper decided NOT to send: one of the refuse reasons of
+	// the accountant events spec (§6.10 cg.ping.refuse_reason, for example "cost_ceiling", "max_pings",
+	// "over_budget"). "" for a ping that was sent or failed. A refused report has no status, no usage and no
+	// cost (accrec.PingFields reports outcome "refused"). No keeper code sets it yet.
+	RefuseReason string
 }
 
 // KeepAliveEmitter is an OPTIONAL capability an Emitter implementation may add. Most Emitter

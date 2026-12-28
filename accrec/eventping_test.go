@@ -100,3 +100,21 @@ func TestBuildPingCurrencyFollowsTheTablesOwnUnit(t *testing.T) {
 		t.Errorf("Currency = %q, want \"other\" for a EUR-priced table, not a false \"usd\"", p.Host.Fields.Currency)
 	}
 }
+
+// A decision not to send a ping is outcome "refused" with its reason, and no status, latency or cost (§6.10).
+func TestBuildPingRefused(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{Pings: 3, RefuseReason: "cost_ceiling", Status: 200, DurationMs: 5, CostUSD: 0.2, Currency: "USD"})
+	f := p.Host.Fields
+	if f.Outcome != "refused" || f.RefuseReason != "cost_ceiling" || f.Kind != "plain" {
+		t.Errorf("fields = %+v", f)
+	}
+	if f.Index == nil || *f.Index != 3 {
+		t.Errorf("index = %v, want 3", f.Index)
+	}
+	if f.Status != nil || f.LatencyMs != nil || f.Cost != nil || f.Currency != "" {
+		t.Errorf("a refused ping has no status, latency or cost: %+v", f)
+	}
+	if got := PingFields(components.KeepAliveReport{Pings: 1, Status: 200}); got.RefuseReason != "" || got.Outcome != "sent" {
+		t.Errorf("a sent ping = %+v", got)
+	}
+}

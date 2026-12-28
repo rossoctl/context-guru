@@ -295,10 +295,10 @@ func TestEmitEventErrorKind(t *testing.T) {
 	cases := []struct {
 		name      string
 		status    int
-		upErrKind string
+		upFailure acevents.Failure
 		want      string // "" = absent
 	}{
-		{"transport failure", 502, "upstream_refused", "upstream_refused"},
+		{"transport failure", 502, acevents.FailureUpstreamRefused, "upstream_refused"},
 		{"rate limited", 429, "", "rate_limited"},
 		{"overloaded", 529, "", "overloaded"},
 		{"plain error status", 500, "", ""},
@@ -307,7 +307,7 @@ func TestEmitEventErrorKind(t *testing.T) {
 	for _, tc := range cases {
 		em, logger := newTestEmitter(t)
 		c := openedCapture(em)
-		c.status, c.upErrKind = tc.status, tc.upErrKind
+		c.status, c.upFailure = tc.status, tc.upFailure
 		c.emitEvent(Usage{}, false)
 		v, ok := attr(onlyRecord(t, logger), "resp.error_kind")
 		switch {

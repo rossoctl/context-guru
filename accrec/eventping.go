@@ -19,9 +19,9 @@ import (
 // second copy of this mapping to drift from it. Every KeepAliveEmitter.KeepAlivePing call today is
 // for an attempted ping — sent (keepalive/keeper.go's record1, keepalive/manual.go), failed by
 // timeout (keeper.go's recordTimedOut), a sweep-question substitute, or a cache_aware_summarizer
-// substitute (both keepalive/substitute.go) — never a decision to refuse a ping without
-// attempting one, which has no call site yet. So this
-// never reports outcome "refused": a known, documented gap, not a silent one.
+// substitute (both keepalive/substitute.go). A report with RefuseReason set is a decision NOT to
+// send a ping: it gets outcome "refused" and cg.ping.refuse_reason, and no status, latency or cost
+// (§6.10). No keeper call site sends such a report yet, so the proxy reports no refusal today.
 func PingFields(r components.KeepAliveReport) events.PingHostFields {
 	kind := "plain"
 	switch {
@@ -36,6 +36,15 @@ func PingFields(r components.KeepAliveReport) events.PingHostFields {
 	outcome := "sent"
 	if r.TimedOut || (r.Status != 0 && (r.Status < 200 || r.Status >= 300)) {
 		outcome = "failed"
+	}
+
+	if r.RefuseReason != "" {
+		fields := events.PingHostFields{Kind: kind, Outcome: "refused", RefuseReason: r.RefuseReason}
+		if r.Pings > 0 {
+			idx := r.Pings
+			fields.Index = &idx
+		}
+		return fields
 	}
 
 	fields := events.PingHostFields{Kind: kind, Outcome: outcome}

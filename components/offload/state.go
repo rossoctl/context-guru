@@ -524,6 +524,10 @@ type sumCheckpoint struct {
 	// cache_aware_summarizer.go's own package comment on the two cache-state modes, and
 	// cacheAwareApplyPhase for how a Reserved checkpoint graduates.
 	Reserved bool `json:"reserved,omitempty"`
+	// CallID is the id (components.ModelCall.ID) of the model call that wrote this summary, so a request that
+	// splices it can name that call (components.Report.AppliedCall). "" for summarize's own checkpoints and for
+	// a checkpoint written before this field existed.
+	CallID string `json:"call,omitempty"`
 }
 
 func sumKey(conv string) string { return store.SumPrefix + conv }

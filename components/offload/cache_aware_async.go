@@ -154,6 +154,9 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 	copy(spanCopy, span)
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
 	origin := originOf(c)
+	// The call's id, minted HERE so the deferred usage record and the checkpoint name the same call
+	// (sumCheckpoint.CallID, components.Report.AppliedCall).
+	callID := components.NewCallID(origin.RequestID, "cache_aware_summarizer")
 	// Snapshotted HERE too, same reason as session/st/mode above: commitAsyncSummary and
 	// deferUsage both check it right before they write, against st's state at COMMIT time — a
 	// read from inside the goroutine would never see an erase that ran and finished before the
@@ -196,7 +199,7 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 		// input, and a cost we incurred is a cost we report. Gated on the same erase check
 		// commitAsyncSummary uses below (#1801 review, finding 3).
 		if eraseStillSafe(st, before, hasGen) {
-			deferUsage(origin, st, session, "cache_aware_summarizer", path, trigger, callMs, callSink)
+			deferUsageAs(origin, st, session, "cache_aware_summarizer", path, trigger, callMs, callSink, false, callID)
 		}
 		if err != nil {
 			classifyCallErr(ctx, session, err)
@@ -212,7 +215,7 @@ func (s *CacheAwareSummarizer) startAsyncSummary(c *components.Ctx, call summary
 				"session", session)
 			return
 		}
-		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved, before, hasGen)
+		s.commitAsyncSummary(mode, conv, st, spanCopy, out, coveredCount, reserved, before, hasGen, callID)
 	}()
 	return ""
 }
@@ -243,7 +246,7 @@ func recordCacheAwareCacheTokens(sink *cheapmodel.Sink) {
 // finding 2).
 func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, st store.Store,
 	span []bschemas.ChatMessage, raw string, coveredCount int, reserved bool,
-	before store.EraseSnapshot, hasGen bool) {
+	before store.EraseSnapshot, hasGen bool, callID string) {
 	if !eraseStillSafe(st, before, hasGen) {
 		return
 	}
@@ -266,7 +269,7 @@ func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, 
 	summaryText := cacheAwareSummaryWrapper(summary, key, mode)
 	if b, err := json.Marshal(sumCheckpoint{
 		SummaryMsg: summaryText, CoveredCount: coveredCount,
-		CoveredHash: spanHash(span), Key: key, Reserved: reserved,
+		CoveredHash: spanHash(span), Key: key, Reserved: reserved, CallID: callID,
 	}); err == nil {
 		st.Put(sumKey(conv), b)
 		atomic.AddInt64(&cacheAwareAsyncCommitted, 1)
@@ -337,6 +340,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 
 	session, st, mode := c.Session, c.Store, effectiveMode(c, s.mode)
 	origin := originOf(c)
+	callID := components.NewCallID(origin.RequestID, "cache_aware_summarizer") // as startAsyncSummary's
 	// Snapshotted before the call below, which can run for up to timeout (cacheAwareTimeout by
 	// default): the same race commitAsyncSummary's other callers guard against, just synchronous
 	// here instead of in a detached goroutine.
@@ -399,9 +403,9 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 			return
 		}
 		if res.Committed {
-			deferDetailOnly(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute_billed", callMs, callSink)
+			deferUsageAs(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute_billed", callMs, callSink, true, callID)
 		} else {
-			deferUsage(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute", callMs, callSink)
+			deferUsageAs(origin, st, session, "cache_aware_summarizer", path, "keepalive_substitute", callMs, callSink, false, callID)
 		}
 	}()
 	if err != nil {
@@ -418,7 +422,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		return res
 	}
 	committedBefore := atomic.LoadInt64(&cacheAwareAsyncCommitted)
-	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen)
+	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen, callID)
 	res.Committed = atomic.LoadInt64(&cacheAwareAsyncCommitted) != committedBefore
 	return res
 }

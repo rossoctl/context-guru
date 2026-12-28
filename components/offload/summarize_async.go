@@ -546,17 +546,20 @@ const maxDeferredCallDetails = 4
 var deferredUsageMu sync.Mutex
 
 func deferUsage(origin callOrigin, st store.Store, session, component, path, trigger string, latencyMs float64, sink *cheapmodel.Sink) {
-	deferUsageAs(origin, st, session, component, path, trigger, latencyMs, sink, false)
+	deferUsageAs(origin, st, session, component, path, trigger, latencyMs, sink, false, "")
 }
 
 // deferDetailOnly records a call's detail row for the next real turn WITHOUT adding its tokens to
 // the deferred ledger — for a call another record already bills (see deferredCall.BilledElsewhere).
 func deferDetailOnly(origin callOrigin, st store.Store, session, component, path, trigger string, latencyMs float64, sink *cheapmodel.Sink) {
-	deferUsageAs(origin, st, session, component, path, trigger, latencyMs, sink, true)
+	deferUsageAs(origin, st, session, component, path, trigger, latencyMs, sink, true, "")
 }
 
+// deferUsageAs is deferUsage (billedElsewhere false) or deferDetailOnly (true). id is the call's op id; ""
+// mints a new one (components.NewCallID). A caller that must name the call elsewhere too (the checkpoint its
+// result goes to, sumCheckpoint.CallID) mints the id first and passes it.
 func deferUsageAs(origin callOrigin, st store.Store, session, component, path, trigger string, latencyMs float64,
-	sink *cheapmodel.Sink, billedElsewhere bool) {
+	sink *cheapmodel.Sink, billedElsewhere bool, id string) {
 	if st == nil || session == "" || sink == nil {
 		return
 	}
@@ -569,8 +572,11 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 	}
 	detail := deferredCall{Model: sink.Model(), In: int(in), Out: int(out), CacheWrite: int(cw), CacheRead: int(cr),
 		Component: component, Path: path, Trigger: trigger, LatencyMs: latencyMs, BilledElsewhere: billedElsewhere,
-		CacheWrite1h: int(sink.CacheWrite1h()), ID: components.NewCallID(origin.RequestID, component),
+		CacheWrite1h: int(sink.CacheWrite1h()), ID: id,
 		ParentRequestID: origin.RequestID, ParentThread: origin.Thread, Reason: reasonOf(trigger, origin)}
+	if detail.ID == "" {
+		detail.ID = components.NewCallID(origin.RequestID, component)
+	}
 	u := deferredUsage{Model: sink.Model()}
 	if !billedElsewhere {
 		u.In, u.Out, u.CacheWrite, u.CacheRead = int(in), int(out), int(cw), int(cr)

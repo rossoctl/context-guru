@@ -18,9 +18,11 @@ import (
 // off), after accCompute, so Result is the request's own figure when it has one and nil when it does
 // not (E4: no figure is absent, not zero). Usage is present only when the response billed it.
 //
-// The fill is Sub-plan C2's partial HostFacts (docs/accountant/events-integration-plan.md):
-// Identity.Tenant/Project, Route.Provider/Model/ClientName/Version, the full Timing group,
-// Response.Status, plus resp.error_kind for a known failure (Sub-plan C4), resp.stop_reason/
+// The fill is Sub-plan C2's partial HostFacts (docs/accountant/events-integration-plan.md), built by
+// the accountant's own events.BuildHostFacts (W6.9): Identity.Tenant/Project,
+// Route.Provider/Model/ClientName/Version, the full Timing group (events.TimingFromPoints),
+// Response.Status, plus resp.error_kind (events.ErrorKind of the status and the upstream failure,
+// Sub-plan C4), resp.stop_reason/
 // resp.sse_buffered (Sub-plan C5), and (Sub-plan C6a) the A-sourced §6.5 body structure:
 // Request.Client/Forwarded (the accountant.Body values accEndNow's Record call builds for the
 // client body and the body sent upstream, on the normal path) and ClientBP/ForwardBP (their own
@@ -115,17 +117,13 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if threadID == "" {
 		threadID = accrec.ThreadID(c.thread)
 	}
-	var timing accrec.TimingIn
+	var timing events.TimingPoints
 	if tm := c.timing; tm != nil {
-		timing = accrec.TimingIn{
-			T0: tm.t0, LastReqByte: tm.lastReqByte, Forward: tm.forward,
+		timing = events.TimingPoints{
+			Start: tm.t0, LastRequestByte: tm.lastReqByte, Forward: tm.forward,
 			FirstByte: tm.firstByte, FirstToken: tm.firstToken, End: tm.end,
 			Connect: tm.connect, ConnectReused: tm.connectReused,
 		}
-	}
-	errKind := c.upErrKind
-	if errKind == "" {
-		errKind = accrec.StatusErrorKind(c.status)
 	}
 	// wire is the response's own dialect (Chat Completions, Responses, or Anthropic Messages, the
 	// last also covering Bedrock/Vertex and anything else that relays an Anthropic-shaped body),
@@ -137,12 +135,12 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		sseBuffered = &b
 	}
 	stopReason := accrec.StopReasonKind(wire, usage.StopReason)
-	host := accrec.BuildHostFacts(accrec.RouteIn{
+	host := events.BuildHostFacts(events.RouteInput{
 		Tenant: c.tenant, Project: c.project,
 		Provider: c.provider, ModelRequested: c.model,
 		ClientName: c.agent.Label, ClientVersion: c.agent.Version,
-	}, accrec.ResponseIn{
-		Status: c.status, ErrorKind: errKind,
+	}, events.ResponseInput{
+		Status: c.status, Failure: c.upFailure,
 		StopReason: stopReason, SSEBuffered: sseBuffered,
 	}, timing)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
@@ -207,11 +205,11 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	c.events.Request(req)
 }
 
-// noteUpstreamErr keeps the resp.error_kind of an upstream call that got no response
-// (accrec.UpstreamErrorKind). clientGone is whether the client's own request context ended. The
-// error text itself is never kept. Nil-safe.
+// noteUpstreamErr keeps the failure class of an upstream call that got no response
+// (events.FailureOf). clientGone is whether the client's own request context ended. The error text
+// itself is never kept. Nil-safe.
 func (c *capture) noteUpstreamErr(err error, clientGone bool) {
 	if c != nil {
-		c.upErrKind = accrec.UpstreamErrorKind(err, clientGone)
+		c.upFailure = events.FailureOf(err, clientGone)
 	}
 }

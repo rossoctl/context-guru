@@ -78,7 +78,7 @@ func TestCacheAwareCommitAsyncSummaryRefusesAfterErase(t *testing.T) {
 	span := []bschemas.ChatMessage{{Role: bschemas.ChatMessageRoleUser}}
 	s := &CacheAwareSummarizer{}
 	s.commitAsyncSummary(markerFull, session, m, span, "<summary>A SUMMARY</summary>", 1, false,
-		before, hasGen)
+		before, hasGen, "call:x")
 
 	if _, ok := m.Get(sumKey(session)); ok {
 		t.Error("CacheAwareSummarizer.commitAsyncSummary committed a checkpoint for a session " +

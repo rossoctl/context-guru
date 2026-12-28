@@ -3,6 +3,7 @@ package offload
 import (
 	"context"
 	"testing"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/cheapmodel"
@@ -129,6 +130,23 @@ func TestSummaryCallIsReportedWithItsParentAndReason(t *testing.T) {
 			if c.ID == "" || c.ParentRequestID != "r77" || c.ParentThread != "sub-3" || c.Reason != tc.want {
 				t.Errorf("call = %+v, want parent r77/sub-3, reason %s", c, tc.want)
 			}
+
+			// The checkpoint names the call that wrote it, and a later request that splices the summary reports
+			// that call (Report.AppliedCall), so its rewrite can name it (acct.ops[].applied_call).
+			if cp, _ := loadCheckpoint(ctx); cp.CallID != c.ID {
+				t.Errorf("checkpoint call id = %q, want the reported call's %q", cp.CallID, c.ID)
+			}
+			later := &bschemas.BifrostChatRequest{Input: append([]bschemas.ChatMessage(nil), in...)}
+			var lrep components.Report
+			if _, err := s.Offload(later, &lrep, ctx); err != nil {
+				t.Fatalf("later Offload: %v", err)
+			}
+			if len(later.Input) >= len(in) {
+				t.Fatalf("the later request did not splice the summary (gates %v)", lrep.Gates)
+			}
+			if lrep.AppliedCall != c.ID {
+				t.Errorf("AppliedCall = %q, want %q", lrep.AppliedCall, c.ID)
+			}
 		})
 	}
 }
@@ -159,5 +177,58 @@ func TestSweepQuestionIsBilledElsewhereOnlyWhenItReplacedThePing(t *testing.T) {
 				t.Fatalf("calls = %+v, want BilledElsewhere %v, reason %s", rep.Calls, tc.wantBilled, tc.wantReason)
 			}
 		})
+	}
+}
+
+// A committed keep-alive substitute names its call on the checkpoint, with the id of its deferred record, so a
+// later splice of that summary names the same call.
+func TestSubstituteCheckpointNamesItsCall(t *testing.T) {
+	s := newCacheAware(t, substituteCfg)
+	ctx := caCtxNoModel("ca-substitute-call-id", &usageAsker{fakePrefixAsker{out: "<summary>ok</summary>"}})
+	ctx.RequestID = "r5"
+	ctx.CacheTTLMs, ctx.IdleMs = 5*60*1000, 30*1000
+	t.Cleanup(func() { ClearKeepAliveCandidate(ctx.Session) })
+	req := &bschemas.BifrostChatRequest{Input: append([]bschemas.ChatMessage(nil), caFixture()...)}
+	var rep components.Report
+	if _, err := s.Offload(req, &rep, ctx); err != nil {
+		t.Fatal(err)
+	}
+	dispatch, _, _, ok := KeepAliveSubstitute(ctx.Session)
+	if !ok {
+		t.Fatal("no keep-alive candidate registered")
+	}
+	if res := dispatch(5 * time.Second); !res.Committed {
+		t.Fatalf("the substitute did not commit: %q", res.Reason)
+	}
+	cp, ok := loadCheckpoint(ctx)
+	if !ok || cp.CallID == "" {
+		t.Fatalf("checkpoint = %+v, want a call id", cp)
+	}
+	next := &components.Ctx{Ctx: context.Background(), Session: ctx.Session, Store: ctx.Store}
+	var nrep components.Report
+	takeDeferredUsage(next, &nrep)
+	if len(nrep.Calls) != 1 || nrep.Calls[0].ID != cp.CallID || !nrep.Calls[0].BilledElsewhere || nrep.Calls[0].ParentRequestID != "r5" {
+		t.Errorf("calls = %+v, want one billed-elsewhere call of parent r5 with id %q", nrep.Calls, cp.CallID)
+	}
+}
+
+// usageAsker is fakePrefixAsker plus a billed usage on the call's sink, so the call leaves a deferred record.
+type usageAsker struct{ fakePrefixAsker }
+
+func (a *usageAsker) Ask(ctx context.Context, session, ask string) (string, components.PrefixUsage, error) {
+	out, u, err := a.fakePrefixAsker.Ask(ctx, session, ask)
+	if err == nil {
+		cheapmodel.ReplayUsage(ctx, "claude-sonnet-5", 10, 20, 0, 1000)
+	}
+	return out, u, err
+}
+
+// The detached context of a held keep-alive call keeps the parent request id, so the late call names its parent.
+// The sweep question and the summary substitute both read it (originOf).
+func TestHeldCandidatesKeepTheParentRequestID(t *testing.T) {
+	c := &components.Ctx{Ctx: context.Background(), Session: "s1", Thread: "t1", RequestID: "r9", Store: store.NewMemory(store.Options{})}
+	cand := (&ExtractSweep{}).snapshotCandidate(c, &bschemas.BifrostChatRequest{})
+	if o := originOf(cand.ctx); o.RequestID != "r9" || o.Thread != "t1" {
+		t.Errorf("sweep candidate origin = %+v, want r9/t1", o)
 	}
 }

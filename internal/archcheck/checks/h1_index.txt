@@ -6,8 +6,6 @@ accrec	BaseTTL	3	time.Duration	300000000000
 accrec	ComputePanicked	2	untyped string	"compute_panicked"
 accrec	DeferralUnplaced	2	untyped string	"deferral_unplaced"
 accrec	EndedChangeComponent	2	untyped string	"ended_change"
-accrec	ErrClassMaxTokensTooLarge	2	untyped string	"max_tokens_too_large"
-accrec	ErrClassPromptTooLong	2	untyped string	"prompt_too_long"
 accrec	GateActedWithoutFigure	2	untyped string	"acted_without_figure"
 accrec	GateCheckOther	2	untyped string	"check_other"
 accrec	GateCheckSpans	2	untyped string	"check_spans"

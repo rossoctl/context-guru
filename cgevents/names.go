@@ -7,6 +7,14 @@ import (
 	"github.com/rossoctl/context-guru/config"
 )
 
+// CallReasonValues is Names.Enums["call.reason"] (accountant/events §6.15): every components.Reason* value a
+// model call of this engine can carry (components.ModelCall.Reason). The module adds the built-in "keepalive"
+// itself (events.ReasonKeepAlive), so it is not listed here. A host that builds its own Names (Cortex's
+// ContextGuruEventNames) uses this variable.
+var CallReasonValues = []string{
+	components.ReasonInline, components.ReasonDeferred, components.ReasonRetryAfterError, components.ReasonSubstitute,
+}
+
 // Names is the context-guru-sourced part of accountant/events.Names (accountant#150,
 // docs/events/events.md §8): the component registry, the preset registry, and every operator this
 // engine books, each with its host prefix (accwire.Operator) -- the same prefix a real
@@ -52,6 +60,8 @@ func Names() events.Names {
 			"cg.defer.probe":                  DeferProbeValues,
 			"cg.ka.strategy":                  KAStrategyValues,
 			"cg.ka.skip_reason":               KASkipReasonValues,
+			// call.reason (accountant/events §6.15): also the list of acct.ops[].call.reason.
+			"call.reason": CallReasonValues,
 		},
 	}
 }
