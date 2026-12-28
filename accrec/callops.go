@@ -19,8 +19,11 @@ import (
 //
 // Each call is counted once (events.md §6.15.2). The split, for every host:
 //
-//   - A late call (IsLateCall: any reason except inline) makes no operation and no facts. Its record is its
-//     accountant.call event (LateCall). So no host can book a late call both as a spend and as a call event.
+//   - A late call (IsLateCall: any reason except inline) makes no operation and no facts here. Its spend is
+//     LateSpendOps (a detached spend), and its event LateCall, both with the call's id. So CallOps and
+//     LateSpendOps never book one call twice.
+//   - Every call of a run also has one accountant.call event (RunCalls; LateCall from a record hook) with the id of its
+//     spend, so a query counts it once, from the event (events.md §6.15.2).
 //   - A call with BilledElsewhere makes no operation and no facts: the keeper already books it on the ping it
 //     replaced (KeepAliveEntries).
 //   - Every other call (inline, or with no reason) is a spend operation here.
@@ -31,7 +34,9 @@ import (
 //
 // A host that registers a billed-elsewhere callback (components.WithBilledElsewhereCallback, #1590) must not
 // also book these operations for the same calls. The callback and CallOps are two ways to book a call that no
-// other record books. A host that uses CallOps drops the callback first.
+// other record books. A host that uses CallOps drops the callback first (it is deprecated), and stops booking
+// calls at its own transport: its own model writes each call to the call's sink (cheapmodel.BeginCall), so the
+// tokens reach Report.Calls.
 //
 // Each operation:
 //
@@ -53,12 +58,20 @@ import (
 // parents holds the parent request id, the parent thread and the reason of each call that has an id (after
 // minting), also a call that makes no operation. acct.ops has no field for the parent request or thread: the
 // call's own accountant.call event carries them (LateCall for a late call).
+//
+// THE HOST SETS Call.Host. The library does not know the upstream a call went to, so it leaves
+// accountant.ModelCall.Host empty. A host whose rates or route.host_hash depend on the upstream sets it on
+// each result (op.Call.Host, event.Call.Host) before it books or sends it. The context-guru proxy leaves it
+// empty: its rates depend on the model only.
 func CallOps(calls []components.ModelCall, pricer modelinfo.Pricer, at time.Time) (ops []accountant.Operation, facts events.OpsHostFacts, parents map[string]CallParent) {
 	parents = map[string]CallParent{}
 	for _, c := range calls {
 		id := c.ID
 		if id == "" {
-			id = components.NewCallID(c.ParentRequestID, c.Component)
+			id = components.CallIDOf(c)
+		}
+		if _, seen := parents[id]; seen {
+			continue // one operation per call id, as RunCalls sends one event per call id
 		}
 		parents[id] = CallParent{RequestID: c.ParentRequestID, Thread: c.ParentThread, Reason: c.Reason}
 		if IsLateCall(c) || c.BilledElsewhere || c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 {

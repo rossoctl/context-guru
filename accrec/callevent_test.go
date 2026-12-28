@@ -1,10 +1,13 @@
 package accrec
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/host/providerfacts"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/components"
 )
 
@@ -154,6 +157,132 @@ func TestLateCallOfAFailedUnbilledCall(t *testing.T) {
 				t.Errorf("ops = %+v, want none", ops)
 			}
 		})
+	}
+}
+
+// RunModelCalls collects every call of a run; LateCalls sends each late call once per id, and skips inline ones.
+func TestRunModelCallsAndLateCallsOncePerID(t *testing.T) {
+	rr := &components.RunReport{Components: []components.Report{
+		{Calls: []components.ModelCall{{ID: "i", Reason: components.ReasonInline, PromptTokens: 1}}},
+		{Calls: []components.ModelCall{{ID: "d", Reason: components.ReasonDeferred, PromptTokens: 1}, {ID: "d", Reason: components.ReasonDeferred, PromptTokens: 1}}},
+	}}
+	calls := RunModelCalls(rr)
+	if len(calls) != 3 || RunModelCalls(nil) != nil {
+		t.Fatalf("RunModelCalls = %+v", calls)
+	}
+	if evs := RunCalls(rr, LateCallIn{}); len(evs) != 2 {
+		t.Errorf("RunCalls = %d events, want i and d once each", len(evs))
+	}
+	evs := LateCalls(calls, LateCallIn{})
+	if len(evs) != 1 || evs[0].ID != "d" {
+		t.Errorf("LateCalls = %+v, want d once", evs)
+	}
+}
+
+// With no parent time, a late call is priced at its own start (W6.10 says the parent's At; a deferred record
+// keeps none).
+func TestLateCallPricesAtTheCallStartWithNoParentTime(t *testing.T) {
+	start := time.UnixMilli(1_700_000_000_000)
+	c := components.ModelCall{ID: "p", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 1000,
+		Reason: components.ReasonDeferred, StartedAt: start}
+	ev, _ := LateCall(c, LateCallIn{Pricer: costTable(t), At: start.Add(time.Hour)})
+	inline := c
+	inline.Reason = components.ReasonInline
+	_, facts, _ := CallOps([]components.ModelCall{inline}, costTable(t), start)
+	if ev.Host.Fields.Cost == nil || facts.Calls["p"].Cost == nil || *ev.Host.Fields.Cost != *facts.Calls["p"].Cost {
+		t.Errorf("cost = %v, want the inline figure at the call's start %v", ev.Host.Fields.Cost, facts.Calls["p"].Cost)
+	}
+}
+
+// A call with no id gets components.CallIDOf in RunModelCalls and in RunCalls, so the event of an inline call
+// has the id of its CallOps spend, also when the host passes the raw report (#2600 point 3).
+func TestRunCallsGivesEachCallTheIDOfItsSpend(t *testing.T) {
+	rr := &components.RunReport{Components: []components.Report{{Calls: []components.ModelCall{
+		{Component: "extract_llm", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonInline}}}}}
+	calls := RunModelCalls(rr)
+	if calls[0].ID == "" {
+		t.Fatal("no id")
+	}
+	ops, _, _ := CallOps(rr.Components[0].Calls, costTable(t), time.Now()) // the raw report, not RunModelCalls
+	evs := RunCalls(rr, LateCallIn{})
+	if len(ops) != 1 || len(evs) != 1 || ops[0].ID != evs[0].ID {
+		t.Errorf("op %v and event %v ids differ", ops, evs)
+	}
+}
+
+// An inline call's event has the id and the cost of its spend operation, and is not detached (§6.15.2 rules 1
+// and 2).
+func TestInlineCallMatchesItsSpend(t *testing.T) {
+	at := time.UnixMilli(1_700_000_000_000)
+	c := components.ModelCall{ID: "i1", Component: "extract_llm", Model: "aws/claude-sonnet-5", PromptTokens: 1000, CompletionTokens: 20,
+		Reason: components.ReasonInline, LatencyMs: 40}
+	_, facts, _ := CallOps([]components.ModelCall{c}, costTable(t), at)
+	ev := CallEvent(c, LateCallIn{Pricer: costTable(t), ParentAt: at, At: at, Session: "s"})
+	if ev.ID != "i1" || ev.Call.Detached || ev.Host.Fields.Reason != "inline" || ev.Host.Fields.Outcome != "sent" {
+		t.Fatalf("event = %+v", ev)
+	}
+	if ev.Host.Fields.Cost == nil || *ev.Host.Fields.Cost != *facts.Calls["i1"].Cost {
+		t.Errorf("cost = %v, want the spend's %v", ev.Host.Fields.Cost, facts.Calls["i1"].Cost)
+	}
+}
+
+// LateSpendOps books each billed late call once, detached, with call facts that name the call event's id. A
+// billed-elsewhere call, a call with no usage and an inline call make none.
+func TestLateSpendOps(t *testing.T) {
+	calls := []components.ModelCall{
+		{ID: "d", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 100, CacheWrite: 50, CacheWrite1h: 50, CompletionTokens: 5, Reason: components.ReasonDeferred},
+		{ID: "d", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5", PromptTokens: 100, Reason: components.ReasonDeferred},
+		{ID: "b", Component: "cache_aware_summarizer", PromptTokens: 100, Reason: components.ReasonSubstitute, BilledElsewhere: true},
+		{ID: "z", Component: "cache_aware_summarizer", Reason: components.ReasonDeferred, Status: 400},
+		{ID: "i", Component: "extract_llm", PromptTokens: 100, Reason: components.ReasonInline},
+	}
+	ops, facts := LateSpendOps(calls, costTable(t), time.Now())
+	if len(ops) != 1 || ops[0].ID != "d" || ops[0].Kind != accountant.KindSpend || !ops[0].Call.Detached ||
+		ops[0].Call.Usage.CacheWrite1h != 50 || ops[0].Call.Usage.Output != 5 || ops[0].Operator != accwire.Operator("cache_aware_summarizer") {
+		t.Fatalf("ops = %+v", ops)
+	}
+	f := facts.Calls["d"]
+	if f.ID != "d" || f.Reason != "deferred" || f.Cost == nil || len(facts.Calls) != 1 {
+		t.Errorf("facts = %+v", facts.Calls)
+	}
+	evs := LateCalls(calls, LateCallIn{})
+	if len(evs) != 3 || evs[0].ID != ops[0].ID {
+		t.Errorf("events %d (first %q), want 3 late events with the op's id first", len(evs), evs[0].ID)
+	}
+}
+
+// A call with no id gets the same id from CallOps and from CallEvent, also without RunModelCalls (#2600 point 3).
+func TestCallIDOfIsTheSameForTheOpAndTheEvent(t *testing.T) {
+	c := components.ModelCall{Component: "extract_llm", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonInline, ParentRequestID: "r1"}
+	ops, _, _ := CallOps([]components.ModelCall{c}, nil, time.Now())
+	ev := CallEvent(c, LateCallIn{})
+	if len(ops) != 1 || ops[0].ID == "" || ops[0].ID != ev.ID || components.CallIDOf(c) != ev.ID {
+		t.Errorf("op id %v, event id %q", ops, ev.ID)
+	}
+	d := c
+	d.PromptTokens = 11
+	if components.CallIDOf(d) == components.CallIDOf(c) {
+		t.Error("two different calls share an id")
+	}
+}
+
+// A Booked call (the host booked it when its record was written) gets no event and no spend from the request
+// that takes the record. ThreadOf maps the engine's thread id to the host's.
+func TestBookedCallsAndThreadOf(t *testing.T) {
+	c := components.ModelCall{ID: "b", Component: "cache_aware_summarizer", PromptTokens: 10, Reason: components.ReasonDeferred, Booked: true}
+	if evs := LateCalls([]components.ModelCall{c}, LateCallIn{}); len(evs) != 0 {
+		t.Errorf("a booked call has %d events", len(evs))
+	}
+	if ops, _ := LateSpendOps([]components.ModelCall{c}, nil, time.Now()); len(ops) != 0 {
+		t.Errorf("a booked call has %d spends", len(ops))
+	}
+	c.Booked, c.ParentThread = false, "a:sub-1"
+	ev, _ := LateCall(c, LateCallIn{ThreadOf: func(th string) string { return strings.TrimPrefix(th, "a:") }})
+	if ev.Thread.ID != "sub-1" {
+		t.Errorf("thread = %q, want sub-1", ev.Thread.ID)
+	}
+	if ev, _ := LateCall(c, LateCallIn{}); ev.Thread.ID != "a:sub-1" {
+		t.Errorf("default thread = %q", ev.Thread.ID)
 	}
 }
 

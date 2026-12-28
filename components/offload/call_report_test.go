@@ -59,7 +59,7 @@ func TestLateCallCarriesIDParentAndReason(t *testing.T) {
 }
 
 func TestOriginOfAndMarkAfterErrorNilSafe(t *testing.T) {
-	if o := originOf(nil); o != (callOrigin{}) {
+	if o := originOf(nil); o.RequestID != "" || o.Thread != "" || o.AfterError || o.Hook != nil {
 		t.Errorf("origin of nil = %+v", o)
 	}
 	if markAfterError(nil) != nil {
@@ -400,5 +400,22 @@ func TestZeroUsageCallWritesARecordOnlyWhenItFailed(t *testing.T) {
 				t.Errorf("call = %+v", c)
 			}
 		})
+	}
+}
+
+// A failed call followed by a retry on the same sink that also billed nothing keeps the failure, and the
+// record names the model the request asked for (#1844 Phase 2b).
+func TestZeroUsageRetryAfterAFailureKeepsTheFailure(t *testing.T) {
+	st := store.NewMemory(store.Options{MaxEntries: 50})
+	callCtx, callSink := cheapmodel.WithDetachedSink(context.Background())
+	cheapmodel.NoteResultForTest(callCtx, time.UnixMilli(1_700_000_000_000), cheapmodel.CallResult{Model: "claude-x", Status: 529})
+	cheapmodel.NoteResultForTest(callCtx, time.UnixMilli(1_700_000_001_000), cheapmodel.CallResult{Model: "claude-x", Status: 200})
+	if !deferUsageAs(callOrigin{RequestID: "r1"}, st, "s1", "cache_aware_summarizer", "prefix_ask", "turn", 7, callSink, false, "id-r") {
+		t.Fatal("the failed call left no record")
+	}
+	var rep components.Report
+	takeDeferredUsage(&components.Ctx{Ctx: context.Background(), Session: "s1", Store: st}, &rep)
+	if len(rep.Calls) != 1 || rep.Calls[0].Status != 529 || rep.Calls[0].Model != "claude-x" {
+		t.Errorf("calls = %+v, want the 529 with model claude-x", rep.Calls)
 	}
 }

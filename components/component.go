@@ -1153,6 +1153,10 @@ type ModelCall struct {
 	Status        int
 	Failure       string
 	ProviderError providerfacts.ProviderError
+	// Booked says the host already booked this late call when its record was written (CallRecordHook). The
+	// request that takes the record books it no more (accrec.LateCalls, accrec.LateSpendOps skip it); the call
+	// is on the report for the dashboard's rows only.
+	Booked bool
 	// GateReason is what the economic gate concluded, including when it was overridden — the
 	// counterfactual an operator needs to see after choosing to override it.
 	GateReason string
@@ -1406,7 +1410,8 @@ type KeepAliveReport struct {
 	// RefuseReason is set on a report of a ping the keeper decided NOT to send: one of the refuse reasons of
 	// the accountant events spec (§6.10 cg.ping.refuse_reason, for example "cost_ceiling", "max_pings",
 	// "over_budget"). "" for a ping that was sent or failed. A refused report has no status, no usage and no
-	// cost (accrec.PingFields reports outcome "refused"). No keeper code sets it yet.
+	// cost (accrec.PingFields reports outcome "refused"). The keeper sends it only through
+	// KeepAliveRefusalEmitter, never through KeepAlivePing.
 	RefuseReason string
 }
 
@@ -1425,6 +1430,14 @@ type KeepAliveReport struct {
 // host-agnostic package (docs/proposals/cortex-integration.md §5; issue #382).
 type KeepAliveEmitter interface {
 	KeepAlivePing(KeepAliveReport)
+}
+
+// KeepAliveRefusalEmitter is an OPTIONAL capability, beside KeepAliveEmitter, for a sink that records a ping
+// the keeper decided NOT to send (KeepAliveReport.RefuseReason is set). It is separate so a sink that counts
+// pings (the dashboard, the metrics) never sees a refusal as a ping: only a sink that asks for refusals, the
+// events stream, gets them.
+type KeepAliveRefusalEmitter interface {
+	KeepAliveRefused(KeepAliveReport)
 }
 
 // clock is injectable in tests; production uses time.Now.

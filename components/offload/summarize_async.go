@@ -425,8 +425,9 @@ func AsyncSummaryStats() (started, committed, waitedMs, waitTimeouts, refused, u
 // to attribute it to. In/Out/CacheWrite/CacheRead are the FULL SUM across every call that landed
 // in the gap (two can: a commission and a roll-forward) — that total is the ledger truth
 // (cheapmodel.ReplayUsage reads it) and is never truncated. Calls is a bounded PER-CALL detail
-// list used only to build dashboard rows at replay time; truncating IT never loses money
-// accounting, only per-call detail on an unusually busy session.
+// list: the dashboard rows and the ModelCalls a host books (Report.Calls). Past
+// maxDeferredCallDetails rows, a billed call is merged into an overflow row (mergeOverflow), so
+// every billed token still reaches a ModelCall; only per-call detail is lost on a busy session.
 type deferredUsage struct {
 	Model      string         `json:"model"`
 	In         int            `json:"in"`
@@ -477,6 +478,15 @@ type deferredCall struct {
 	// Result): when it was sent (Unix ms, 0 unknown), the upstream status (0: no answer), the class of a
 	// transport failure (an events.Failure value) and the provider error class of a 4xx. Metadata only: the
 	// error class holds a type, a fixed class and numbers, never the message text (#1844).
+	// Overflow is the number of calls merged into this row when the session's list of rows was full
+	// (maxDeferredCallDetails): 0 for a row of one call. A merged row keeps the tokens of every call merged
+	// into it, so each billed token reaches a components.ModelCall (#1844). Its id is the first merged
+	// call's, and no checkpoint names it.
+	Overflow int `json:"overflow,omitempty"`
+	// Booked says the host's hook booked the call when this row was written (components.CallRecordHook), so the
+	// request that takes the record books it no more (ModelCall.Booked). An overflow row holds only calls of
+	// the same Booked value.
+	Booked  bool                         `json:"booked,omitempty"`
 	StartMs int64                        `json:"start_ms,omitempty"`
 	Status  int                          `json:"status,omitempty"`
 	Failure string                       `json:"failure,omitempty"`
@@ -490,6 +500,9 @@ type callOrigin struct {
 	// AfterError says the parent request got no 2xx answer, so a call dispatched when it ended is a retry
 	// after that error (components.ReasonRetryAfterError).
 	AfterError bool
+	// Hook is the host's late-call record hook on the parent request's context, nil when none
+	// (components.WithCallRecordHook).
+	Hook components.CallRecordHook
 }
 
 // afterErrorKey marks a context as the one of a call dispatched after its parent request failed.
@@ -504,6 +517,7 @@ func originOf(c *components.Ctx) callOrigin {
 	o := callOrigin{RequestID: c.RequestID, Thread: c.Thread}
 	if c.Ctx != nil {
 		o.AfterError, _ = c.Ctx.Value(afterErrorKey{}).(bool)
+		o.Hook = components.CallRecordHookFrom(c.Ctx)
 	}
 	return o
 }
@@ -528,6 +542,43 @@ func reasonOf(trigger string, o callOrigin) string {
 		return components.ReasonRetryAfterError
 	}
 	return components.ReasonDeferred
+}
+
+// maxOverflowRows bounds the overflow rows a full list may add (mergeOverflow): one for each component,
+// model and reason, up to this many. So a session's record holds at most maxDeferredCallDetails +
+// maxOverflowRows rows.
+const maxOverflowRows = 4
+
+// mergeOverflow adds detail to calls, whose first maxDeferredCallDetails rows are full: into the overflow
+// row of the same component, model and reason, else into a new overflow row while there are fewer than
+// maxOverflowRows, else into the last overflow row. A row of a mixed model then keeps its first model, so
+// its price can be a little off; its tokens are all there.
+func mergeOverflow(calls []deferredCall, detail deferredCall) []deferredCall {
+	over := calls[maxDeferredCallDetails:]
+	for i := range over {
+		o := &over[i]
+		if o.Component == detail.Component && o.Model == detail.Model && o.Reason == detail.Reason && o.Booked == detail.Booked {
+			addOverflow(o, detail)
+			return calls
+		}
+	}
+	if len(over) < maxOverflowRows {
+		detail.Overflow = 1
+		return append(calls, detail)
+	}
+	addOverflow(&calls[len(calls)-1], detail)
+	return calls
+}
+
+// addOverflow merges the tokens and the latency of detail into the overflow row o.
+func addOverflow(o *deferredCall, d deferredCall) {
+	o.In += d.In
+	o.Out += d.Out
+	o.CacheWrite += d.CacheWrite
+	o.CacheRead += d.CacheRead
+	o.CacheWrite1h += d.CacheWrite1h
+	o.LatencyMs += d.LatencyMs
+	o.Overflow++
 }
 
 // maxDeferredCallDetails bounds the per-call detail list — see deferredUsage's own comment on
@@ -577,6 +628,14 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 	if st == nil || session == "" || sink == nil {
 		return false
 	}
+	// The host's hook books the call once its record is written (origin.Hook, components.CallRecordHook).
+	// Registered before the unlock below, so it runs after it: the hook never holds the record's lock.
+	var booked *components.ModelCall
+	defer func() {
+		if booked != nil {
+			components.RunCallRecordHook(origin.Hook, session, *booked)
+		}
+	}()
 	deferredUsageMu.Lock()
 	defer deferredUsageMu.Unlock()
 	calls, in, out := sink.Totals()
@@ -589,11 +648,22 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 		// A call that billed nothing and did not fail keeps no row, as before: it either never reached the
 		// provider (no prefix, a stale one, so no Result), or it answered with no usage at all, and a row of
 		// zeros for it would only add an empty line to the dashboard's call list.
-		if res.Failure == "" && res.Status < 400 {
-			return false
+		//
+		// A failure is read from the newest FAILED call of the sink (LastFailure), not only from the newest
+		// call: a failed call followed by a retry that also billed nothing keeps its failure.
+		if !res.Failed() {
+			f, ok := sink.LastFailure()
+			if !ok {
+				return false
+			}
+			res = f
 		}
 	}
-	detail := deferredCall{Model: sink.Model(), In: int(in), Out: int(out), CacheWrite: int(cw), CacheRead: int(cr),
+	model := sink.Model()
+	if model == "" {
+		model = res.Model // a call that billed nothing has no usage to name its model
+	}
+	detail := deferredCall{Model: model, In: int(in), Out: int(out), CacheWrite: int(cw), CacheRead: int(cr),
 		Component: component, Path: path, Trigger: trigger, LatencyMs: latencyMs, BilledElsewhere: billedElsewhere,
 		CacheWrite1h: int(sink.CacheWrite1h()), ID: id,
 		ParentRequestID: origin.RequestID, ParentThread: origin.Thread, Reason: reasonOf(trigger, origin)}
@@ -608,6 +678,7 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 		pe := res.Error
 		detail.Error = &pe
 	}
+	detail.Booked = origin.Hook != nil
 	u := deferredUsage{Model: sink.Model()}
 	if !billedElsewhere {
 		u.In, u.Out, u.CacheWrite, u.CacheRead = int(in), int(out), int(cw), int(cr)
@@ -625,12 +696,27 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 			u.Calls = prev.Calls
 		}
 	}
-	if len(u.Calls) < maxDeferredCallDetails {
+	switch {
+	case len(u.Calls) < maxDeferredCallDetails:
 		u.Calls = append(u.Calls, detail)
 		landed = true
+	case !billedElsewhere && (in != 0 || out != 0 || cw != 0 || cr != 0):
+		// The list is full, but this call billed tokens: merge it into an overflow row, so its money still
+		// reaches a ModelCall (no host books the ledger totals alone). landed stays false: the row's id is
+		// not this call's.
+		u.Calls = mergeOverflow(u.Calls, detail)
 	}
+	// A billed-elsewhere call, or a failed call that billed nothing, with the list full keeps no row: it
+	// carries no money (its cost is on another record, or it has none).
 	if b, err := json.Marshal(u); err == nil {
 		st.Put(store.UsagePrefix+session, b)
+		if detail.Booked {
+			// The hook books this one call, with its own id and tokens, also when it was merged into an
+			// overflow row or kept no row (a billed-elsewhere call on a full list).
+			mc := callsOfRecord(deferredUsage{Calls: []deferredCall{detail}}, nil)[0]
+			mc.Booked = false // the hook books it; Booked is what the record says to the request that takes it
+			booked = &mc
+		}
 	} else {
 		landed = false
 	}
@@ -696,8 +782,14 @@ func takeDeferredUsage(c *components.Ctx, rep *components.Report) {
 	if rep == nil {
 		return
 	}
+	rep.Calls = append(rep.Calls, callsOfRecord(u, func(model string) components.TokenRates { return deferredCallRates(c, model) })...)
+}
+
+// callsOfRecord is the components.ModelCall of each row of a deferred record. rates gives the rates of a
+// model for ModelCall.CostUSD (the dashboard's figure); nil gives no cost.
+func callsOfRecord(u deferredUsage, rates func(model string) components.TokenRates) []components.ModelCall {
+	var out []components.ModelCall
 	for _, dc := range u.Calls {
-		rates := deferredCallRates(c, dc.Model)
 		mc := components.ModelCall{
 			Component: dc.Component, Model: dc.Model,
 			Strategy:         strings.TrimSuffix(dc.Path+"/"+dc.Trigger, "/"),
@@ -708,10 +800,13 @@ func takeDeferredUsage(c *components.Ctx, rep *components.Report) {
 			CacheWrite1h:     int64(dc.CacheWrite1h),
 			ID:               dc.ID, ParentRequestID: dc.ParentRequestID, ParentThread: dc.ParentThread, Reason: dc.Reason,
 			BilledElsewhere: dc.BilledElsewhere,
-			CostUSD:         rates.Cost(int64(dc.In), int64(dc.Out), int64(dc.CacheWrite), int64(dc.CacheRead)),
+			Booked:          dc.Booked,
 			LatencyMs:       dc.LatencyMs,
 			Accepted:        true,
 			Status:          dc.Status, Failure: dc.Failure,
+		}
+		if rates != nil {
+			mc.CostUSD = rates(dc.Model).Cost(int64(dc.In), int64(dc.Out), int64(dc.CacheWrite), int64(dc.CacheRead))
 		}
 		if dc.StartMs > 0 {
 			mc.StartedAt = time.UnixMilli(dc.StartMs)
@@ -719,6 +814,7 @@ func takeDeferredUsage(c *components.Ctx, rep *components.Report) {
 		if dc.Error != nil {
 			mc.ProviderError = *dc.Error
 		}
-		rep.Calls = append(rep.Calls, mc)
+		out = append(out, mc)
 	}
+	return out
 }

@@ -93,9 +93,11 @@ below but not started):
       rule (`events.FailureOf`, `events.ErrorKind`), and `accrec/eventerror.go` is gone.
   - [ ] `POST /tool-search` (`toolSearchSignal`) sends no signal: §6.13's `signal.event` enum has
         no value that fits it (not in scope; left out deliberately, not an oversight).
-  - [ ] No ping is ever sent with `outcome: refused`: no call site reports a refusal decision yet.
-        The library path exists (#1844 Phase 2a): `KeepAliveReport.RefuseReason` makes
-        `accrec.PingFields` report `refused` and the reason. The keeper does not set it yet.
+  - [x] A refused ping is sent with `outcome: refused` (#1844 Phase 2b). The keeper reports a due
+        ping it does not send through `components.KeepAliveRefusalEmitter`: a tripped route
+        (`route_breaker`), a dead credential (`dead_credential`), no free slot under the tenant's
+        limits or no ping body (`other`). Refusals at record time (too large, not opted in) are not
+        sent: no ping was due yet.
   - [ ] `Client`/`Forwarded` body fingerprints, `ClientBP`/`ForwardBP`, `Ops`, request structure,
         trigger, tool declarations, response blocks, cost, cache-host, ops-host, the CG
         engine group and plugins are still unfilled on `HostFacts` — left for a later sub-plan.
@@ -347,3 +349,71 @@ Every C/D PR sends new facts off-host (identity hashes, model ids, component nam
 booked dollars). Each one adds or edits its row under `docs/data-dependence/` and runs
 `go run ./cmd/gen-datadep`, per CLAUDE.md's *Metadata first* rule, and names the behavior change
 in that row for a human's sign-off per RELEASING.md.
+
+## #1844 Phase 2b: host model calls on the event stream
+
+- `accountant.call`: #1859 sends one event for each model call of a run (`accrec.RunCalls`, from
+  `capture.emitCalls` in `noteTrace`, and `sendRunCalls` for the off-path run of observe mode). It is the one
+  send path for a run. Phase 2b adds the record hook (`capture.withCallRecordHook`): a late call's event goes
+  out when the call ends, and `RunCalls` skips it at the next request (`Booked`).
+- `accountant.request`: the proxy books the calls of the request's run as spend operations in
+  `accCompute`'s `BeforeCompute` (`capture.accCallSpend`): the inline calls (`accrec.CallOps`) and the late
+  calls that no hook booked (`accrec.LateSpendOps`), with their `acct.ops[].call` facts
+  (`HostFacts.Ops.Calls`). Their ids are the events' ids (`components.CallIDOf`).
+  `HostFacts.Ops.AppliedCalls` comes from #1859's `accrec.NameAppliedOps`.
+- `events.keepalive_calls` turns on `events.WithKeepAliveCalls`. Off by default: the collector's
+  ClickHouse tables read keep-alives from `accountant.ping` only.
+- Known gaps: no ClickHouse table reads `accountant.call` yet.
+
+## How a host with its own model books calls (#1844, one booking path)
+
+A host books every model call that the library makes from the library's own records, the same way the
+proxy does. It books none at its own transport.
+
+1. **Write each call to its sink.** The library gives the host's model (`components.Model`,
+   `components.MessagesModel`, `components.PrefixAsker`) a ctx that carries the call's sink. For each
+   upstream round trip the model sends, it calls:
+
+   ```go
+   call := cheapmodel.BeginCall(ctx, model)          // the send time and the model
+   resp, err := hostSend(ctx, req)                   // the host's own transport
+   call.End(cheapmodel.CallOutcome{
+       Status:    resp.Status,                      // 0 when no answer came
+       Err:       err,                              // its class only (events.FailureOf)
+       ErrorBody: resp.Body,                        // the 4xx class only (providerfacts)
+       Usage:     &cheapmodel.CallUsage{Model: billedModel, Fresh: f, Output: o,
+           CacheRead: cr, CacheWrite: cw, CacheWrite1h: cw1h}, // nil when the answer billed nothing
+   })
+   ```
+
+   End is once per call. A second End is a no-op. A host whose model is a `cheapmodel` client calls
+   neither: the client already does (`cheapmodel.send`).
+2. **Book from `Report.Calls` only.** For each request:
+   - `accrec.RunCalls(run, in)` (#1859): one `accountant.call` event for each call of the run, once per
+     call id, with the `Booked` late calls left out (rule 1 of §6.15.2).
+   - `accrec.CallOps(accrec.RunModelCalls(run), pricer, at)`: the spend operations of the inline calls and
+     their `OpsHostFacts.Calls`.
+   - `accrec.LateSpendOps(accrec.RunModelCalls(run), pricer, at)`: the spend operation of each billed late
+     call that no hook booked (Detached), with its facts. A host with a detached ledger books them there;
+     the proxy adds them to the request that took the record.
+   - A call with no id gets `components.CallIDOf` in each function, so an event's `call.id` equals its
+     spend's `acct.ops[].call.id`, and a query counts the call once.
+   - `accrec.NameAppliedOps(run, ops)` (#1859): the ops with the `cg:applied:` ids, and
+     `OpsHostFacts.AppliedCalls`.
+   - The host sets `Call.Host` on each op and event: the library leaves it empty.
+4. **Book each late call when its record is written.** Register a hook on the request context the
+   host gives the library: `components.WithCallRecordHook(ctx, func(session string, call components.ModelCall))`.
+   A late call keeps the context of the request that started it (also the keeper's substitute and the
+   sweep question), so the library calls the hook once for each late call when its record is written,
+   after the record's lock is released. Book the call there: `accrec.LateCall(call, in)` for the event,
+   with `in.ParentAt` the starting request's time (W6.10), and `accrec.LateSpendOps([]ModelCall{call}, ...)`
+   for a detached ledger. The library marks the call `Booked` in the record, so the request that takes
+   the record later books it no more (`LateCalls` and `LateSpendOps` skip a `Booked` call). A session
+   with no next request loses nothing. With no hook, the next request books the call, as before. The
+   proxy registers the hook (`capture.withCallRecordHook`) and sends the event only: it has no detached
+   ledger. `LateCallIn.ThreadOf` maps the engine's thread id to the host's, for a host whose ids differ.
+5. **No call is lost to the detail cap.** Past 4 rows, a session's deferred record merges each further
+   billed call into an overflow row (at most 4 more rows), so every billed token reaches a `ModelCall`.
+3. **Drop the transport booking and the billed-elsewhere callback.** `components.WithBilledElsewhereCallback`
+   is deprecated. A substitute that the keeper books on its ping is a `BilledElsewhere` record: `CallOps` makes
+   no spend for it, and its call event has no cost. So each dollar is booked once.
