@@ -2,7 +2,9 @@ package components
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -91,4 +93,18 @@ func NewCallID(parentRequestID, component string) string {
 	b.WriteByte('-')
 	b.WriteString(n)
 	return b.String()
+}
+
+// CallIDOf is the id of c: ModelCall.ID, or, for a call with no id, an id made from the call's own fields
+// (the parent request, the component, the model, the tokens, the start, the latency and the reason). The same
+// call always gets the same id, so accrec.CallOps, LateSpendOps, CallEvent, RunCalls and LateCall name it the same even when a
+// host does not pass them the result of one RunCalls (#2600 point 3). Two calls with the same fields would share
+// it; a call with no id is a call from before ids existed, and such a pair is not expected.
+func CallIDOf(c ModelCall) string {
+	if c.ID != "" {
+		return c.ID
+	}
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%v|%s", c.ParentRequestID, c.Component, c.Model,
+		c.PromptTokens, c.CompletionTokens, c.CacheRead, c.CacheWrite, c.CacheWrite1h, c.StartedAt.UnixNano(), c.LatencyMs, c.Reason)))
+	return "call:" + c.ParentRequestID + ":" + c.Component + ":h-" + hex.EncodeToString(h[:6])
 }

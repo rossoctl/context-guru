@@ -36,6 +36,14 @@ import (
 // commissions) never gets the mark. For a host without a callback, the deferred ledger or the meter is
 // the only record of these calls, and the meter alone for a host that cannot read that ledger.
 
+//
+// One booking path (#1844) replaces this for a host that books from the library's own records. Such a host's
+// model writes each call to the call's sink (cheapmodel.BeginCall and Call.End), and the host books from
+// Report.Calls only: accrec.CallOps for the inline calls, accrec.LateCalls for the late ones. It does not
+// meter its dispatcher, so it reads no mark and registers no callback. A substitute that the keeper books
+// on its ping is already a BilledElsewhere record: CallOps makes no spend for it, and its call event has no
+// cost. The mark and the callback stay for a host that still meters its dispatcher.
+
 type billedElsewhereKey struct{}
 
 // WithBilledElsewhere marks ctx: another record already carries the spend of the call made with the
@@ -54,6 +62,9 @@ func BilledElsewhere(ctx context.Context) bool {
 // BilledElsewhereCallback is a host's answer to ReportBilledElsewhereUnbooked: book usage for a call
 // the host already skipped (because it carried WithBilledElsewhere), now that the library has found
 // that no record of its own ends up booking that call either.
+//
+// Deprecated: a host books from Report.Calls instead (cheapmodel.BeginCall in its model, then
+// accrec.CallOps and accrec.LateCalls), so no call needs a callback. It stays until the last host moves.
 type BilledElsewhereCallback func(ctx context.Context, usage PrefixUsage)
 
 type billedElsewhereCallbackKey struct{}
@@ -63,6 +74,9 @@ type billedElsewhereCallbackKey struct{}
 // into the library, so cb stays reachable through every WithBilledElsewhere call the library makes
 // downstream (a context.Value lookup walks up to a parent's value). The context-guru proxy registers
 // no callback, so ReportBilledElsewhereUnbooked is a no-op for it.
+//
+// Deprecated: see BilledElsewhereCallback. A host that books from Report.Calls must not register it, or
+// it books those calls twice.
 func WithBilledElsewhereCallback(ctx context.Context, cb BilledElsewhereCallback) context.Context {
 	return context.WithValue(ctx, billedElsewhereCallbackKey{}, cb)
 }
