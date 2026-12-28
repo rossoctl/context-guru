@@ -136,6 +136,10 @@ cmd_install() {
     "$ETC/grafana/provisioning/datasources" "$ETC/grafana/provisioning/dashboards"
   install -m0644 "$EC_DIR/otel-collector.yml" "$ETC/otel-collector.yml"
   render_ddl "$ETC/clickhouse"
+  # ClickHouse server config that limits its own system logs (README.md, "ClickHouse system logs").
+  install -d -m0755 "$ETC/clickhouse-config"
+  install -m0644 "$EC_DIR/clickhouse-config/system-logs.xml" "$EC_DIR/clickhouse-config/no-query-profiler.xml" \
+    "$ETC/clickhouse-config/"
   install -m0644 "$EC_DIR"/grafana/provisioning/datasources/*.yml "$ETC/grafana/provisioning/datasources/"
   install -m0644 "$EC_DIR"/grafana/provisioning/dashboards/*.yml "$ETC/grafana/provisioning/dashboards/"
   install -m0644 "$EC_DIR"/grafana/dashboards/*.json "$ETC/grafana/dashboards/"
@@ -190,6 +194,8 @@ start_clickhouse() {
   $OCI run -d --name ec-clickhouse --network "$NET" --network-alias clickhouse --restart=unless-stopped \
     -e CLICKHOUSE_SKIP_USER_SETUP=1 \
     -v "$STATE/clickhouse:/var/lib/clickhouse:Z" \
+    -v "$ETC/clickhouse-config/system-logs.xml:/etc/clickhouse-server/config.d/system-logs.xml:ro,Z" \
+    -v "$ETC/clickhouse-config/no-query-profiler.xml:/etc/clickhouse-server/users.d/no-query-profiler.xml:ro,Z" \
     "$CLICKHOUSE_IMAGE" >/dev/null
   ok "ec-clickhouse (private)"
 }
