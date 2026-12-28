@@ -34,11 +34,11 @@ func (h *hookLog) all() []components.ModelCall {
 
 // With a hook, each late call is booked once when its record is written, also past the detail cap (an
 // overflow row) and a billed-elsewhere call on a full list. The request that takes the record gets the rows
-// marked Booked, so accrec.LateCalls and accrec.LateSpendOps book nothing again (#2600 option B).
+// marked EventSent and SpendBooked (a hook that books both), so accrec.LateCalls and accrec.LateSpendOps book nothing again (#2600 option B).
 func TestCallRecordHookBooksEachLateCallOnce(t *testing.T) {
 	st := store.NewMemory(store.Options{})
 	log := &hookLog{}
-	origin := callOrigin{RequestID: "r1", Hook: log.hook}
+	origin := callOrigin{RequestID: "r1", Hook: log.hook, Books: components.CallBooking{Event: true, Spend: true}}
 	const session = "hook-1"
 	n := maxDeferredCallDetails + 2
 	for i := 0; i < n; i++ {
@@ -55,7 +55,7 @@ func TestCallRecordHookBooksEachLateCallOnce(t *testing.T) {
 		t.Fatalf("hook got %d calls, want %d", len(got), n+1)
 	}
 	for i, c := range got[:n] {
-		if c.ID != fmt.Sprintf("h-%d", i) || c.PromptTokens != 100 || c.Booked || c.Reason != components.ReasonDeferred {
+		if c.ID != fmt.Sprintf("h-%d", i) || c.PromptTokens != 100 || c.EventSent || c.SpendBooked || c.Reason != components.ReasonDeferred {
 			t.Errorf("hook call %d = %+v", i, c)
 		}
 	}
@@ -74,7 +74,7 @@ func TestCallRecordHookBooksEachLateCallOnce(t *testing.T) {
 		t.Fatal("the record still reaches the next request")
 	}
 	for _, c := range rep.Calls {
-		if !c.Booked {
+		if !c.EventSent || !c.SpendBooked {
 			t.Errorf("row %s is not marked booked", c.ID)
 		}
 	}
@@ -92,7 +92,7 @@ func TestNoHookLeavesTheCallsToTheNextRequest(t *testing.T) {
 	deferBilled(t, st, "nohook-1", "n1", 100)
 	var rep components.Report
 	takeDeferredUsage(&components.Ctx{Ctx: context.Background(), Session: "nohook-1", Store: st}, &rep)
-	if len(rep.Calls) != 1 || rep.Calls[0].Booked || len(accrec.LateCalls(rep.Calls, accrec.LateCallIn{})) != 1 {
+	if len(rep.Calls) != 1 || rep.Calls[0].EventSent || rep.Calls[0].SpendBooked || len(accrec.LateCalls(rep.Calls, accrec.LateCallIn{})) != 1 {
 		t.Errorf("calls = %+v", rep.Calls)
 	}
 }
@@ -105,7 +105,7 @@ func TestCallRecordHookReachesADetachedSummary(t *testing.T) {
 	ctx := caCtxNoModel("hook-detached", asker)
 	ctx.RequestID = "r7"
 	log := &hookLog{}
-	ctx.Ctx = components.WithCallRecordHook(ctx.Ctx, log.hook)
+	ctx.Ctx = components.WithCallRecordHook(ctx.Ctx, log.hook, components.CallBooking{Event: true, Spend: true})
 	in := caFixture()
 	_, start, end := summarizeSpan(in, 1, s.keepLastTurns, nil)
 	end = retreatPastLastToolExchange(in, nil, start, end)
@@ -193,7 +193,7 @@ func TestCallRecordHookReachesTheKeepAliveSubstitute(t *testing.T) {
 	ctx.RequestID = "r5"
 	ctx.CacheTTLMs, ctx.IdleMs = 5*60*1000, 30*1000
 	log := &hookLog{}
-	ctx.Ctx = components.WithCallRecordHook(ctx.Ctx, log.hook)
+	ctx.Ctx = components.WithCallRecordHook(ctx.Ctx, log.hook, components.CallBooking{Event: true, Spend: true})
 	t.Cleanup(func() { ClearKeepAliveCandidate(ctx.Session) })
 	req := &bschemas.BifrostChatRequest{Input: append([]bschemas.ChatMessage(nil), caFixture()...)}
 	var rep components.Report
@@ -213,5 +213,47 @@ func TestCallRecordHookReachesTheKeepAliveSubstitute(t *testing.T) {
 	}
 	if evs := accrec.LateCalls(got, accrec.LateCallIn{}); len(evs) != 1 || evs[0].Host.Fields.Cost != nil {
 		t.Errorf("events = %+v, want one with no cost", evs)
+	}
+}
+
+// A hook that books the event only (the context-guru proxy) marks the row EventSent only: the next request
+// sends no event for it, and still books its spend (#1870 review).
+func TestAnEventOnlyHookLeavesTheSpendToTheNextRequest(t *testing.T) {
+	st := store.NewMemory(store.Options{})
+	log := &hookLog{}
+	origin := callOrigin{RequestID: "r1", Hook: log.hook, Books: components.CallBooking{Event: true}}
+	ctx, sink := cheapmodel.WithDetachedSink(context.Background())
+	cheapmodel.ReplayUsage(ctx, "claude-x", 100, 10, 0, 0)
+	deferUsageAs(origin, st, "hook-event-only", "cache_aware_summarizer", "prefix_ask", "turn", 5, sink, false, "e1")
+	if len(log.all()) != 1 {
+		t.Fatalf("hook calls = %d, want 1", len(log.all()))
+	}
+	var rep components.Report
+	takeDeferredUsage(&components.Ctx{Ctx: context.Background(), Session: "hook-event-only", Store: st}, &rep)
+	if len(rep.Calls) != 1 || !rep.Calls[0].EventSent || rep.Calls[0].SpendBooked {
+		t.Fatalf("calls = %+v, want EventSent only", rep.Calls)
+	}
+	if evs := accrec.LateCalls(rep.Calls, accrec.LateCallIn{}); len(evs) != 0 {
+		t.Errorf("the next request sends %d events again", len(evs))
+	}
+	if ops, _ := accrec.LateSpendOps(rep.Calls, nil, time.Now()); len(ops) != 1 {
+		t.Errorf("the next request books %d spends, want 1", len(ops))
+	}
+}
+
+// An overflow row reports how many calls it holds (ModelCall.Merged).
+func TestAnOverflowRowReportsItsMergedCount(t *testing.T) {
+	st := store.NewMemory(store.Options{})
+	for i := 0; i < maxDeferredCallDetails+3; i++ {
+		deferBilled(t, st, "merged-1", fmt.Sprintf("m-%d", i), 10)
+	}
+	var rep components.Report
+	takeDeferredUsage(&components.Ctx{Ctx: context.Background(), Session: "merged-1", Store: st}, &rep)
+	merged := 0
+	for _, c := range rep.Calls {
+		merged += c.Merged
+	}
+	if last := rep.Calls[len(rep.Calls)-1]; last.Merged != 3 || merged != 3 {
+		t.Errorf("merged counts = %d (last row %d), want 3 on the overflow row", merged, last.Merged)
 	}
 }

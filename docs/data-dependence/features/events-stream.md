@@ -160,8 +160,8 @@ off, leave that key at its default, `false`. Decided by: David Boaz, rossoctl/co
 (2026-12-27).
 
 Host model calls (rossoctl/context-guru#1844 Phase 2b, on top of #1859's `accountant.call` events): a
-further behavior change in what leaves the machine. Each item still needs the owner's yes. **Pending: not
-decided.**
+further behavior change in what leaves the machine. Decided by: David Boaz, #1870 (2026-12-28),
+https://github.com/rossoctl/context-guru/pull/1870#issuecomment-8150058133.
 
 - `accountant.request` now carries the spend of each model call that a component made during the
   request (`acct.ops[]` spend operations with `call.id`, `call.reason`, the token tiers and the cost),

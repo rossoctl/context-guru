@@ -1153,10 +1153,14 @@ type ModelCall struct {
 	Status        int
 	Failure       string
 	ProviderError providerfacts.ProviderError
-	// Booked says the host already booked this late call when its record was written (CallRecordHook). The
-	// request that takes the record books it no more (accrec.LateCalls, accrec.LateSpendOps skip it); the call
-	// is on the report for the dashboard's rows only.
-	Booked bool
+	// EventSent says the host's record hook already sent this late call's accountant.call event when its record
+	// was written (CallBooking.Event): accrec.RunCalls and accrec.LateCalls skip it. SpendBooked says the hook
+	// already booked its spend (CallBooking.Spend): accrec.LateSpendOps skips it. A call with both marks is on
+	// the report for the dashboard's rows only.
+	EventSent, SpendBooked bool
+	// Merged is the number of calls merged into this row when the session's deferred record was full (an
+	// overflow row), 0 for a row of one call. A merged row's tokens are those of every merged call.
+	Merged int
 	// GateReason is what the economic gate concluded, including when it was overridden — the
 	// counterfactual an operator needs to see after choosing to override it.
 	GateReason string

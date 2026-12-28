@@ -179,7 +179,7 @@ func RunModelCalls(rr *components.RunReport) []components.ModelCall {
 //
 //   - A call that billed nothing and did not fail is left out: it either never reached the provider, or it
 //     answered with no usage (the same rule as CallOps).
-//   - A late call with Booked set is left out: the host already sent it when its record was written
+//   - A late call with EventSent set is left out: the host already sent it when its record was written
 //     (components.CallRecordHook).
 //
 // This is the one path from a run to its call events. The proxy, the bifrost adapter and Cortex send each
@@ -187,7 +187,7 @@ func RunModelCalls(rr *components.RunReport) []components.ModelCall {
 // lists its calls: the call was made, and the provider billed it.
 func RunCalls(run *components.RunReport, in LateCallIn) []events.Call {
 	return eachOnce(RunModelCalls(run), in, func(c components.ModelCall, in LateCallIn) (events.Call, bool) {
-		if c.Booked || (c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 && !c.FailedUnbilled()) {
+		if c.EventSent || (c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 && !c.FailedUnbilled()) {
 			return events.Call{}, false
 		}
 		return CallEvent(c, in), true
@@ -196,7 +196,7 @@ func RunCalls(run *components.RunReport, in LateCallIn) []events.Call {
 
 // LateSpendOps maps the late calls of calls to the spend operation a host books for each: the call's id, the
 // operator of its component (accwire.Operator), the model, the four tiers and the output, Detached true. A call
-// with BilledElsewhere (its cost is on the ping it replaced), with no usage, or Booked (the host booked it when
+// with BilledElsewhere (its cost is on the ping it replaced), with no usage, or SpendBooked (the host booked it when
 // its record was written) makes none, and an id makes one operation only. facts are the operations' acct.ops[].call facts, with CallFacts.ID equal to the call event's
 // call.id, so a query counts the call once, from its event (§6.15.2 rule 2). at is the price time, as CallOps.
 //
@@ -210,7 +210,7 @@ func RunCalls(run *components.RunReport, in LateCallIn) []events.Call {
 func LateSpendOps(calls []components.ModelCall, pricer modelinfo.Pricer, at time.Time) (ops []accountant.Operation, facts events.OpsHostFacts) {
 	seen := map[string]bool{}
 	for _, c := range calls {
-		if !IsLateCall(c) || c.Booked || c.BilledElsewhere || c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 {
+		if !IsLateCall(c) || c.SpendBooked || c.BilledElsewhere || c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 {
 			continue
 		}
 		id := c.ID
@@ -259,11 +259,11 @@ func eachOnce(calls []components.ModelCall, in LateCallIn, build func(components
 // id: a second call with the same id is dropped, so a host that sends the result sends each call once. A call
 // with no id gets one (LateCall), and is never a repeat.
 //
-// A call with Booked set is skipped: the host already booked it when its record was written
+// A call with EventSent set is skipped: the host already sent its event when its record was written
 // (components.CallRecordHook).
 func LateCalls(calls []components.ModelCall, in LateCallIn) []events.Call {
 	return eachOnce(calls, in, func(c components.ModelCall, in LateCallIn) (events.Call, bool) {
-		if c.Booked {
+		if c.EventSent {
 			return events.Call{}, false
 		}
 		return LateCall(c, in)

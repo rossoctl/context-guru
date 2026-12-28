@@ -266,17 +266,27 @@ func TestCallIDOfIsTheSameForTheOpAndTheEvent(t *testing.T) {
 	}
 }
 
-// A Booked call (the host booked it when its record was written) gets no event and no spend from the request
-// that takes the record. ThreadOf maps the engine's thread id to the host's.
-func TestBookedCallsAndThreadOf(t *testing.T) {
-	c := components.ModelCall{ID: "b", Component: "cache_aware_summarizer", PromptTokens: 10, Reason: components.ReasonDeferred, Booked: true}
-	if evs := LateCalls([]components.ModelCall{c}, LateCallIn{}); len(evs) != 0 {
-		t.Errorf("a booked call has %d events", len(evs))
+// The two marks are separate: a call whose event the hook sent (EventSent) still gets its spend from the
+// request that takes the record, and a call whose spend the hook booked (SpendBooked) still gets its event.
+// ThreadOf maps the engine's thread id to the host's.
+func TestBookingMarksAndThreadOf(t *testing.T) {
+	c := components.ModelCall{ID: "b", Component: "cache_aware_summarizer", PromptTokens: 10, Reason: components.ReasonDeferred, EventSent: true}
+	calls := []components.ModelCall{c}
+	if evs := LateCalls(calls, LateCallIn{}); len(evs) != 0 || len(RunCalls(&components.RunReport{Components: []components.Report{{Calls: calls}}}, LateCallIn{})) != 0 {
+		t.Errorf("a call whose event was sent has %d events", len(evs))
 	}
-	if ops, _ := LateSpendOps([]components.ModelCall{c}, nil, time.Now()); len(ops) != 0 {
-		t.Errorf("a booked call has %d spends", len(ops))
+	if ops, _ := LateSpendOps(calls, nil, time.Now()); len(ops) != 1 {
+		t.Errorf("a call whose event was sent has %d spends, want 1", len(ops))
 	}
-	c.Booked, c.ParentThread = false, "a:sub-1"
+	c.EventSent, c.SpendBooked = false, true
+	calls = []components.ModelCall{c}
+	if evs := LateCalls(calls, LateCallIn{}); len(evs) != 1 {
+		t.Errorf("a call whose spend was booked has %d events, want 1", len(evs))
+	}
+	if ops, _ := LateSpendOps(calls, nil, time.Now()); len(ops) != 0 {
+		t.Errorf("a call whose spend was booked has %d spends", len(ops))
+	}
+	c.SpendBooked, c.ParentThread = false, "a:sub-1"
 	ev, _ := LateCall(c, LateCallIn{ThreadOf: func(th string) string { return strings.TrimPrefix(th, "a:") }})
 	if ev.Thread.ID != "sub-1" {
 		t.Errorf("thread = %q, want sub-1", ev.Thread.ID)

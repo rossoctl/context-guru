@@ -8,12 +8,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/otel/log"
 
+	"github.com/rossoctl/accountant"
+	acevents "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
@@ -323,7 +326,7 @@ func TestALateCallGoesOutWhenItEndsWithNoNextRequest(t *testing.T) {
 }
 
 // One send path, one event per call id (#1844, after #1859): an inline call, a late call the run took, a late
-// call the record hook already sent when it ended (Booked at the next request), an overflow row and a failed
+// call the record hook already sent when it ended (EventSent at the next request), an overflow row and a failed
 // call that billed nothing each have exactly one accountant.call event, and every spend's call.id has one.
 func TestEachCallHasExactlyOneEventAcrossTheHookAndTheRun(t *testing.T) {
 	em, logger := newCallsEmitter(t)
@@ -338,8 +341,12 @@ func TestEachCallHasExactlyOneEventAcrossTheHookAndTheRun(t *testing.T) {
 	hooked := components.ModelCall{ID: "hooked", Component: "cache_aware_summarizer", Model: "claude-3", PromptTokens: 80,
 		Reason: components.ReasonDeferred, ParentRequestID: "r0"}
 	// The call ends during an earlier request: the hook sends it at once.
-	components.CallRecordHookFrom(c.withCallRecordHook(context.Background()))("s1", hooked)
-	hooked.Booked = true // what the record says when this request takes it
+	hook, books := components.CallRecordHookFrom(c.withCallRecordHook(context.Background()))
+	if books != (components.CallBooking{Event: true}) {
+		t.Fatalf("the proxy's hook books %+v, want the event only", books)
+	}
+	hook("s1", hooked)
+	hooked.EventSent = true // what the record says when this request takes it
 
 	c.noteTrace(apply.Trace{Session: "s1", Run: &components.RunReport{Components: []components.Report{
 		{Component: "extract_llm", Calls: []components.ModelCall{{ID: "inline", Component: "extract_llm", Model: "claude-3",
@@ -382,12 +389,54 @@ func TestEachCallHasExactlyOneEventAcrossTheHookAndTheRun(t *testing.T) {
 			t.Errorf("call %s has %d events, want exactly 1", id, n)
 		}
 	}
-	if len(spends) != 3 { // inline (CallOps), late and overflow (LateSpendOps); not hooked, not failed
-		t.Errorf("spends = %v, want 3", spends)
+	if len(spends) != 4 { // inline (CallOps); late, hooked and overflow (LateSpendOps); not failed
+		t.Errorf("spends = %v, want 4", spends)
 	}
 	for id := range spends {
 		if events[id] != 1 {
 			t.Errorf("spend %s has no event", id)
 		}
+	}
+}
+
+// The proxy's accountant figure does not depend on events.enabled (#1870 review): with events on, the record
+// hook sends a late call's event and marks it EventSent only, so the request that takes the record still books
+// its spend; with events off there is no hook and the same spend is booked. The figure and the ops are the same.
+func TestTheFigureIsTheSameWithEventsOnAndOff(t *testing.T) {
+	figure := func(em *acevents.Emitter) (accountant.Result, int) {
+		c := openedCapture(em)
+		c.savings = newSavingsTracker()
+		c.pricer = fixedPricer{}
+		body := anthropicRequest("claude-3")
+		c.accClient = body
+		c.accReq = c.savings.begin(c.accMeta, body)
+		c.accEndNow(thread.Result{ID: thread.Primary}, body, nil)
+		late := components.ModelCall{ID: "late", Component: "cache_aware_summarizer", Model: "claude-3",
+			PromptTokens: 2000, CacheRead: 5000, CompletionTokens: 50, Reason: components.ReasonDeferred}
+		// What deferUsageAs writes on the record, from the proxy's own hook registration.
+		_, books := components.CallRecordHookFrom(c.withCallRecordHook(context.Background()))
+		late.EventSent, late.SpendBooked = books.Event, books.Spend
+		c.noteTrace(apply.Trace{Session: "s1", Run: &components.RunReport{Components: []components.Report{
+			{Component: "cache_aware_summarizer", Calls: []components.ModelCall{late}}}}})
+		res, ok := c.accCompute(Usage{FreshInput: 500, Output: 20}, true)
+		if !ok {
+			t.Fatal("no figure")
+		}
+		spends := 0
+		for _, op := range res.Ops {
+			if op.Kind == accountant.KindSpend {
+				spends++
+			}
+		}
+		return res, spends
+	}
+	em, _ := newCallsEmitter(t)
+	on, onSpends := figure(em)
+	off, offSpends := figure(nil)
+	if onSpends != 1 || offSpends != 1 {
+		t.Fatalf("spends: on %d, off %d, want 1 each", onSpends, offSpends)
+	}
+	if !reflect.DeepEqual(on.Ops, off.Ops) || on.Phase != off.Phase {
+		t.Errorf("the figure differs with events on and off:\non  %+v\noff %+v", on.Ops, off.Ops)
 	}
 }

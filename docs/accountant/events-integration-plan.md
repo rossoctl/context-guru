@@ -355,7 +355,7 @@ in that row for a human's sign-off per RELEASING.md.
 - `accountant.call`: #1859 sends one event for each model call of a run (`accrec.RunCalls`, from
   `capture.emitCalls` in `noteTrace`, and `sendRunCalls` for the off-path run of observe mode). It is the one
   send path for a run. Phase 2b adds the record hook (`capture.withCallRecordHook`): a late call's event goes
-  out when the call ends, and `RunCalls` skips it at the next request (`Booked`).
+  out when the call ends, and `RunCalls` skips it at the next request (`EventSent`). The request that takes the record still books its spend (`LateSpendOps`), so the figure is the same with events on and off.
 - `accountant.request`: the proxy books the calls of the request's run as spend operations in
   `accCompute`'s `BeforeCompute` (`capture.accCallSpend`): the inline calls (`accrec.CallOps`) and the late
   calls that no hook booked (`accrec.LateSpendOps`), with their `acct.ops[].call` facts
@@ -390,7 +390,7 @@ proxy does. It books none at its own transport.
    neither: the client already does (`cheapmodel.send`).
 2. **Book from `Report.Calls` only.** For each request:
    - `accrec.RunCalls(run, in)` (#1859): one `accountant.call` event for each call of the run, once per
-     call id, with the `Booked` late calls left out (rule 1 of §6.15.2).
+     call id, with the `EventSent` late calls left out (rule 1 of §6.15.2).
    - `accrec.CallOps(accrec.RunModelCalls(run), pricer, at)`: the spend operations of the inline calls and
      their `OpsHostFacts.Calls`.
    - `accrec.LateSpendOps(accrec.RunModelCalls(run), pricer, at)`: the spend operation of each billed late
@@ -401,19 +401,35 @@ proxy does. It books none at its own transport.
    - `accrec.NameAppliedOps(run, ops)` (#1859): the ops with the `cg:applied:` ids, and
      `OpsHostFacts.AppliedCalls`.
    - The host sets `Call.Host` on each op and event: the library leaves it empty.
+3. **Drop the transport booking and the billed-elsewhere callback.** `components.WithBilledElsewhereCallback`
+   is deprecated. A substitute that the keeper books on its ping is a `BilledElsewhere` record: `CallOps` makes
+   no spend for it, and its call event has no cost. So each dollar is booked once.
 4. **Book each late call when its record is written.** Register a hook on the request context the
-   host gives the library: `components.WithCallRecordHook(ctx, func(session string, call components.ModelCall))`.
+   host gives the library, with what the hook books:
+   `components.WithCallRecordHook(ctx, hook, components.CallBooking{Event: ..., Spend: ...})`.
    A late call keeps the context of the request that started it (also the keeper's substitute and the
    sweep question), so the library calls the hook once for each late call when its record is written,
    after the record's lock is released. Book the call there: `accrec.LateCall(call, in)` for the event,
    with `in.ParentAt` the starting request's time (W6.10), and `accrec.LateSpendOps([]ModelCall{call}, ...)`
-   for a detached ledger. The library marks the call `Booked` in the record, so the request that takes
-   the record later books it no more (`LateCalls` and `LateSpendOps` skip a `Booked` call). A session
-   with no next request loses nothing. With no hook, the next request books the call, as before. The
-   proxy registers the hook (`capture.withCallRecordHook`) and sends the event only: it has no detached
-   ledger. `LateCallIn.ThreadOf` maps the engine's thread id to the host's, for a host whose ids differ.
+   for a detached ledger. The library marks the call in the record with what the hook books
+   (`ModelCall.EventSent`, `ModelCall.SpendBooked`), so the request that takes the record books only the
+   rest: `RunCalls` and `LateCalls` skip an `EventSent` call, and `LateSpendOps` skips a `SpendBooked`
+   call. A session with no next request loses no event. With no hook, the next request books the call,
+   as before.
+   - Cortex books both in its hook: `CallBooking{Event: true, Spend: true}`.
+   - The proxy has no detached ledger. Its hook sends the event only (`CallBooking{Event: true}`), and the
+     request that takes the record books the spend, so the proxy's figure is the same with events on and
+     off.
+   - `LateCallIn.ThreadOf` maps the engine's thread id to the host's, for a host whose ids differ.
 5. **No call is lost to the detail cap.** Past 4 rows, a session's deferred record merges each further
    billed call into an overflow row (at most 4 more rows), so every billed token reaches a `ModelCall`.
-3. **Drop the transport booking and the billed-elsewhere callback.** `components.WithBilledElsewhereCallback`
-   is deprecated. A substitute that the keeper books on its ping is a `BilledElsewhere` record: `CallOps` makes
-   no spend for it, and its call event has no cost. So each dollar is booked once.
+   `ModelCall.Merged` is the number of calls in an overflow row.
+
+Known gaps:
+
+- **A hook that panics, or a process that stops between the record write and the hook, loses the event.**
+  The record is written with its marks before the hook runs, so the next request skips what the marks name.
+  The library chose this over the opposite risk, a call sent twice.
+- **Observe mode's off-path run** (`proxy/modes.go`, `sendRunCalls`) registers no record hook and books no
+  spends. Its calls get events (the event is then the only record, within §6.15.2), and a late call it
+  starts is reported by the next off-path run, as before.
