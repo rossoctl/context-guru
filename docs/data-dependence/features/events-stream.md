@@ -132,7 +132,7 @@ gets a `ping_events` row, as a ping does. `request_events.acct_ops` now keeps `c
 same researcher and dashboard grant as the other views. All the fields are keyed hashes, fixed
 classes, model ids, counts, times and costs, and this row already describes each of them.
 `kind: metadata` and the `off`/`metadata_only`/`everything` lines above are unchanged. Decided by:
-David Boaz approved the Phase 4 work (2026-12-29); the retention change waits for his yes on the PR.
+David Boaz, rossoctl/context-guru#1876 (2026-12-29).
 
 The `cg.ping.kind` fix (rossoctl/context-guru#1785, #1790, 2026-12-21): a behavior change for one
 edge case — a ping `cache_aware_summarizer`'s own committed call substituted for used to read as
