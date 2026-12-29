@@ -1,0 +1,21 @@
+<!--
+  ClickHouse server override: size the server for a small pod, not the image's node-sized
+  defaults.
+
+  Mount at /etc/clickhouse-server/config.d/small-pod.xml. The server merges it into its
+  config.xml at start. It is NOT a DDL file: never put it in ../clickhouse/, because every file
+  in that folder runs as an init script at first start.
+
+  Why: ClickHouse reads `background_pool_size`'s "auto" against the NODE's cores, not the pod's
+  CPU request/limit. On a shared node this can be far more background-merge threads than the
+  pod's own CPU share supports, competing with the collector's inserts for the same limited CPU
+  (context-guru#1854 item 5). See README.md, "Sizing for a small pod".
+
+  Checked against the defaults in /etc/clickhouse-server/config.xml of
+  clickhouse/clickhouse-server:25.12 (25.12.11.4). Element names are the image's own.
+-->
+<clickhouse>
+    <!-- Threads that merge parts, mutate, move between volumes, and similar background work.
+         The default is 16, sized for a multi-core bare-metal node, not a handful of pod CPUs. -->
+    <background_pool_size>4</background_pool_size>
+</clickhouse>

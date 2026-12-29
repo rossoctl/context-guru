@@ -16,11 +16,26 @@
 #
 # clickhouse-config/ holds ClickHouse SERVER config, not DDL: system-logs.xml (config.d) and
 # no-query-profiler.xml (users.d) limit ClickHouse's own system logs (README.md, "ClickHouse system
-# logs"). They live outside clickhouse/ because every file there runs as an init script.
+# logs"). small-pod.xml (config.d) and small-pod-profile.xml (users.d) size ClickHouse for a
+# small pod rather than the image's node-sized defaults (README.md, "Sizing for a small pod").
+# They live outside clickhouse/ because every file there runs as an init script.
 
 name: events-collector
 
 services:
+  # One-shot: chowns the queue volume to the collector image's own uid (10001) before
+  # otel-collector starts. The collector image is FROM scratch with nothing at
+  # /var/lib/otelcol, so Docker creates the fresh named volume root-owned; the collector does
+  # not run as root (see otel-collector's own default user), so file_storage/events_queue
+  # (otel-collector.yml) could not open its file there without this (context-guru#1854 item 7).
+  otel-collector-queue-init:
+    image: ${BUSYBOX_IMAGE:-busybox:1.37}
+    user: "0:0"
+    command: ["chown", "-R", "10001:10001", "/var/lib/otelcol/file_storage"]
+    volumes:
+      - otel-collector-queue:/var/lib/otelcol/file_storage
+    restart: "no"
+
   otel-collector:
     image: ${OTELCOL_IMAGE:-otel/opentelemetry-collector-contrib:0.165.0}
     command: ["--config=/etc/otelcol/config.yml"]
@@ -28,9 +43,14 @@ services:
       CLICKHOUSE_COLLECTOR_PASSWORD: dev-only-not-a-secret-clickhouse-password
     volumes:
       - ./otel-collector.yml:/etc/otelcol/config.yml:ro
+      - otel-collector-queue:/var/lib/otelcol/file_storage
     ports:
       - "127.0.0.1:4320:4320"   # both hosts (Cortex, context-guru) push here
-    depends_on: [clickhouse]
+    depends_on:
+      clickhouse:
+        condition: service_started
+      otel-collector-queue-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   grafana:
@@ -74,12 +94,21 @@ services:
     environment:
       CLICKHOUSE_SKIP_USER_SETUP: 1
     volumes:
-      - ./clickhouse:/docker-entrypoint-initdb.d:ro
+      # Not :ro: Linux refuses to create a NEW mountpoint (for each dev-*-account.sql below)
+      # inside a directory that is itself a read-only bind mount -- confirmed on a real Linux
+      # Docker (this folder's own CI, and this sandbox's): "mknod ...: read-only file system".
+      # macOS Docker Desktop's virtiofs/gRPC-fuse sharing does not enforce this, which is how a
+      # :ro here passed local testing before anyone ran this stack on Linux. The mount still
+      # only ever reads from the host here: nothing in the entrypoint writes back to
+      # /docker-entrypoint-initdb.d.
+      - ./clickhouse:/docker-entrypoint-initdb.d
       - ./dev-collector-account.sql:/docker-entrypoint-initdb.d/999_dev_collector_account.sql:ro
       - ./dev-grafana-account.sql:/docker-entrypoint-initdb.d/999_dev_grafana_account.sql:ro
       - ./dev-download-account.sql:/docker-entrypoint-initdb.d/999_dev_download_account.sql:ro
       - ./clickhouse-config/system-logs.xml:/etc/clickhouse-server/config.d/system-logs.xml:ro
       - ./clickhouse-config/no-query-profiler.xml:/etc/clickhouse-server/users.d/no-query-profiler.xml:ro
+      - ./clickhouse-config/small-pod.xml:/etc/clickhouse-server/config.d/small-pod.xml:ro
+      - ./clickhouse-config/small-pod-profile.xml:/etc/clickhouse-server/users.d/small-pod-profile.xml:ro
       - clickhouse-data:/var/lib/clickhouse
     ports:
       - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
@@ -89,3 +118,4 @@ services:
 volumes:
   clickhouse-data:
   grafana-data:
+  otel-collector-queue:
