@@ -295,9 +295,9 @@ func SinkFrom(ctx context.Context) *Sink {
 // REST of the document to be well-formed JSON. So a body truncated right after a complete
 // `usage` object still yields it here (the provider billed before the truncation happened),
 // while a non-JSON body (no "usage" key gjson can resolve, e.g. an HTML error page that merely
-// contains the word "usage") or a malformed `usage` value (a string, null, or an empty object)
-// reports ok=false — exactly what providerusage.Parse and providerusage.Present already check,
-// so this is a thin, named wrapper rather than new logic.
+// contains the word "usage") or a malformed `usage` value (a string, null, an empty object, or
+// an object whose fields are all unrecognized) reports ok=false — exactly what
+// providerusage.Parse already checks, so this is a thin, named wrapper rather than new logic.
 func usageFromBody(respBody []byte) (providerusage.Tiers, bool) {
 	return providerusage.Parse(gjson.GetBytes(respBody, "usage"))
 }
