@@ -94,7 +94,14 @@ services:
     environment:
       CLICKHOUSE_SKIP_USER_SETUP: 1
     volumes:
-      - ./clickhouse:/docker-entrypoint-initdb.d:ro
+      # Not :ro: Linux refuses to create a NEW mountpoint (for each dev-*-account.sql below)
+      # inside a directory that is itself a read-only bind mount -- confirmed on a real Linux
+      # Docker (this folder's own CI, and this sandbox's): "mknod ...: read-only file system".
+      # macOS Docker Desktop's virtiofs/gRPC-fuse sharing does not enforce this, which is how a
+      # :ro here passed local testing before anyone ran this stack on Linux. The mount still
+      # only ever reads from the host here: nothing in the entrypoint writes back to
+      # /docker-entrypoint-initdb.d.
+      - ./clickhouse:/docker-entrypoint-initdb.d
       - ./dev-collector-account.sql:/docker-entrypoint-initdb.d/999_dev_collector_account.sql:ro
       - ./dev-grafana-account.sql:/docker-entrypoint-initdb.d/999_dev_grafana_account.sql:ro
       - ./dev-download-account.sql:/docker-entrypoint-initdb.d/999_dev_download_account.sql:ro
