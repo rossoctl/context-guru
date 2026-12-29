@@ -63,10 +63,12 @@ _NOT_SENDER_CHECKED_PREFIXES = (
     "stats.", "extras", "signal.", "x.", "call.",
 )
 
-# Keys that the sender emits and that no SQL here reads yet. The allowlist must still keep them, so the raw
-# otel_logs rows hold the payload for a table that is added later. A key that the regex drops is gone for good:
-# the SQL check above cannot see it, because no SQL names it. Read from events/call.go (encodeCall) and
-# events/errorclass.go (encodeErrorClass) of the pinned accountant module (events.md section 6.15 and 6.6.2).
+# Keys that the sender emits, read from events/call.go (encodeCall) and events/errorclass.go
+# (encodeErrorClass) of the pinned accountant module (events.md section 6.15 and 6.6.2). Two checks use them:
+#   - the allowlist must keep each one, also when no SQL reads it yet (resp.error.*), so the raw otel_logs rows
+#     hold the payload for a column that is added later. A key that the regex drops is gone for good;
+#   - each call.* key that the SQL reads (005_call_events.sql, 003's ping_events_call_mv) must be one of them,
+#     so a typo in a call.* column source cannot pass.
 SENDER_KEPT_KEYS = (
     "call.id", "call.parent_request_hash", "call.reason", "call.component", "call.purpose", "call.outcome",
     "call.model", "call.route.host_hash", "call.tokens", "call.detached", "call.status", "call.error_kind",
@@ -151,6 +153,16 @@ def main() -> int:
         for k in dropped:
             print(f"  {k}")
         print("\nAdd them to otel-collector.yml's transform/e3_allowlist regex.")
+
+    sql_call_keys = sorted(k for k in log_keys if k.startswith("call."))
+    wrong_call = [k for k in sql_call_keys if k not in SENDER_KEPT_KEYS]
+    print(f"checked {len(sql_call_keys)} call.* key(s) read by the SQL against the sender's call.* names")
+    if wrong_call:
+        fail = True
+        print(f"{len(wrong_call)} call.* key(s) the sender never emits under this name:")
+        for k in wrong_call:
+            print(f"  {k}")
+        print("\nSee events/call.go (encodeCall) in the accountant module.")
 
     print(f"checked {len(resource_keys)} ResourceAttributes key(s) read by clickhouse/002-005_*.sql")
     wrong_resource = sorted(k for k in resource_keys if k not in SENDER_RESOURCE_KEYS)

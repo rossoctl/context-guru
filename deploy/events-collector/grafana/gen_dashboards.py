@@ -333,6 +333,18 @@ def events_overview() -> dict:
                  "shutdown. stats_refused/stats_export_errors above 0 means lost events.",
             overrides=[download_link()],
         ),
+        table(
+            9, "Recent host calls",
+            "SELECT at, event_id, producer_kind, source, reason, purpose, outcome, model, cost, "
+            f"currency FROM calls WHERE {TIME_FILTER} AND {PRODUCER_FILTER} "
+            "ORDER BY at DESC LIMIT 100",
+            0, 56,
+            desc="One row per model call that the host made itself (events.md Sec6.15), from the "
+                 "calls curated view: each call once. source: call (an accountant.call event), op "
+                 "(a spend entry of the request event_id, from a host with no call event) or ping "
+                 "(a legacy accountant.ping).",
+            overrides=[download_link()],
+        ),
     ]
     return {
         "uid": "events-collector-overview",
