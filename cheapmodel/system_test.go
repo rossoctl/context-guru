@@ -466,3 +466,141 @@ func TestCompleteBlocksRecordsTheOneHourWrite(t *testing.T) {
 		t.Fatalf("cache totals = %d/%d, want 900/7", w, r)
 	}
 }
+
+// CompleteBlocks must record billed usage even when content decoding fails, and still return
+// the decode error to the caller (#1880).
+func TestCompleteBlocksRecordsUsageWhenContentDecodeFails(t *testing.T) {
+	t.Cleanup(SnapshotUsageForTest())
+	resetPrefixCache()
+	t.Cleanup(resetPrefixCache)
+
+	beforeCalls, beforeIn, beforeOut := Usage()
+	beforeCW, beforeCR := CacheUsage()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, `{"content":[{"text":42}],"usage":{"input_tokens":100,`+
+			`"cache_creation_input_tokens":900,"cache_creation":{"ephemeral_1h_input_tokens":600},`+
+			`"cache_read_input_tokens":50,"output_tokens":20}}`)
+	}))
+	defer srv.Close()
+
+	const model = "aws/claude-sonnet-5"
+	prefix := strings.Repeat("stable preamble ", 400)
+	d, ref := dispatchtest.HTTP(srv.URL, nil)
+	ctx, parent := WithDetachedSink(context.Background())
+	ctx, sink := WithCallSink(ctx)
+
+	got, err := (Anthropic{D: d, Ref: ref, Model: model}).
+		CompleteBlocks(ctx, []string{prefix}, "VARIABLE")
+	if err == nil {
+		t.Fatal("expected content decode error, got nil")
+	}
+	if got != "" {
+		t.Fatalf("reply = %q, want empty on decode error", got)
+	}
+
+	for name, s := range map[string]*Sink{"call": sink, "parent": parent} {
+		calls, in, out := s.Totals()
+		cw, cr := s.CacheTotals()
+		if calls != 1 || in != 100 || out != 20 || cw != 900 || cr != 50 || s.CacheWrite1h() != 600 || s.Model() != model {
+			t.Errorf("%s sink: calls=%d in=%d out=%d cw=%d cr=%d cw1h=%d model=%q",
+				name, calls, in, out, cw, cr, s.CacheWrite1h(), s.Model())
+		}
+	}
+
+	afterCalls, afterIn, afterOut := Usage()
+	afterCW, afterCR := CacheUsage()
+	if afterCalls-beforeCalls != 1 || afterIn-beforeIn != 100 || afterOut-beforeOut != 20 ||
+		afterCW-beforeCW != 900 || afterCR-beforeCR != 50 {
+		t.Errorf("process totals delta: calls=%d in=%d out=%d cw=%d cr=%d, want 1/100/20/900/50",
+			afterCalls-beforeCalls, afterIn-beforeIn, afterOut-beforeOut, afterCW-beforeCW, afterCR-beforeCR)
+	}
+
+	// The billed call wrote a cache entry, so concurrent callers should now mark for reads.
+	a, releaseA := systemBlocks([]string{prefix}, model)
+	b, releaseB := systemBlocks([]string{prefix}, model)
+	releaseA(false, false)
+	releaseB(false, false)
+	if !marked(a) || !marked(b) {
+		t.Fatal("prefix cache did not record the write from the billed call")
+	}
+}
+
+// A response truncated after a complete usage object still billed tokens and must be recorded,
+// while still failing with the JSON decode error (#1880).
+func TestCompleteBlocksRecordsUsageWhenBodyTruncatedAfterUsage(t *testing.T) {
+	t.Cleanup(SnapshotUsageForTest())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, `{"usage":{"input_tokens":40,"output_tokens":10,`+
+			`"cache_read_input_tokens":5},"content":[{"text":"cut off`)
+	}))
+	defer srv.Close()
+
+	d, ref := dispatchtest.HTTP(srv.URL, nil)
+	ctx, sink := WithDetachedSink(context.Background())
+	if _, err := (Anthropic{D: d, Ref: ref, Model: "aws/claude-sonnet-5"}).
+		CompleteBlocks(ctx, []string{"block"}, "VARIABLE"); err == nil {
+		t.Fatal("expected JSON decode error, got nil")
+	}
+	calls, in, out := sink.Totals()
+	cw, cr := sink.CacheTotals()
+	if calls != 1 || in != 40 || out != 10 || cw != 0 || cr != 5 {
+		t.Fatalf("sink: calls=%d in=%d out=%d cw=%d cr=%d, want 1/40/10/0/5", calls, in, out, cw, cr)
+	}
+}
+
+// A decode failure with no valid usage object must not record a zero-token call or leak the
+// prefix cache write slot (#1880).
+func TestCompleteBlocksDecodeFailureWithoutUsageRecordsNothing(t *testing.T) {
+	const model = "aws/claude-sonnet-5"
+	prefix := strings.Repeat("stable preamble ", 400)
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"invalid content without usage", `{"content":[{"text":42}]}`},
+		{"non-json body", `<html>{"usage":{"input_tokens":999}}</html>`},
+		{"truncated usage object", `{"usage":{"input_tokens":10`},
+		{"non-object usage", `{"content":[{"text":42}],"usage":"bad"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(SnapshotUsageForTest())
+			resetPrefixCache()
+			t.Cleanup(resetPrefixCache)
+
+			beforeCalls, _, _ := Usage()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			d, ref := dispatchtest.HTTP(srv.URL, nil)
+			ctx, sink := WithDetachedSink(context.Background())
+			if _, err := (Anthropic{D: d, Ref: ref, Model: model}).
+				CompleteBlocks(ctx, []string{prefix}, "VARIABLE"); err == nil {
+				t.Fatal("expected decode error, got nil")
+			}
+
+			calls, in, out := sink.Totals()
+			cw, cr := sink.CacheTotals()
+			if calls != 0 || in != 0 || out != 0 || cw != 0 || cr != 0 || sink.CacheWrite1h() != 0 {
+				t.Errorf("sink recorded usage on body without valid usage: calls=%d in=%d out=%d cw=%d cr=%d",
+					calls, in, out, cw, cr)
+			}
+			afterCalls, _, _ := Usage()
+			if afterCalls != beforeCalls {
+				t.Errorf("process calls incremented by %d, want 0", afterCalls-beforeCalls)
+			}
+			// The write slot must be released so the next call can still mark the prefix.
+			blocks, release := systemBlocks([]string{prefix}, model)
+			release(false, false)
+			if !marked(blocks) {
+				t.Fatal("write slot was still held after decode failure")
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@
 package cheapmodel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -96,9 +97,9 @@ func (a Anthropic) CompleteBlocks(ctx context.Context, system []string, prompt s
 		"messages":   []any{map[string]any{"role": "user", "content": prompt}},
 	}
 	blocks, releasePrefix := systemBlocks(system, a.Model)
-	// Released here so every exit path (transport error, non-200, decode failure) frees the
-	// write slot; the success path calls it again with the real outcome and wins, because
-	// release is idempotent and first-call-wins.
+	// Released here so every exit path (transport error, non-200, decode failure with no usage)
+	// frees the write slot; once usage is parsed, it calls release again with the real outcome
+	// and wins, because release is idempotent and first-call-wins.
 	defer releasePrefix(false, false)
 	if len(blocks) > 0 {
 		payload["system"] = blocks
@@ -108,22 +109,33 @@ func (a Anthropic) CompleteBlocks(ctx context.Context, system []string, prompt s
 	if err != nil {
 		return "", err
 	}
+	// Parse usage before decoding content: a response with valid usage and invalid content still
+	// billed tokens, so record it even when content decoding fails (#1880).
+	var tiers providerusage.Tiers
+	hasUsage := false
+	if bytes.HasPrefix(bytes.TrimSpace(respBody), []byte("{")) {
+		if u := gjson.GetBytes(respBody, "usage"); u.IsObject() && gjson.Valid(u.Raw) {
+			tiers, hasUsage = providerusage.Parse(u)
+		}
+	}
 	var out struct {
 		Content []struct {
 			Text string `json:"text"`
 		} `json:"content"`
 	}
-	if err := json.Unmarshal(respBody, &out); err != nil {
-		return "", err
+	decodeErr := json.Unmarshal(respBody, &out)
+	if decodeErr == nil || hasUsage {
+		// track CG component LLM cost, split by cache tier so /stats can show whether the
+		// preamble breakpoint actually caches (read>0) or is silently ignored (read==0).
+		recordUsageCacheWithTTL(ctx, a.Model, int(tiers.FreshInput), int(tiers.Output),
+			int(tiers.CacheWrite), int(tiers.CacheRead), int(tiers.CacheWrite1h))
+		// Tell the prefix bookkeeping what actually happened, so the next call knows whether a
+		// breakpoint would be a read (worth it) or another write (not).
+		releasePrefix(tiers.CacheWrite > 0, tiers.CacheRead > 0)
 	}
-	tiers, _ := providerusage.Parse(gjson.GetBytes(respBody, "usage"))
-	// track CG component LLM cost, split by cache tier so /stats can show whether the
-	// preamble breakpoint actually caches (read>0) or is silently ignored (read==0).
-	recordUsageCacheWithTTL(ctx, a.Model, int(tiers.FreshInput), int(tiers.Output),
-		int(tiers.CacheWrite), int(tiers.CacheRead), int(tiers.CacheWrite1h))
-	// Tell the prefix bookkeeping what actually happened, so the next call knows whether a
-	// breakpoint would be a read (worth it) or another write (not).
-	releasePrefix(tiers.CacheWrite > 0, tiers.CacheRead > 0)
+	if decodeErr != nil {
+		return "", decodeErr
+	}
 	// Return the first content block that carries text. A leading non-text block
 	// (e.g. "thinking") has an empty Text, so we skip it rather than returning "".
 	for _, c := range out.Content {
