@@ -22,10 +22,12 @@ import (
 //   - A late call (IsLateCall: any reason except inline) makes no operation and no facts here. Its spend is
 //     LateSpendOps (a detached spend), and its event LateCall, both with the call's id. So CallOps and
 //     LateSpendOps never book one call twice.
-//   - Every call of a run also has one accountant.call event (RunCalls; LateCall from a record hook) with the id of its
-//     spend, so a query counts it once, from the event (events.md §6.15.2).
-//   - A call with BilledElsewhere makes no operation and no facts: the keeper already books it on the ping it
-//     replaced (KeepAliveEntries).
+//   - Every call of a run except a BilledElsewhere one also has one accountant.call event (RunCalls; LateCall
+//     from a record hook) with the id of its spend, so a query counts it once, from the event (events.md
+//     §6.15.2).
+//   - A call with BilledElsewhere makes no operation and no facts, and no event either (#1878): the keeper
+//     already books its cost on the ping it replaced (KeepAliveEntries), and its event, when one exists, is
+//     the ping's own.
 //   - Every other call (inline, or with no reason) is a spend operation here.
 //
 // The id of a skipped call is still in parents.

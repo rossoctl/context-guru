@@ -44,8 +44,9 @@ func (s *heldPanicStore) Get(k string) ([]byte, bool) {
 // warm request, so it is always a late call, reported through the deferred record (deferBilling), never an
 // inline call. Its dollars reach exactly one record (#2600):
 //   - it replaced the ping (it read the cache): BilledElsewhere. The keeper books it on the ping row, so no
-//     spend op; its call event has no cost.
-//   - it did not touch the cache: reason substitute, one late spend (accrec.LateSpendOps).
+//     spend op and no call event at all (#1844, "No replay event"): the ping's own event already is that
+//     call.
+//   - it did not touch the cache: reason substitute, one late spend (accrec.LateSpendOps) and one call event.
 //   - a panic after the batch loop: no ping row gets it, so one late spend, not billed elsewhere.
 //
 // It never reaches CallOps: no request-path report lists it, and CallOps skips a late call.
@@ -93,7 +94,10 @@ func TestTheSweepQuestionReachesExactlyOneRecord(t *testing.T) {
 			}
 			spends, _ := accrec.LateSpendOps(rep.Calls, nil, time.Now())
 			evs := accrec.LateCalls(rep.Calls, accrec.LateCallIn{})
-			if len(evs) != 1 || evs[0].ID != q.ID {
+			switch {
+			case tc.wantBilled && len(evs) != 0:
+				t.Errorf("a question booked on the ping got %d call events, want none", len(evs))
+			case !tc.wantBilled && (len(evs) != 1 || evs[0].ID != q.ID):
 				t.Errorf("events = %+v, want one", evs)
 			}
 			switch {

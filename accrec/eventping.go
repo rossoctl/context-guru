@@ -103,6 +103,10 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 			At: time.UnixMilli(r.TS), Window: r.Window, TTL: ttl,
 		},
 		Window: accountant.PingWindowID(r.Thread, r.Window),
+		// CallID carries the committed cache_aware_summarizer call's id (set only when
+		// r.SummarySubstitute), so the converted accountant.call event's call.id matches the one
+		// a later rewrite's applied_call names (events.md §6.15.3, rossoctl/accountant#254).
+		CallID: r.CallID,
 		Host: events.PingHostFacts{
 			Identity: events.IdentityFacts{TenantHash: r.Tenant},
 			Fields:   PingFields(r),

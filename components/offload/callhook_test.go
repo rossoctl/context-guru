@@ -62,10 +62,11 @@ func TestCallRecordHookBooksEachLateCallOnce(t *testing.T) {
 	if !got[n].BilledElsewhere {
 		t.Errorf("the billed-elsewhere call = %+v", got[n])
 	}
+	// The billed-elsewhere call gets no event (#1844): the ping it replaced already has the one event for it.
 	evs := accrec.LateCalls(got, accrec.LateCallIn{})
 	ops, _ := accrec.LateSpendOps(got, nil, time.Now())
-	if len(evs) != n+1 || len(ops) != n {
-		t.Errorf("the hook side books %d events and %d spends, want %d and %d", len(evs), len(ops), n+1, n)
+	if len(evs) != n || len(ops) != n {
+		t.Errorf("the hook side books %d events and %d spends, want %d and %d", len(evs), len(ops), n, n)
 	}
 
 	var rep components.Report
@@ -185,7 +186,8 @@ func TestOverflowRowsAreBounded(t *testing.T) {
 }
 
 // The hook also reaches the keeper's summary substitute, through the context of the request that registered
-// it. A committed substitute is booked with BilledElsewhere, so its event has no cost.
+// it. A committed substitute is booked with BilledElsewhere, so it gets no call event at all (#1844): the
+// ping it replaced already has the one event for it.
 func TestCallRecordHookReachesTheKeepAliveSubstitute(t *testing.T) {
 	t.Cleanup(cheapmodel.SnapshotUsageForTest()) // the host model adds to the process totals the cost gate reads
 	s := newCacheAware(t, substituteCfg)
@@ -211,8 +213,8 @@ func TestCallRecordHookReachesTheKeepAliveSubstitute(t *testing.T) {
 	if len(got) != 1 || !got[0].BilledElsewhere || got[0].ParentRequestID != "r5" {
 		t.Fatalf("hook calls = %+v", got)
 	}
-	if evs := accrec.LateCalls(got, accrec.LateCallIn{}); len(evs) != 1 || evs[0].Host.Fields.Cost != nil {
-		t.Errorf("events = %+v, want one with no cost", evs)
+	if evs := accrec.LateCalls(got, accrec.LateCallIn{}); len(evs) != 0 {
+		t.Errorf("events = %+v, want none: the ping already has the one event for this call", evs)
 	}
 }
 

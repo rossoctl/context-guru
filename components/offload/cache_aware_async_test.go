@@ -3,6 +3,7 @@ package offload
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,6 +145,86 @@ func TestCacheAwareCommissionSyncNoCallbackNoCommitIsANoOp(t *testing.T) {
 	}
 	if res.Committed {
 		t.Error("precondition: the call must not have committed")
+	}
+}
+
+// TestCacheAwareCommissionSyncCommittedIsNotFooledByAnotherSessionsCommit is the review finding
+// on #1878: commissionSync must not read cacheAwareAsyncCommitted (a process-wide /stats
+// counter) before and after its own commitAsyncSummary call and diff the two, because two
+// sessions' commitAsyncSummary calls are never serialized against each other (only a session's
+// own calls are, by commissionSync's single-flight lock on its own conv). A diff of that shared
+// counter would read Committed=true for a call that itself committed nothing, if an unrelated
+// session's own commit happened to land in the same narrow window — and, since this PR, would
+// then also give that un-committed call a CallID that names no checkpoint anywhere.
+//
+// This test drives exactly that window: the erase race from the test above (so THIS session's
+// own commitAsyncSummary refuses to write its checkpoint), with another goroutine bumping the
+// counter concurrently to simulate an unrelated session's commit landing at the same time.
+// commissionSync must still report Committed=false and CallID="".
+func TestCacheAwareCommissionSyncCommittedIsNotFooledByAnotherSessionsCommit(t *testing.T) {
+	s := newCacheAware(t, "keep_last_turns: 1\nmin_tokens: 10\ninstruction_role: user\n"+
+		"trigger:\n  min_request_frac: 0\n  cache_state: any\n")
+	const session = "ka-nocommit-otherSessionRace"
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	c := threadCtx(session, thread.Primary, st, "warm")
+	span := caTranscript(2)
+
+	callStarted := make(chan struct{})
+	releaseCall := make(chan struct{})
+	call := func(ctx context.Context) (string, error) {
+		close(callStarted)
+		<-releaseCall
+		cheapmodel.ReplayUsage(ctx, "fake-model", 40, 90, 0, 19595)
+		return "<summary>main work.</summary>", nil
+	}
+
+	resCh := make(chan KeepAliveSummaryResult, 1)
+	go func() {
+		resCh <- s.commissionSync(c, call, "test", false, span, len(span), 5*time.Second)
+	}()
+
+	select {
+	case <-callStarted:
+	case <-time.After(5 * time.Second): //timing:ok hang detector on the call, which must start promptly
+		t.Fatal("the call never started")
+	}
+	// The erase runs while the call is still blocked, same as the test above: THIS session's own
+	// commitAsyncSummary will refuse to write a checkpoint once the call returns.
+	if _, err := st.EraseSession(session); err != nil {
+		t.Fatal(err)
+	}
+	// An unrelated session's own commit, racing commitAsyncSummary's own increment below. The old
+	// committedBefore/after diff could not tell this apart from THIS call's own commit.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				atomic.AddInt64(&cacheAwareAsyncCommitted, 1)
+			}
+		}
+	}()
+	close(releaseCall)
+
+	var res KeepAliveSummaryResult
+	select {
+	case res = <-resCh:
+	case <-time.After(5 * time.Second): //timing:ok hang detector on commissionSync itself
+		t.Fatal("commissionSync never returned")
+	}
+	close(stop)
+	wg.Wait()
+
+	if res.Committed {
+		t.Error("Committed = true, want false: this call's own commit was refused by the erase race")
+	}
+	if res.CallID != "" {
+		t.Errorf("CallID = %q, want \"\": an uncommitted call must name no checkpoint", res.CallID)
 	}
 }
 

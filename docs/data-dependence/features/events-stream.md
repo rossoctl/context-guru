@@ -189,3 +189,15 @@ https://github.com/rossoctl/context-guru/pull/1870#issuecomment-8150058133.
 
 All fields are ids, counts, times and fixed classes. To turn it off, turn off the events stream
 (`events.enabled: false`).
+
+The "no replay event" fix and the keep-alive `call.id` fix (rossoctl/context-guru#1878,
+2026-12-29): a change in which record carries a ping-committed call's spend and id, not a new
+field. A keep-alive ping that commits a sweep question or a cache_aware_summarizer substitute
+(`ModelCall.BilledElsewhere`) used to also get a costless `accountant.call` event when the next
+request replayed its deferred record; that replay event is now skipped, so the call's cost and id
+are carried only by the ping's own row. With `events.keepalive_calls` on, that row's own
+`accountant.call` event (the deprecated `accountant.ping` conversion) now also carries `call.id`
+for a committed cache_aware_summarizer substitute (`events.Ping.CallID`, accountant#254), so
+`acct.ops[].applied_call` still names an id some event holds. No new field leaves the machine
+either way; `kind: metadata` and the `off`/`metadata_only`/`everything` lines above are unchanged.
+Decided by: David Boaz, rossoctl/context-guru#1878 (2026-12-29).
