@@ -403,7 +403,10 @@ proxy does. It books none at its own transport.
    - The host sets `Call.Host` on each op and event: the library leaves it empty.
 3. **Drop the transport booking and the billed-elsewhere callback.** `components.WithBilledElsewhereCallback`
    is deprecated. A substitute that the keeper books on its ping is a `BilledElsewhere` record: `CallOps` makes
-   no spend for it, and its call event has no cost. So each dollar is booked once.
+   no spend for it, and it gets no call event at all (`RunCalls`, `LateCalls`, `LateCall`; #1844, "No replay
+   event") -- the ping's own event already is that call. So each dollar, and each call, is booked once. (Before
+   #1844's live-cloud fix, the record's replay still sent a costless call event for it; the double call count
+   is what the fix removes.)
 4. **Book each late call when its record is written.** Register a hook on the request context the
    host gives the library, with what the hook books:
    `components.WithCallRecordHook(ctx, hook, components.CallBooking{Event: ..., Spend: ...})`.

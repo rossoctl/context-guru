@@ -39,16 +39,20 @@ type LateCallIn struct {
 // An inline call (ReasonInline) or a call with no reason is not late: it is a spend operation of its request
 // (CallOps).
 //
-// A committed keep-alive substitute (BilledElsewhere, reason substitute) is late too. It gets a call event,
-// so a later rewrite that applies its summary (OpsHostFacts.AppliedCalls) names a call that has an event.
-// Its cost stays on the ping it replaced, so its call event has no cost (LateCall).
+// A committed keep-alive substitute (BilledElsewhere, reason substitute) is late too, by this rule: CallOps
+// and LateSpendOps still skip it (its cost stays on the ping it replaced). But it gets no call event of its
+// own (LateCall, owner decision, #1844): the ping's own event already is that call. Before this decision, a
+// BilledElsewhere call got a costless call event; a live cloud test showed that event re-sent at the next
+// request that replays the record (takeDeferredUsage), doubling the call count though never the cost.
 func IsLateCall(c components.ModelCall) bool {
 	return c.Reason != "" && c.Reason != components.ReasonInline
 }
 
 // LateCall builds the accountant.call event of one late call of a report (Report.Calls), with the shared
 // path of W6.10: CallCostOf (accountant.CallCost at the parent request's At) and events.BuildLateCall. The
-// host sends the result with Emitter.Call. ok is false when c is not a late call (IsLateCall).
+// host sends the result with Emitter.Call. ok is false when c is not a late call (IsLateCall), and also false
+// for a BilledElsewhere call: the ping it replaced already has the one event for it (IsLateCall's own
+// comment, #1844).
 //
 // The event carries:
 //
@@ -59,15 +63,15 @@ func IsLateCall(c components.ModelCall) bool {
 //   - the outcome from the call's own record: call.status (ModelCall.Status), call.error_kind and outcome
 //     "failed" for a transport failure (ModelCall.Failure) or a status of 400 or above, and call.error.* for
 //     the provider error class of a 4xx (ErrorClassOf);
-//   - the cost, except for a BilledElsewhere call: the ping it replaced already carries that cost, and each
-//     dollar is counted once (§6.15.2). Its call.cost and call.currency are absent.
+//   - the cost: CallCostOf, priced at the parent request's At. (A BilledElsewhere call never reaches here:
+//     LateCall gives it no event at all, so it never needs a cost field.)
 //
 // THE HOST SETS Call.Host. The library does not know the upstream a call went to, so it leaves
 // accountant.ModelCall.Host empty. A host whose rates or route.host_hash depend on the upstream sets it on
 // each result (op.Call.Host, event.Call.Host) before it books or sends it. The context-guru proxy leaves it
 // empty: its rates depend on the model only.
 func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool) {
-	if !IsLateCall(c) {
+	if !IsLateCall(c) || c.BilledElsewhere {
 		return events.Call{}, false
 	}
 	return CallEvent(c, in), true
@@ -77,6 +81,9 @@ func LateCall(c components.ModelCall, in LateCallIn) (call events.Call, ok bool)
 // LateCall (#1859). An inline call (or a call with no reason) is not detached (call.detached false); a late
 // call is. Its call.id is components.CallIDOf, the id CallOps gives the call's spend operation, so a host that
 // books the spend (CallFacts.ID) and sends the event counts the call once (events.md §6.15.2).
+//
+// CallEvent itself leaves the cost absent for a BilledElsewhere call, but RunCalls and LateCall never call it
+// for one (#1844): each gives that call no event at all, not merely a costless one.
 //
 // THE HOST SETS Call.Host on the result, as for LateCall.
 func CallEvent(c components.ModelCall, in LateCallIn) events.Call {
@@ -163,13 +170,15 @@ func RunModelCalls(rr *components.RunReport) []components.ModelCall {
 //     answered with no usage (the same rule as CallOps).
 //   - A late call with EventSent set is left out: the host already sent it when its record was written
 //     (components.CallRecordHook).
+//   - A BilledElsewhere call is left out: the ping it replaced already has the one event for it (IsLateCall's
+//     own comment, #1844).
 //
 // This is the one path from a run to its call events. The proxy, the bifrost adapter and Cortex send each
 // result with Emitter.Call; none of them builds a call event on its own. A reverted or skipped report still
 // lists its calls: the call was made, and the provider billed it.
 func RunCalls(run *components.RunReport, in LateCallIn) []events.Call {
 	return eachOnce(RunModelCalls(run), in, func(c components.ModelCall, in LateCallIn) (events.Call, bool) {
-		if c.EventSent || (c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 && !c.FailedUnbilled()) {
+		if c.EventSent || c.BilledElsewhere || (c.PromptTokens+c.CompletionTokens+c.CacheRead+c.CacheWrite == 0 && !c.FailedUnbilled()) {
 			return events.Call{}, false
 		}
 		return CallEvent(c, in), true

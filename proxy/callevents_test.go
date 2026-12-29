@@ -95,8 +95,13 @@ func TestEveryRunCallIsOneSpendAndOneCallEvent(t *testing.T) {
 	if requests != 1 || len(opIDs) != 2 {
 		t.Fatalf("requests %d, spends %v: want 1 request with the inline and the late spend", requests, opIDs)
 	}
-	if len(callIDs) != 3 {
-		t.Errorf("call events %v, want 3: inline, late, and the billed-elsewhere substitute", callIDs)
+	// The billed-elsewhere substitute gets no event at all (#1844, "No replay event"): the ping it replaced
+	// already has the one event for it.
+	if len(callIDs) != 2 {
+		t.Errorf("call events %v, want 2: inline and late, not the billed-elsewhere substitute", callIDs)
+	}
+	if _, ok := callIDs["sub-1"]; ok {
+		t.Errorf("the billed-elsewhere substitute got a call event: %v", callIDs)
 	}
 	for id, n := range callIDs {
 		if n != 1 {

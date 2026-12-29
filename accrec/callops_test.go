@@ -129,7 +129,9 @@ func TestCallOpsPricesWithCallCostAndIgnoresOwnCostUSD(t *testing.T) {
 }
 
 // A late call is counted once: it makes no spend operation, because its accountant.call event (LateCall) is
-// its record. An inline call is a spend operation and no call event. So no host can count one call twice.
+// its record. An inline call is a spend operation and no call event. So no host can count one call twice. A
+// BilledElsewhere call is the one exception: it gets neither here, because the ping it replaced already
+// carries both its cost and its one event (#1844).
 func TestCallOpsAndLateCallSplitTheCalls(t *testing.T) {
 	calls := []components.ModelCall{
 		{ID: "inline", Component: "extract_llm", Model: "aws/claude-sonnet-5", PromptTokens: 10, Reason: components.ReasonInline},
@@ -150,8 +152,11 @@ func TestCallOpsAndLateCallSplitTheCalls(t *testing.T) {
 		if booked[c.ID] && isEvent {
 			t.Errorf("%s: both a spend operation and a call event", c.ID)
 		}
-		if !booked[c.ID] && !isEvent {
+		if !booked[c.ID] && !isEvent && !c.BilledElsewhere {
 			t.Errorf("%s: neither a spend operation nor a call event", c.ID)
+		}
+		if c.BilledElsewhere && (booked[c.ID] || isEvent) {
+			t.Errorf("%s: a billed-elsewhere call got a spend or an event here", c.ID)
 		}
 		if _, ok := parents[c.ID]; !ok {
 			t.Errorf("%s: no parents entry", c.ID)

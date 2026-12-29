@@ -67,21 +67,18 @@ func TestLateCallSkipsInlineCalls(t *testing.T) {
 	}
 }
 
-// A committed keep-alive substitute gets a call event, so a later applied_call names a call with an event.
-// Its cost stays on the ping it replaced, so the event has no cost (§6.15.2: each dollar once).
-func TestLateCallOfABilledElsewhereSubstituteHasNoCost(t *testing.T) {
+// A committed keep-alive substitute is late (IsLateCall), but LateCall gives it no event at all: the ping it
+// replaced already has the one event for it (owner decision, #1844 -- "No replay event"). Before this
+// decision, LateCall gave it a costless event instead, and a live cloud test showed that event re-sent a
+// second time at the next request that replays the record.
+func TestLateCallOfABilledElsewhereSubstituteHasNoEvent(t *testing.T) {
 	c := components.ModelCall{ID: "sub", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5",
 		PromptTokens: 100, CacheRead: 5000, CompletionTokens: 20, Reason: components.ReasonSubstitute, BilledElsewhere: true, Status: 200}
-	ev, ok := LateCall(c, LateCallIn{Pricer: costTable(t), ParentAt: time.Now()})
-	if !ok {
-		t.Fatal("a committed substitute is late, want ok")
+	if !IsLateCall(c) {
+		t.Fatal("a committed substitute is late")
 	}
-	f := ev.Host.Fields
-	if f.Cost != nil || f.Currency != "" {
-		t.Errorf("cost = %v %q, want absent", f.Cost, f.Currency)
-	}
-	if f.Reason != "substitute" || f.Outcome != "sent" || !ev.UsagePresent || ev.ID != "sub" {
-		t.Errorf("event = %+v", ev)
+	if ev, ok := LateCall(c, LateCallIn{Pricer: costTable(t), ParentAt: time.Now()}); ok {
+		t.Fatalf("a committed substitute gets no event, got %+v", ev)
 	}
 }
 
@@ -245,9 +242,10 @@ func TestLateSpendOps(t *testing.T) {
 	if f.ID != "d" || f.Reason != "deferred" || f.Cost == nil || len(facts.Calls) != 1 {
 		t.Errorf("facts = %+v", facts.Calls)
 	}
+	// "b" (BilledElsewhere) gets no event (#1844): the ping it replaced already has the one event for it.
 	evs := LateCalls(calls, LateCallIn{})
-	if len(evs) != 3 || evs[0].ID != ops[0].ID {
-		t.Errorf("events %d (first %q), want 3 late events with the op's id first", len(evs), evs[0].ID)
+	if len(evs) != 2 || evs[0].ID != ops[0].ID {
+		t.Errorf("events %d (first %q), want 2 late events (d, z) with the op's id first", len(evs), evs[0].ID)
 	}
 }
 
