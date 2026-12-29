@@ -424,6 +424,59 @@
       "options": {
         "showHeader": true
       }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Recent host calls",
+      "description": "One row per model call that the host made itself (events.md Sec6.15), from the calls curated view: each call once. source: call (an accountant.call event), op (a spend entry of the request event_id, from a host with no call event) or ping (a legacy accountant.ping).",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "events-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "events-clickhouse"
+          },
+          "rawSql": "SELECT at, event_id, producer_kind, source, reason, purpose, outcome, model, cost, currency FROM calls WHERE $__timeFilter(at) AND producer_id IN (${producer_id:singlequote}) ORDER BY at DESC LIMIT 100",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "event_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Download this event (otel_logs, 7-day TTL)",
+                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
     }
   ]
 }

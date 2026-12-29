@@ -63,6 +63,7 @@ REQUEST_EVENTS_RETENTION_DAYS="${REQUEST_EVENTS_RETENTION_DAYS:-180}"
 PING_EVENTS_RETENTION_DAYS="${PING_EVENTS_RETENTION_DAYS:-180}"
 SIGNAL_EVENTS_RETENTION_DAYS="${SIGNAL_EVENTS_RETENTION_DAYS:-180}"
 STATS_EVENTS_RETENTION_DAYS="${STATS_EVENTS_RETENTION_DAYS:-180}"
+CALL_EVENTS_RETENTION_DAYS="${CALL_EVENTS_RETENTION_DAYS:-180}"
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok()  { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -123,6 +124,7 @@ render_ddl() {
   sed -i "s/INTERVAL 180 DAY  -- PING_EVENTS_RETENTION_DAYS.*/INTERVAL ${PING_EVENTS_RETENTION_DAYS} DAY/" "$dst/003_ping_events.sql"
   sed -i "s/INTERVAL 180 DAY  -- SIGNAL_EVENTS_RETENTION_DAYS.*/INTERVAL ${SIGNAL_EVENTS_RETENTION_DAYS} DAY/" "$dst/004_signal_events.sql"
   sed -i "s/INTERVAL 180 DAY  -- STATS_EVENTS_RETENTION_DAYS.*/INTERVAL ${STATS_EVENTS_RETENTION_DAYS} DAY/" "$dst/005_stats_events.sql"
+  sed -i "s/INTERVAL 180 DAY  -- CALL_EVENTS_RETENTION_DAYS.*/INTERVAL ${CALL_EVENTS_RETENTION_DAYS} DAY/" "$dst/005_call_events.sql"
 }
 
 # --- install ---------------------------------------------------------------------------------
@@ -170,6 +172,7 @@ cmd_install() {
 
   start_clickhouse
   wait_for_clickhouse
+  upgrade_existing_schema
   apply_ddl
   upgrade_schema
   add_missing_indexes
@@ -237,6 +240,17 @@ apply_ddl() {
 # prints the idempotent upgrade: the migrations/*.sql column changes, `ALTER TABLE <mv> MODIFY
 # QUERY` from each 00[2-5] file, and 006's views again. On a fresh install each step is a no-op.
 # It does not backfill old rows: that is a manual step (README.md, "Upgrade a running server").
+# On a server installed earlier, a 00N file can need a migration first: for example 003's
+# ping_events_call_mv writes the column event_name that migration 0002 adds, and 006's views read
+# new acct_ops members. So run the upgrade BEFORE apply_ddl when the schema exists. upgrade-sql.sh
+# runs the migrations first and then creates what is missing. On a fresh server this step does
+# nothing: the migrations need the tables that apply_ddl creates.
+upgrade_existing_schema() {
+  if [ "$($OCI exec ec-clickhouse clickhouse-client --query 'EXISTS TABLE request_events' 2>/dev/null)" = "1" ]; then
+    upgrade_schema
+  fi
+}
+
 upgrade_schema() {
   say "Schema upgrade"
   if "$EC_DIR/upgrade-sql.sh" "$ETC/clickhouse" \

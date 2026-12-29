@@ -34,8 +34,8 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 |---|---|
 | `otel-collector.yml` | Receives exports. Enforces E3 (run-id required, attribute allowlist). Checks no token (authentication is off). Sends to ClickHouse. |
 | `clickhouse/001_otel_logs.sql` | The Collector's own landing table. TTL 7 days. |
-| `clickhouse/002-005_*_events.sql` | The 4 typed tables + their materialized views (request/ping/signal/stats). |
-| `clickhouse/006_curated_views.sql` | The views a researcher actually queries (`requests`, `threads`, `savings`, etc). |
+| `clickhouse/002-005_*_events.sql` | The 5 typed tables + their materialized views (request/ping/signal/call/stats). `ping_events` has 2 MVs: `accountant.ping`, and `accountant.call` with reason `keepalive`. |
+| `clickhouse/006_curated_views.sql` | The views a researcher actually queries (`requests`, `threads`, `calls`, `savings`, etc). |
 | `clickhouse/007_access.sql` | The read-only role, settings profile and quota every researcher account gets. |
 | `clickhouse/check_allowlist.py` | Checks `otel-collector.yml`'s E3 allowlist against every key `002-005_*.sql` reads (see Tests, below). |
 | `clickhouse-config/system-logs.xml`, `clickhouse-config/no-query-profiler.xml` | ClickHouse server config (`config.d`, `users.d`) that limits ClickHouse's own system logs. Not DDL. See "ClickHouse system logs". |
@@ -47,6 +47,7 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `dev-grafana-account.sql`, `dev-download-account.sql` | Dev-only: same idiom as `dev-collector-account.sql`, for the dashboard's and the download service's own ClickHouse accounts. |
 | `grafana/gen_dashboards.py`, `grafana/dashboards/*.json` | Generates (and checks) the committed dashboards. Never hand-edit the JSON. |
 | `grafana/provisioning/` | Grafana's datasource (ClickHouse) and dashboard-provider config, auto-loaded on startup. |
+| `test-calls.sh` | SQL test of `call_events`, `ping_events`, `calls` and `savings` in a throwaway ClickHouse container (see Tests). |
 | `download-event.py`, `download-event_test.py` | Small stdlib-only HTTP server: the dashboard's "download this event" link, and its functional tests. See "Dashboard and event download". |
 
 ## What is stored
@@ -59,7 +60,7 @@ cache-engine results, and the `cg.*`/`plugins`/`acct.ops` detail each host's own
 `hash_key_id` isn't surfaced by any curated view. See `clickhouse/007_access.sql`'s header comment
 for how that's confirmed by construction, not just by policy.
 
-`otel_logs` (the landing table) keeps raw attribute strings for 7 days, fixed by the spec. The 4
+`otel_logs` (the landing table) keeps raw attribute strings for 7 days, fixed by the spec. The 5
 typed tables keep typed, nullable-correct columns for `${*_RETENTION_DAYS}` days each (default 180;
 an `install.sh`/`deploy.sh` setting, not a spec number). To stop the storage entirely, remove the
 stack (`install.sh remove`) and delete `/var/lib/events-collector`.
@@ -217,9 +218,13 @@ that exists, so a schema change in `clickhouse/` does not reach a running server
 `clickhouse-client`.
 
 - `install.sh install` runs it after the DDL (step "Schema upgrade"). Every step is idempotent.
-- It prints `clickhouse/migrations/*.sql` (column changes), then `ALTER TABLE <mv> MODIFY QUERY`
-  from each `00[2-5]` file, then `006_curated_views.sql`. `MODIFY QUERY` swaps the MV query in one
-  step, so no insert into `otel_logs` is missed.
+- It prints `clickhouse/migrations/*.sql` (column changes), then each `00[2-5]` file whole (its
+  `CREATE ... IF NOT EXISTS` makes only a new table or MV, for example `call_events`), then
+  `ALTER TABLE <mv> MODIFY QUERY` for each MV of each `00[2-5]` file, then `006_curated_views.sql`.
+  `MODIFY QUERY` swaps the MV query in one step, so no insert into `otel_logs` is missed.
+- A new table made this way gets the retention in the file: 180 days, unless `install.sh` sed'd it.
+- On a server installed earlier, `install.sh` runs the upgrade before and after the DDL: a `00N`
+  file can need a migration first (003's `ping_events_call_mv` writes the column that 0002 adds).
 - A new column change goes in a new `migrations/NNNN_*.sql` file. It must be idempotent
   (`ADD COLUMN IF NOT EXISTS`, `MODIFY COLUMN` to the same type as in the `00N` file).
 
@@ -231,8 +236,13 @@ On a server where `install.sh` does not run (for example OpenShift), do the same
    new MV.
 3. Backfill the old rows (see below):
    `./upgrade-sql.sh --backfill-requests '<time from step 2>' | oc ... clickhouse-client --multiquery`
-4. Check that no event has 2 rows. This must print nothing:
+4. Backfill the call rows (see "Backfill of `call_events`" below):
+   `./upgrade-sql.sh --backfill-calls '<time from step 2>' | oc ... clickhouse-client --multiquery`
+5. Apply `clickhouse/007_access.sql` again, so the roles get `SELECT` on a new view (`calls`).
+6. Check that no event has 2 rows. Each query must print nothing:
    `SELECT event_id, count() c FROM request_events GROUP BY event_id HAVING c > 1`
+   `SELECT event_id, count() c FROM call_events GROUP BY event_id HAVING c > 1`
+   `SELECT event_id, count() c FROM ping_events GROUP BY event_id HAVING c > 1`
 
 ### Backfill of `request_events`
 
@@ -254,6 +264,31 @@ Why this method:
   this unlikely, and the check in step 4 finds it.
 - Not chosen: `ALTER TABLE ... UPDATE` cannot read `otel_logs` without an extra Join table, and a
   rebuild into a new table plus `EXCHANGE TABLES` must also copy the rows older than 7 days.
+
+### Backfill of `call_events`
+
+`--backfill-calls CUTOFF` does the same as `--backfill-requests` for `call_events`, and for the
+`ping_events` rows of the keep-alive calls (`event_name = 'accountant.call'`). It uses the
+SELECT of `call_events_mv` and of `ping_events_call_mv`.
+
+- **The collector dropped `call.*` until #1844 Phase 0 reached it.** A call row from that time has
+  only the envelope and the identity. The backfill gives it a `call_events` row with every
+  `call_*` column NULL, as the live MV does. So its `producer.seq` is not a false gap in `gaps`.
+- Such a row adds no cost and no call id. Its keep-alive, if it was one, gets no `ping_events` row,
+  because its `call.reason` is gone.
+- An inline call of such a row still counts once: the `calls` view takes the request's spend entry
+  when `call_events` has no row with its `call.id`. A late call of such a row has no other record,
+  so its cost is lost.
+
+### Migration 0002 (context-guru #1844, Phase 4)
+
+- New table `call_events` and its MV `call_events_mv` (in `005_call_events.sql`).
+- New MV `ping_events_call_mv` (in `003_ping_events.sql`) and the column `ping_events.event_name`
+  (`'accountant.ping'` or `'accountant.call'`). Old rows read `'accountant.ping'`.
+- `acct_ops` gains `call_id`, `call_reason` and `applied_call`. Migration 0002 now holds the one
+  `acct_ops` `MODIFY COLUMN`; 0001 no longer has it, because an older copy would cast the column back.
+- New view `calls` (one row for each host call, each counted once, events.md §6.15.2). The views
+  `savings` and `gaps` read it or `call_events`.
 
 ### Migration 0001 (context-guru #1844, Phase 0)
 
@@ -443,6 +478,7 @@ belt-and-braces against the same class of bug either guard alone would catch.
 | ClickHouse config is well-formed | `xmllint --noout clickhouse-config/*.xml` | The two server config files parse as XML. |
 | Upgrade applies | Apply the old `clickhouse/*.sql` to an empty ClickHouse, then pipe `./upgrade-sql.sh` into it twice | The migrations and `MODIFY QUERY` apply, and a second run changes nothing. |
 | DDL applies | `docker compose -f compose.yaml up -d`, then check `clickhouse-client --query 'SHOW TABLES'` | The schema in `clickhouse/*.sql` applies cleanly end to end. |
+| Call tables and views | `./test-calls.sh` (needs docker or podman) | `call_events`, the 2 MVs into `ping_events`, `calls`, `savings`, `ping_windows` and `gaps` give the expected numbers for an inline call, a late call, keep-alive calls, a legacy ping, a committed substitute and spend entries with and without `call.id`; each dollar counts once, also after both backfills. |
 | Allowlist/view agreement | `python3 clickhouse/check_allowlist.py` | Every `LogAttributes[...]` key the SQL reads matches `otel-collector.yml`'s E3 allowlist regex -- the two layers cannot silently drift apart. |
 | Dashboard JSON is current | `python3 grafana/gen_dashboards.py --check` | The committed dashboard matches what the generator makes from its own source. |
 | Download service parses | `python3 -m py_compile download-event.py` | The script is at least syntactically valid Python. |

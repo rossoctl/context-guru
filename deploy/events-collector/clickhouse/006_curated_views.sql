@@ -1,4 +1,4 @@
--- Curated views (events.md §9.1). Researchers query ONLY these -- never `otel_logs` or the 4
+-- Curated views (events.md §9.1). Researchers query ONLY these -- never `otel_logs` or the 5
 -- typed tables directly (enforced in 007_access.sql). Every view here is read-only SQL over the
 -- typed tables; nothing here re-derives a value events.md §6.14 already says is NOT recorded.
 --
@@ -273,7 +273,10 @@ WITH ordered AS (
            lagInFrame(producer_seq) OVER (PARTITION BY producer_id, producer_run_id ORDER BY producer_seq) AS prev_seq
     FROM (
         SELECT producer_id, producer_run_id, producer_seq FROM request_events
-        UNION ALL SELECT producer_id, producer_run_id, producer_seq FROM ping_events
+        -- A keep-alive call has a row in call_events AND in ping_events (ping_events_call_mv),
+        -- with one producer.seq: count it once, from call_events.
+        UNION ALL SELECT producer_id, producer_run_id, producer_seq FROM ping_events WHERE event_name = 'accountant.ping'
+        UNION ALL SELECT producer_id, producer_run_id, producer_seq FROM call_events
         UNION ALL SELECT producer_id, producer_run_id, producer_seq FROM signal_events
         UNION ALL SELECT producer_id, producer_run_id, producer_seq FROM stats_events
     )
@@ -285,28 +288,164 @@ SELECT
 FROM ordered
 WHERE prev_seq IS NOT NULL AND producer_seq - prev_seq > 1;
 
--- savings: per producer_id/day/currency. Formula (events.md §9.1): total saving =
--- (booked_preset − call.cost of spend ops) + (booked_keepalive − cg.ping.cost of sent
--- non-manual pings) + booked_manual + booked_defer.
---
--- TODO: this view computes each term it safely can over a single GROUP BY and leaves the rest as
--- separate named columns rather than silently guessing a combined total:
---   - `spend_call_cost` sums acct_ops[].call.cost for kind="spend" ops, via arrayFilter/arraySum
---     over the tuple array (ClickHouse can address a named tuple member inside arraySum without
---     an unsafe positional index -- `x.call_cost`, `x.kind`).
---   - `saving_keepalive` needs ping_events (a separate table) joined by session/thread/day; left
---     out of this single-table aggregate rather than approximated.
+-- calls: one row for each host call (events.md §9.1, the double-count rule of §6.15.2). Each
+-- host call is in one of three sources, and this view takes each call from one source only:
+--   1. `call`: every call_events row. A host that sends accountant.call sends one for each host
+--      call: inline, late and keep-alive.
+--   2. `op`: an acct_ops spend entry that call_events does not hold. That is an entry with no
+--      call_id (a host that sends no call events), or an entry whose call_id has no call_events row
+--      in the same session (for example a call event that the old collector allowlist emptied and
+--      the backfill left out, or a lost export). An entry with a call_id that call_events holds is
+--      a view of that call, so it is left out. parent_request_hash is the request's request_hash.
+--      Its cost is in the request's cost.currency (§6.9).
+--   3. `ping`: a ping_events row from accountant.ping, as a call with reason `keepalive`. The
+--      ping_events rows from accountant.call (ping_events_call_mv) are left out: call_events holds
+--      them. One run sends each keep-alive under one event name only (§6.15.3).
+-- A call that another record bills (a committed keep-alive substitute, a sweep question billed on
+-- its ping) has a call_events row with no cost, so its cost is counted once, on the ping.
+-- So a cost query sums `cost` and groups by `currency`.
+CREATE OR REPLACE VIEW calls DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT
+    'call' AS source,
+    c.event_id AS event_id, c.at AS at,
+    c.producer_id AS producer_id, c.producer_run_id AS producer_run_id, c.producer_kind AS producer_kind,
+    c.session_hash AS session_hash, c.thread_id AS thread_id,
+    c.tenant_hash AS tenant_hash, c.project_hash AS project_hash,
+    c.call_id AS call_id,
+    c.call_parent_request_hash AS parent_request_hash,
+    CAST(c.call_reason AS Nullable(String)) AS reason,
+    CAST(c.call_component AS Nullable(String)) AS component,
+    CAST(c.call_purpose AS Nullable(String)) AS purpose,
+    CAST(c.call_outcome AS Nullable(String)) AS outcome,
+    c.call_model AS model,
+    CAST(c.call_detached AS Nullable(Bool)) AS detached,
+    c.call_tokens_input AS tokens_input,
+    c.call_tokens_cache_read AS tokens_cache_read,
+    c.call_tokens_cache_write_5m AS tokens_cache_write_5m,
+    c.call_tokens_cache_write_1h AS tokens_cache_write_1h,
+    c.call_tokens_output AS tokens_output,
+    c.call_status AS status,
+    CAST(c.call_error_kind AS Nullable(String)) AS error_kind,
+    c.call_latency_ms AS latency_ms,
+    c.call_cost AS cost,
+    CAST(c.call_currency AS Nullable(String)) AS currency,
+    c.call_keepalive_window AS keepalive_window,
+    CAST(c.call_keepalive_kind AS Nullable(String)) AS keepalive_kind,
+    c.call_keepalive_index AS keepalive_index
+FROM call_events c
+UNION ALL
+SELECT
+    'op', r.event_id, r.at,
+    r.producer_id, r.producer_run_id, r.producer_kind,
+    r.session_hash, r.thread_id,
+    r.tenant_hash, r.project_hash,
+    o.call_id,
+    CAST(r.request_hash AS Nullable(String)),
+    CAST(o.call_reason AS Nullable(String)),
+    CAST(o.call_component AS Nullable(String)),
+    CAST(o.call_purpose AS Nullable(String)),
+    CAST(NULL AS Nullable(String)),
+    o.call_model,
+    o.call_detached,
+    o.call_input_tokens,
+    o.call_cache_read_tokens,
+    o.call_cache_write_5m_tokens,
+    o.call_cache_write_1h_tokens,
+    o.call_output_tokens,
+    CAST(NULL AS Nullable(UInt32)),
+    CAST(NULL AS Nullable(String)),
+    o.call_latency_ms,
+    o.call_cost,
+    CAST(r.cost_currency AS Nullable(String)),
+    CAST(NULL AS Nullable(String)),
+    CAST(NULL AS Nullable(String)),
+    CAST(NULL AS Nullable(UInt32))
+FROM request_events r ARRAY JOIN r.acct_ops AS o
+WHERE o.kind = 'spend'
+  AND (o.call_id IS NULL
+       OR (r.session_hash, assumeNotNull(o.call_id)) NOT IN
+          (SELECT session_hash, assumeNotNull(call_id) FROM call_events WHERE call_id IS NOT NULL))
+UNION ALL
+SELECT
+    'ping', p.event_id, p.at,
+    p.producer_id, p.producer_run_id, p.producer_kind,
+    p.session_hash, p.thread_id,
+    CAST(NULL AS Nullable(String)), CAST(NULL AS Nullable(String)),
+    CAST(NULL AS Nullable(String)),
+    CAST(NULL AS Nullable(String)),
+    CAST('keepalive' AS Nullable(String)),
+    CAST(NULL AS Nullable(String)),
+    -- A ping kind that is also a purpose value sets the purpose, as the module does for a
+    -- converted ping (§6.15.3).
+    CAST(if(p.cg_ping_kind IN ('summary', 'sweep_question'), p.cg_ping_kind, NULL) AS Nullable(String)),
+    CAST(p.cg_ping_outcome AS Nullable(String)),
+    CAST(NULL AS Nullable(String)),
+    CAST(NULL AS Nullable(Bool)),
+    p.cg_ping_tokens_input,
+    p.cg_ping_tokens_cache_read,
+    p.cg_ping_tokens_cache_write_5m,
+    p.cg_ping_tokens_cache_write_1h,
+    p.cg_ping_tokens_output,
+    p.cg_ping_status,
+    CAST(p.cg_ping_error_kind AS Nullable(String)),
+    p.cg_ping_latency_ms,
+    p.cg_ping_cost,
+    CAST(p.cg_ping_currency AS Nullable(String)),
+    CAST(p.cg_ping_window AS Nullable(String)),
+    CAST(p.cg_ping_kind AS Nullable(String)),
+    CAST(p.cg_ping_index AS Nullable(UInt32))
+FROM ping_events p
+WHERE p.event_name = 'accountant.ping';
+
+-- savings: one row for each producer_id, day and currency (events.md §9.1):
+--   total_saved = saving_preset + saving_keepalive + booked_manual + booked_defer, where
+--   saving_preset    = booked_preset    - call_cost      (the host calls that are not keep-alives)
+--   saving_keepalive = booked_keepalive - keepalive_cost (the sent keep-alives, not `manual`)
+-- booked_manual is net, so a manual ping's cost is not taken off a second time. Both cost terms
+-- come from the `calls` view, so each host call is counted once (§6.15.2): a spend entry that
+-- has its own call event is not added again. A call's cost joins the request extras on its
+-- currency = the request's cost.currency. A row with no currency counts as `usd`, as before this
+-- change (the old view wrote 'USD'; the sender's enum is lowercase). `spend_call_cost` is the old name of `call_cost`; it
+-- stays for an existing query.
 CREATE OR REPLACE VIEW savings DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     producer_id,
-    toDate(at) AS day,
-    coalesce(cost_currency, 'USD') AS currency,
-    sum(x_num['booked_preset']) AS booked_preset,
-    sum(arraySum(arrayMap(x -> if(x.kind = 'spend', coalesce(x.call_cost, 0.0), 0.0), acct_ops))) AS spend_call_cost,
-    sum(x_num['booked_preset']) - sum(arraySum(arrayMap(x -> if(x.kind = 'spend', coalesce(x.call_cost, 0.0), 0.0), acct_ops))) AS saving_preset,
-    sum(x_num['booked_manual']) AS saving_manual,
-    sum(x_num['booked_defer']) AS saving_defer
-FROM request_events
+    day,
+    currency,
+    sum(b_preset) AS booked_preset,
+    sum(b_keepalive) AS booked_keepalive,
+    sum(c_call) AS call_cost,
+    sum(c_call) AS spend_call_cost,
+    sum(c_keepalive) AS keepalive_cost,
+    sum(b_preset) - sum(c_call) AS saving_preset,
+    sum(b_keepalive) - sum(c_keepalive) AS saving_keepalive,
+    sum(b_manual) AS saving_manual,
+    sum(b_defer) AS saving_defer,
+    sum(b_preset) - sum(c_call) + sum(b_keepalive) - sum(c_keepalive) + sum(b_manual) + sum(b_defer) AS total_saved
+FROM (
+    SELECT
+        producer_id,
+        toDate(at) AS day,
+        CAST(coalesce(cost_currency, 'usd') AS String) AS currency,
+        x_num['booked_preset'] AS b_preset,
+        x_num['booked_keepalive'] AS b_keepalive,
+        x_num['booked_manual'] AS b_manual,
+        x_num['booked_defer'] AS b_defer,
+        0.0 AS c_call,
+        0.0 AS c_keepalive
+    FROM request_events
+    UNION ALL
+    SELECT
+        producer_id,
+        toDate(at),
+        CAST(coalesce(currency, 'usd') AS String),
+        0.0, 0.0, 0.0, 0.0,
+        if(reason = 'keepalive', 0.0, assumeNotNull(cost)),
+        if(reason = 'keepalive' AND coalesce(outcome, 'sent') = 'sent' AND coalesce(keepalive_kind, '') != 'manual',
+           assumeNotNull(cost), 0.0)
+    FROM calls
+    WHERE cost IS NOT NULL
+)
 GROUP BY producer_id, day, currency;
 
 -- machine_traffic_mix: per producer_id/day, the share saved and the traffic-shape variables that

@@ -122,6 +122,18 @@ fields are positions, TTLs, keyed hashes, model ids and counts, and this row alr
 of them. `kind: metadata` and the `off`/`metadata_only`/`everything` lines above are unchanged.
 Decided by: David Boaz, rossoctl/context-guru#1852 (2026-12-28).
 
+The `call_events` table and the `calls` view (`deploy/events-collector/clickhouse/`,
+rossoctl/context-guru#1844 Phase 4): a change in how long some fields are kept, not a new field
+that leaves a machine. Before, no typed table read `accountant.call`, so its `call.*` and
+`call.keepalive.*` fields were kept only in `otel_logs`, for 7 days. Now `call_events` keeps them
+for its 180-day default (`CALL_EVENTS_RETENTION_DAYS`). A keep-alive sent as `accountant.call` also
+gets a `ping_events` row, as a ping does. `request_events.acct_ops` now keeps `call.id`,
+`call.reason` and `applied_call` too. The new `calls` view (one row for each host call) gets the
+same researcher and dashboard grant as the other views. All the fields are keyed hashes, fixed
+classes, model ids, counts, times and costs, and this row already describes each of them.
+`kind: metadata` and the `off`/`metadata_only`/`everything` lines above are unchanged. Decided by:
+David Boaz approved the Phase 4 work (2026-12-29); the retention change waits for his yes on the PR.
+
 The `cg.ping.kind` fix (rossoctl/context-guru#1785, #1790, 2026-12-21): a behavior change for one
 edge case — a ping `cache_aware_summarizer`'s own committed call substituted for used to read as
 `plain`; it now reads `summary`, the value the schema already allowed but no code path set. No new
