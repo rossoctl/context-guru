@@ -39,6 +39,7 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `clickhouse/007_access.sql` | The read-only role, settings profile and quota every researcher account gets. |
 | `clickhouse/check_allowlist.py` | Checks `otel-collector.yml`'s E3 allowlist against every key `002-005_*.sql` reads (see Tests, below). |
 | `clickhouse-config/system-logs.xml`, `clickhouse-config/no-query-profiler.xml` | ClickHouse server config (`config.d`, `users.d`) that limits ClickHouse's own system logs. Not DDL. See "ClickHouse system logs". |
+| `clickhouse-config/small-pod.xml`, `clickhouse-config/small-pod-profile.xml` | ClickHouse server config (`config.d`, `users.d`) that sizes ClickHouse for a small pod instead of the image's node-sized defaults. Not DDL. See "Sizing for a small pod". |
 | `compose.yaml` | The whole stack on one machine, for development. |
 | `install.sh` | Installs the stack on a server (also `status`, `account`, `nginx`, `remove`). |
 | `deploy.sh` | Runs `install.sh` on the server from your laptop, over ssh. |
@@ -131,18 +132,26 @@ A later change of a definition makes `_1`, and so on. To list all the renamed ta
 
 ### OpenShift
 
-The OpenShift manifests are not in this repo. To add the two files to an existing
-`events-clickhouse` Deployment:
+The OpenShift manifests are not in this repo. To add these files to an existing
+`events-clickhouse` Deployment (the same steps apply to `small-pod.xml`/`small-pod-profile.xml`,
+see "Sizing for a small pod", below):
 
-1. Create a ConfigMap from the two files:
+1. Create a ConfigMap from all four files:
 
    ```
    oc -n <ns> create configmap events-clickhouse-config \
      --from-file=deploy/events-collector/clickhouse-config/system-logs.xml \
-     --from-file=deploy/events-collector/clickhouse-config/no-query-profiler.xml
+     --from-file=deploy/events-collector/clickhouse-config/no-query-profiler.xml \
+     --from-file=deploy/events-collector/clickhouse-config/small-pod.xml \
+     --from-file=deploy/events-collector/clickhouse-config/small-pod-profile.xml
    ```
 
-2. Mount it in the `clickhouse` container. Each file goes to its own folder, so use `subPath`:
+2. Mount it in the `clickhouse` container. Each file goes to its own folder, so use `subPath`.
+   **The 4 `add` ops below are for a fresh Deployment with no `clickhouse-config` mounts yet.**
+   On a Deployment that already has `system-logs.xml`/`no-query-profiler.xml` mounted (#1853),
+   drop those two ops and keep only the `small-pod.xml`/`small-pod-profile.xml` ones -- the
+   `-` path appends, so all 4 apply without error, but the API server then rejects the pod spec
+   for a duplicate volume name and duplicate `mountPath`s:
 
    ```
    oc -n <ns> patch deployment events-clickhouse --type=json -p '[
@@ -151,7 +160,11 @@ The OpenShift manifests are not in this repo. To add the two files to an existin
      {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts/-",
       "value":{"name":"clickhouse-config","mountPath":"/etc/clickhouse-server/config.d/system-logs.xml","subPath":"system-logs.xml","readOnly":true}},
      {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts/-",
-      "value":{"name":"clickhouse-config","mountPath":"/etc/clickhouse-server/users.d/no-query-profiler.xml","subPath":"no-query-profiler.xml","readOnly":true}}
+      "value":{"name":"clickhouse-config","mountPath":"/etc/clickhouse-server/users.d/no-query-profiler.xml","subPath":"no-query-profiler.xml","readOnly":true}},
+     {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts/-",
+      "value":{"name":"clickhouse-config","mountPath":"/etc/clickhouse-server/config.d/small-pod.xml","subPath":"small-pod.xml","readOnly":true}},
+     {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts/-",
+      "value":{"name":"clickhouse-config","mountPath":"/etc/clickhouse-server/users.d/small-pod-profile.xml","subPath":"small-pod-profile.xml","readOnly":true}}
    ]'
    ```
 
@@ -174,6 +187,33 @@ The OpenShift manifests are not in this repo. To add the two files to an existin
 
 A `subPath` mount does not follow a later change to the ConfigMap. After you change a file,
 update the ConfigMap and run `oc -n <ns> rollout restart deploy/events-clickhouse`.
+
+## Sizing for a small pod
+
+`small-pod.xml` (`config.d`) and `small-pod-profile.xml` (`users.d`) size ClickHouse for a small
+pod instead of the image's node-sized defaults (context-guru#1854 item 5):
+
+| Setting | New value | Default | Why |
+|---|---|---|---|
+| `background_pool_size` | 4 | 16 | Sized for a multi-core bare-metal node, not a pod's CPU share. |
+| `max_threads` (`users.d`, `default` profile) | 4 | `auto(N)` | `auto(N)` reads the NODE's core count, not the pod's CPU request/limit. |
+| `max_memory_usage` (`users.d`, `default` profile) | 1 GiB | unbounded | Caps one query instead of letting it alone push the server to its pod memory limit -- the failure mode #1853 and this file both guard against. |
+
+`compose.yaml` and `install.sh` mount both files the same way as `system-logs.xml` and
+`no-query-profiler.xml` (see "OpenShift", above, for the ConfigMap/patch pattern).
+
+**A later profile wins on a setting both set.** `max_threads` reaches every account (none of
+`clickhouse/007_access.sql`'s three profiles set it), but `max_memory_usage` reaches only an
+account with no profile of its own (`default`, `events_collector`): `events_researcher_profile`,
+`events_grafana_profile` and `events_download_profile` each already set their own
+`max_memory_usage` (4 GiB) and keep it. A researcher, Grafana or download query can still take up
+to 4 GiB on this small pod. Lowering those three profiles too is a behavior change for researcher
+accounts and needs a human developer's yes first (see RELEASING.md); not done in this PR.
+
+**Not done here:** the pod's own memory request/limit (making the pod QoS `Guaranteed` by
+setting the request equal to the limit). That is a Kubernetes/OpenShift pod spec field, and the
+OpenShift manifests are not in this repo yet (see "OpenShift", above) -- it has nowhere to live
+until context-guru#1854 item 1 lands.
 
 ## Deploy from your laptop
 
@@ -429,7 +469,7 @@ belt-and-braces against the same class of bug either guard alone would catch.
 | Event | Effect |
 |---|---|
 | Collector down for a while | A host's own export queue is in-memory only (events.md §9, non-goal 4: no disk spool). An export that fails while the collector is down is lost; `producer.seq` surfaces the resulting gap (see the `gaps` view) so a researcher can see it happened, rather than silently undercounting. |
-| ClickHouse down for a while | The collector's own retry (`retry_on_failure` in `otel-collector.yml`) holds exports in memory for a bounded time and retries; a longer outage still loses whatever didn't fit in that window. |
+| ClickHouse down for a while | The collector's own retry (`retry_on_failure` in `otel-collector.yml`) retries for up to 1h (`max_elapsed_time`), queued on disk (`sending_queue`'s `file_storage/events_queue`, context-guru#1854 item 7) so queued batches also survive the collector itself restarting during the outage; an outage longer than min(1h, the time to fill the queue's 1000-batch capacity, `sending_queue`'s own `queue_size` default) still loses whatever didn't fit. |
 | A host restarts mid-session | `producer.run_id` changes; `producer.seq` restarts at 0 for the new run. No event is corrupted, but a researcher correlating across the restart needs both run ids. |
 | An `event_id` is older than `otel_logs`' 7-day TTL | The download link gives a 404. The event's typed columns are still in the 4 typed tables (180-day default) and the curated views -- only the raw, full-attribute download is gone. |
 
@@ -440,7 +480,7 @@ belt-and-braces against the same class of bug either guard alone would catch.
 | Collector config | `otelcol-contrib validate --config=otel-collector.yml` | The config is valid. |
 | Shell syntax | `bash -n install.sh && bash -n deploy.sh && bash -n upgrade-sql.sh` | The scripts parse. |
 | Shell lint | `shellcheck -x install.sh deploy.sh upgrade-sql.sh` | No obvious shell bugs. |
-| ClickHouse config is well-formed | `xmllint --noout clickhouse-config/*.xml` | The two server config files parse as XML. |
+| ClickHouse config is well-formed | `xmllint --noout clickhouse-config/*.xml` | Every server config file parses as XML. |
 | Upgrade applies | Apply the old `clickhouse/*.sql` to an empty ClickHouse, then pipe `./upgrade-sql.sh` into it twice | The migrations and `MODIFY QUERY` apply, and a second run changes nothing. |
 | DDL applies | `docker compose -f compose.yaml up -d`, then check `clickhouse-client --query 'SHOW TABLES'` | The schema in `clickhouse/*.sql` applies cleanly end to end. |
 | Allowlist/view agreement | `python3 clickhouse/check_allowlist.py` | Every `LogAttributes[...]` key the SQL reads matches `otel-collector.yml`'s E3 allowlist regex -- the two layers cannot silently drift apart. |

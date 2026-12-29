@@ -138,9 +138,11 @@ cmd_install() {
     "$ETC/grafana/provisioning/datasources" "$ETC/grafana/provisioning/dashboards"
   install -m0644 "$EC_DIR/otel-collector.yml" "$ETC/otel-collector.yml"
   render_ddl "$ETC/clickhouse"
-  # ClickHouse server config that limits its own system logs (README.md, "ClickHouse system logs").
+  # ClickHouse server config that limits its own system logs (README.md, "ClickHouse system logs")
+  # and sizes it for a small pod (README.md, "Sizing for a small pod").
   install -d -m0755 "$ETC/clickhouse-config"
   install -m0644 "$EC_DIR/clickhouse-config/system-logs.xml" "$EC_DIR/clickhouse-config/no-query-profiler.xml" \
+    "$EC_DIR/clickhouse-config/small-pod.xml" "$EC_DIR/clickhouse-config/small-pod-profile.xml" \
     "$ETC/clickhouse-config/"
   install -m0644 "$EC_DIR"/grafana/provisioning/datasources/*.yml "$ETC/grafana/provisioning/datasources/"
   install -m0644 "$EC_DIR"/grafana/provisioning/dashboards/*.yml "$ETC/grafana/provisioning/dashboards/"
@@ -162,7 +164,13 @@ cmd_install() {
   # Grafana's image does not chown its own volume (same as deploy/central/'s): 472:0 is its
   # own image's fixed uid/gid.
   install -d -m0755 -o 472 -g 0 "$STATE/grafana"
-  ok "$STATE/clickhouse, $STATE/grafana"
+  # The collector's disk-backed sending_queue (otel-collector.yml's file_storage/events_queue):
+  # queued batches survive ec-collector restarting while ClickHouse is down (context-guru#1854
+  # item 7), not just a live retry loop. The collector image runs as $COLLECTOR_UID (see its own
+  # comment, above), not root: the bbolt file the extension opens here needs that uid to own the
+  # directory, or the collector fails to start.
+  install -d -m0755 -o "$COLLECTOR_UID" -g "$COLLECTOR_UID" "$STATE/collector-queue"
+  ok "$STATE/clickhouse, $STATE/grafana, $STATE/collector-queue"
 
   say "Network"
   $OCI network inspect "$NET" >/dev/null 2>&1 || $OCI network create "$NET" >/dev/null
@@ -199,6 +207,8 @@ start_clickhouse() {
     -v "$STATE/clickhouse:/var/lib/clickhouse:Z" \
     -v "$ETC/clickhouse-config/system-logs.xml:/etc/clickhouse-server/config.d/system-logs.xml:ro,Z" \
     -v "$ETC/clickhouse-config/no-query-profiler.xml:/etc/clickhouse-server/users.d/no-query-profiler.xml:ro,Z" \
+    -v "$ETC/clickhouse-config/small-pod.xml:/etc/clickhouse-server/config.d/small-pod.xml:ro,Z" \
+    -v "$ETC/clickhouse-config/small-pod-profile.xml:/etc/clickhouse-server/users.d/small-pod-profile.xml:ro,Z" \
     "$CLICKHOUSE_IMAGE" >/dev/null
   ok "ec-clickhouse (private)"
 }
@@ -320,6 +330,7 @@ start_collector() {
   if ! $OCI run -d --name ec-collector --network "$NET" --network-alias otel-collector --restart=unless-stopped \
     -p "$BIND:$EVENTS_PORT:4320" --env-file "$envfile" \
     -v "$ETC/otel-collector.yml:/etc/otelcol/config.yml:ro,Z" \
+    -v "$STATE/collector-queue:/var/lib/otelcol/file_storage:Z" \
     "$OTELCOL_IMAGE" --config=/etc/otelcol/config.yml >/dev/null; then
     rm -f "$envfile"
     no "ec-collector failed to start: $OCI logs ec-collector"
