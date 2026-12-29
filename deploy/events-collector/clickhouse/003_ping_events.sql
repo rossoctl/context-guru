@@ -1,6 +1,15 @@
--- Typed table + materialized view for `accountant.ping` (events.md §6.1, the ping subset of
--- §6.2, and §6.10). Same retention-knob convention as 002_request_events.sql: install.sh seds
--- the INTERVAL below.
+-- Typed table + materialized views for the keep-alive pings (events.md §6.1, the ping subset of
+-- §6.2, §6.10 and §6.15.3). Same retention-knob convention as 002_request_events.sql: install.sh
+-- seds the INTERVAL below.
+--
+-- Two MVs fill ping_events, one for each event name of a keep-alive:
+--   - ping_events_mv: `accountant.ping` (deprecated, §6.10), the default mode of a run;
+--   - ping_events_call_mv: `accountant.call` with call.reason `keepalive`, from a run with
+--     WithKeepAliveCalls. It maps each call.* / call.keepalive.* field to the cg_ping_* column of
+--     the same meaning (§6.15, the mapping table).
+-- One run sends each keep-alive under one event name only (§6.15.3), so no keep-alive gets two
+-- rows. `event_name` says which MV wrote a row. The `calls` view (006) reads only the
+-- `accountant.ping` rows, because call_events already holds the other ones.
 
 CREATE TABLE IF NOT EXISTS ping_events
 (
@@ -14,6 +23,9 @@ CREATE TABLE IF NOT EXISTS ping_events
     producer_version              String,
     producer_accountant_version    String,
     cg_engine_version               Nullable(String),
+    -- The event the row came from: 'accountant.ping', or 'accountant.call' for a keep-alive call.
+    -- The DEFAULT gives the rows from before migration 0002 their real value.
+    event_name                      LowCardinality(String) DEFAULT 'accountant.ping',
 
     session_hash  String,
     request_hash  Nullable(String),   -- §6.2: a ping's own identity subset omits some request-only fields
@@ -64,6 +76,7 @@ SELECT
     ResourceAttributes['service.version']                        AS producer_version,
     ResourceAttributes['producer.accountant.version']               AS producer_accountant_version,
     nullIf(ResourceAttributes['cg.engine.version'], '')               AS cg_engine_version,
+    EventName                                                            AS event_name,
 
     LogAttributes['session_hash']                   AS session_hash,
     nullIf(LogAttributes['request_hash'], '')         AS request_hash,
@@ -92,3 +105,51 @@ SELECT
     Timestamp AS at
 FROM otel_logs
 WHERE EventName = 'accountant.ping';
+
+-- A keep-alive sent as `accountant.call` (§6.15.3). A call carries no request_hash and no
+-- thread.turn (§6.2), so both are NULL, as on an `accountant.ping` row. cg.ping.outcome, .status,
+-- .error_kind, .latency_ms, .tokens, .cost and .currency are the generic call.* fields; the rest
+-- are call.keepalive.* (§6.15).
+CREATE MATERIALIZED VIEW IF NOT EXISTS ping_events_call_mv
+TO ping_events
+AS
+SELECT
+    toUInt32OrZero(LogAttributes['schema_version'])    AS schema_version,
+    LogAttributes['event_id']                            AS event_id,
+    LogAttributes['hash_key_id']                          AS hash_key_id,
+    toUInt64OrZero(LogAttributes['producer.seq'])          AS producer_seq,
+    ResourceAttributes['service.instance.id']                AS producer_id,
+    ResourceAttributes['producer.run_id']                     AS producer_run_id,
+    ResourceAttributes['service.name']                         AS producer_kind,
+    ResourceAttributes['service.version']                        AS producer_version,
+    ResourceAttributes['producer.accountant.version']               AS producer_accountant_version,
+    nullIf(ResourceAttributes['cg.engine.version'], '')               AS cg_engine_version,
+    EventName                                                            AS event_name,
+
+    LogAttributes['session_hash']                   AS session_hash,
+    CAST(NULL AS Nullable(String))                   AS request_hash,
+    LogAttributes['thread.id']                         AS thread_id,
+    CAST(NULL AS Nullable(UInt32))                      AS thread_turn,
+
+    LogAttributes['call.keepalive.window']                        AS cg_ping_window,
+    LogAttributes['call.keepalive.kind']                            AS cg_ping_kind,
+    toUInt32OrZero(LogAttributes['call.keepalive.index'])             AS cg_ping_index,
+    LogAttributes['call.outcome']                                       AS cg_ping_outcome,
+    nullIf(LogAttributes['call.keepalive.refuse_reason'], '')             AS cg_ping_refuse_reason,
+    toUInt32OrNull(LogAttributes['call.keepalive.scheduled_offset_ms'])     AS cg_ping_scheduled_offset_ms,
+    toUInt32OrNull(LogAttributes['call.keepalive.prefix_tokens'])             AS cg_ping_prefix_tokens,
+    toFloat64OrNull(LogAttributes['call.keepalive.projected_cost'])             AS cg_ping_projected_cost,
+    toUInt32OrNull(LogAttributes['call.status'])                                  AS cg_ping_status,
+    nullIf(LogAttributes['call.error_kind'], '')                                    AS cg_ping_error_kind,
+    toUInt32OrNull(LogAttributes['call.latency_ms'])                                  AS cg_ping_latency_ms,
+    toUInt32OrNull(JSONExtractRaw(LogAttributes['call.tokens'], 'input'))                AS cg_ping_tokens_input,
+    toUInt32OrNull(JSONExtractRaw(LogAttributes['call.tokens'], 'cache_read'))            AS cg_ping_tokens_cache_read,
+    toUInt32OrNull(JSONExtractRaw(LogAttributes['call.tokens'], 'cache_write_5m'))         AS cg_ping_tokens_cache_write_5m,
+    toUInt32OrNull(JSONExtractRaw(LogAttributes['call.tokens'], 'cache_write_1h'))          AS cg_ping_tokens_cache_write_1h,
+    toUInt32OrNull(JSONExtractRaw(LogAttributes['call.tokens'], 'output'))                   AS cg_ping_tokens_output,
+    toFloat64OrNull(LogAttributes['call.cost'])                                                AS cg_ping_cost,
+    nullIf(LogAttributes['call.currency'], '')                                                   AS cg_ping_currency,
+
+    Timestamp AS at
+FROM otel_logs
+WHERE EventName = 'accountant.call' AND LogAttributes['call.reason'] = 'keepalive';
