@@ -12,7 +12,6 @@ import (
 	"github.com/tidwall/sjson"
 
 	"github.com/rossoctl/context-guru/adjudicate"
-	"github.com/rossoctl/context-guru/providerusage"
 )
 
 // CompletePrefixedResponses asks the incoming Responses model one question over
@@ -42,6 +41,11 @@ func (o OpenAI) CompletePrefixedResponses(ctx context.Context, prefixBody []byte
 	if err != nil {
 		return "", usage, err
 	}
+	// Usage is read and filled into usage BEFORE the output decode, and returned with any decode
+	// error below, for the same reason as CompletePrefixed in anthropic.go (#1880).
+	tiers, usable := usageFromBody(respBody)
+	usage.CacheRead, usage.CacheWrite = int(tiers.CacheRead), int(tiers.CacheWrite)
+	usage.Fresh, usage.Output = int(tiers.FreshInput), int(tiers.Output)
 	var out struct {
 		Output []struct {
 			Type      string `json:"type"`
@@ -53,13 +57,13 @@ func (o OpenAI) CompletePrefixedResponses(ctx context.Context, prefixBody []byte
 			} `json:"content"`
 		} `json:"output"`
 	}
-	if err := json.Unmarshal(respBody, &out); err != nil {
-		return "", usage, err
+	decodeErr := json.Unmarshal(respBody, &out)
+	if decodeErr == nil || usable {
+		recordUsageCache(ctx, o.Model, usage.Fresh, usage.Output, usage.CacheWrite, usage.CacheRead)
 	}
-	tiers, _ := providerusage.Parse(gjson.GetBytes(respBody, "usage"))
-	usage.CacheRead, usage.CacheWrite = int(tiers.CacheRead), int(tiers.CacheWrite)
-	usage.Fresh, usage.Output = int(tiers.FreshInput), int(tiers.Output)
-	recordUsageCache(ctx, o.Model, usage.Fresh, usage.Output, usage.CacheWrite, usage.CacheRead)
+	if decodeErr != nil {
+		return "", usage, decodeErr
+	}
 	var text strings.Builder
 	for _, item := range out.Output {
 		if item.Type == "function_call" && item.Name == adjudicate.ToolName && item.Arguments != "" {
@@ -121,13 +125,20 @@ func (o OpenAI) CompletePrefixedChat(ctx context.Context, prefixBody []byte, ask
 	if err != nil {
 		return "", usage, err
 	}
-	if !gjson.ValidBytes(respBody) {
-		return "", usage, fmt.Errorf("cheapmodel: prefixed Chat reply is not JSON")
-	}
-	tiers, _ := providerusage.Parse(gjson.GetBytes(respBody, "usage"))
+	// Usage is read BEFORE the "is this JSON at all" gate below, and filled into usage
+	// regardless of which way that gate goes: a reply gjson.ValidBytes rejects (say, truncated
+	// mid-way through an unrelated trailing field) can still carry a complete, billed `usage`
+	// object earlier in the body, and that object is what this call was for (#1880).
+	tiers, usable := usageFromBody(respBody)
 	usage.CacheRead, usage.CacheWrite = int(tiers.CacheRead), int(tiers.CacheWrite)
 	usage.Fresh, usage.Output = int(tiers.FreshInput), int(tiers.Output)
-	recordUsageCache(ctx, o.Model, usage.Fresh, usage.Output, usage.CacheWrite, usage.CacheRead)
+	validJSON := gjson.ValidBytes(respBody)
+	if validJSON || usable {
+		recordUsageCache(ctx, o.Model, usage.Fresh, usage.Output, usage.CacheWrite, usage.CacheRead)
+	}
+	if !validJSON {
+		return "", usage, fmt.Errorf("cheapmodel: prefixed Chat reply is not JSON")
+	}
 	msg := gjson.GetBytes(respBody, "choices.0.message")
 	for _, tc := range msg.Get("tool_calls").Array() {
 		if args := tc.Get("function.arguments").String(); tc.Get("function.name").String() == adjudicate.ToolName && args != "" {

@@ -7,12 +7,10 @@ import (
 	"strings"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
-	"github.com/tidwall/gjson"
 
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/internal/tokens"
-	"github.com/rossoctl/context-guru/providerusage"
 	"github.com/rossoctl/context-guru/schema"
 )
 
@@ -261,6 +259,13 @@ func (o OpenAI) post(ctx context.Context, msgs []any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Usage is read BEFORE the choices decode, for the same reason as anthropic.go's
+	// CompleteBlocks: the provider bills on `usage` alone, so a reply whose `choices` cannot be
+	// decoded still cost real tokens and must not lose them (#1880).
+	//
+	// providerusage subtracts cached tokens from prompt_tokens, so "fresh input" means the same
+	// thing on both backends.
+	tiers, usable := usageFromBody(respBody)
 	var out struct {
 		Choices []struct {
 			Message struct {
@@ -268,13 +273,13 @@ func (o OpenAI) post(ctx context.Context, msgs []any) (string, error) {
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.Unmarshal(respBody, &out); err != nil {
-		return "", err
+	decodeErr := json.Unmarshal(respBody, &out)
+	if decodeErr == nil || usable {
+		recordUsageCache(ctx, o.Model, int(tiers.FreshInput), int(tiers.Output), 0, int(tiers.CacheRead))
 	}
-	// providerusage subtracts cached tokens from prompt_tokens, so "fresh input" means the same
-	// thing on both backends.
-	tiers, _ := providerusage.Parse(gjson.GetBytes(respBody, "usage"))
-	recordUsageCache(ctx, o.Model, int(tiers.FreshInput), int(tiers.Output), 0, int(tiers.CacheRead))
+	if decodeErr != nil {
+		return "", decodeErr
+	}
 	if len(out.Choices) == 0 {
 		return "", nil
 	}

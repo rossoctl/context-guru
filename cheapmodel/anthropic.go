@@ -19,7 +19,6 @@ import (
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/internal/logging"
-	"github.com/rossoctl/context-guru/providerusage"
 	"github.com/rossoctl/context-guru/schema"
 )
 
@@ -108,22 +107,31 @@ func (a Anthropic) CompleteBlocks(ctx context.Context, system []string, prompt s
 	if err != nil {
 		return "", err
 	}
+	// Usage is read BEFORE the content decode. The provider bills on `usage` alone, so a reply
+	// whose content fails to decode (e.g. "content":[{"text":42}]) still cost real tokens, and
+	// losing them here means they are lost entirely (#1880): cortex no longer records
+	// cheap-model usage itself for this purpose. See usageFromBody.
+	tiers, usable := usageFromBody(respBody)
 	var out struct {
 		Content []struct {
 			Text string `json:"text"`
 		} `json:"content"`
 	}
-	if err := json.Unmarshal(respBody, &out); err != nil {
-		return "", err
+	decodeErr := json.Unmarshal(respBody, &out)
+	if decodeErr == nil || usable {
+		// track CG component LLM cost, split by cache tier so /stats can show whether the
+		// preamble breakpoint actually caches (read>0) or is silently ignored (read==0).
+		recordUsageCacheWithTTL(ctx, a.Model, int(tiers.FreshInput), int(tiers.Output),
+			int(tiers.CacheWrite), int(tiers.CacheRead), int(tiers.CacheWrite1h))
+		// Tell the prefix bookkeeping what actually happened, so the next call knows whether a
+		// breakpoint would be a read (worth it) or another write (not). On the content-decode-
+		// failure path this overrides the deferred releasePrefix(false, false) above with the
+		// real outcome; release is idempotent and first-call-wins, so this call wins here.
+		releasePrefix(tiers.CacheWrite > 0, tiers.CacheRead > 0)
 	}
-	tiers, _ := providerusage.Parse(gjson.GetBytes(respBody, "usage"))
-	// track CG component LLM cost, split by cache tier so /stats can show whether the
-	// preamble breakpoint actually caches (read>0) or is silently ignored (read==0).
-	recordUsageCacheWithTTL(ctx, a.Model, int(tiers.FreshInput), int(tiers.Output),
-		int(tiers.CacheWrite), int(tiers.CacheRead), int(tiers.CacheWrite1h))
-	// Tell the prefix bookkeeping what actually happened, so the next call knows whether a
-	// breakpoint would be a read (worth it) or another write (not).
-	releasePrefix(tiers.CacheWrite > 0, tiers.CacheRead > 0)
+	if decodeErr != nil {
+		return "", decodeErr
+	}
 	// Return the first content block that carries text. A leading non-text block
 	// (e.g. "thinking") has an empty Text, so we skip it rather than returning "".
 	for _, c := range out.Content {
@@ -257,6 +265,13 @@ func (a Anthropic) CompletePrefixed(ctx context.Context, prefixBody []byte, ask 
 	if err != nil {
 		return "", u, err
 	}
+	// Usage is read and filled into u BEFORE the content decode, and returned with any decode
+	// error below, so a caller that gates on the cache read (the whole point of a prefix ask)
+	// still sees it on a billed-but-undecodable reply (#1880).
+	tiers, usable := usageFromBody(respBody)
+	u = PrefixUsage{CacheRead: int(tiers.CacheRead), CacheWrite: int(tiers.CacheWrite),
+		CacheWrite1h: int(tiers.CacheWrite1h),
+		Fresh:        int(tiers.FreshInput), Output: int(tiers.Output)}
 	var out struct {
 		Content []struct {
 			Type  string          `json:"type"`
@@ -265,14 +280,13 @@ func (a Anthropic) CompletePrefixed(ctx context.Context, prefixBody []byte, ask 
 			Input json.RawMessage `json:"input"`
 		} `json:"content"`
 	}
-	if err := json.Unmarshal(respBody, &out); err != nil {
-		return "", u, err
+	decodeErr := json.Unmarshal(respBody, &out)
+	if decodeErr == nil || usable {
+		recordUsageCacheWithTTL(ctx, a.Model, u.Fresh, u.Output, u.CacheWrite, u.CacheRead, u.CacheWrite1h)
 	}
-	tiers, _ := providerusage.Parse(gjson.GetBytes(respBody, "usage"))
-	u = PrefixUsage{CacheRead: int(tiers.CacheRead), CacheWrite: int(tiers.CacheWrite),
-		CacheWrite1h: int(tiers.CacheWrite1h),
-		Fresh:        int(tiers.FreshInput), Output: int(tiers.Output)}
-	recordUsageCacheWithTTL(ctx, a.Model, u.Fresh, u.Output, u.CacheWrite, u.CacheRead, u.CacheWrite1h)
+	if decodeErr != nil {
+		return "", u, decodeErr
+	}
 	// A cut-off reply (stop_reason: "max_tokens") is returned as text, not as an error. The sweep
 	// detects it and declines at no cost (sweep_reply_truncated); an error here would start a
 	// full-price fallback.
