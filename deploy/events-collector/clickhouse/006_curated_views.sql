@@ -267,10 +267,25 @@ SELECT t.* EXCEPT (hash_key_id)
 FROM stats_events t;
 
 -- gaps: one row per gap in producer.seq, per producer run.
+--
+-- A run's first STORED row is never reported as a gap, even when its own producer_seq is far
+-- from 1. That happens when retention has already deleted the run's earlier events, or the run
+-- predates when this table started -- neither is evidence of lost data, so the first stored row
+-- is always excluded from gap detection regardless of its producer_seq value.
+--
+-- This exclusion used to rely on `prev_seq IS NOT NULL`, trusting lagInFrame to return NULL for
+-- a partition's first row. It doesn't: lagInFrame's default "no previous row" value is 0, not
+-- NULL (ClickHouse only returns NULL there if NULL is passed explicitly as lagInFrame's third
+-- argument, which this view never did) -- so `prev_seq IS NOT NULL` was always true and never
+-- actually filtered anything. Found live on 2026-12-29: two real runs showed fake gaps of 2265
+-- and 509 "missing" events purely because their first stored producer_seq wasn't 1. Fixed by an
+-- explicit row_number() check instead, which excludes each partition's first row regardless of
+-- lagInFrame's default-value behavior.
 CREATE OR REPLACE VIEW gaps DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH ordered AS (
     SELECT producer_id, producer_run_id, producer_seq,
-           lagInFrame(producer_seq) OVER (PARTITION BY producer_id, producer_run_id ORDER BY producer_seq) AS prev_seq
+           lagInFrame(producer_seq) OVER (PARTITION BY producer_id, producer_run_id ORDER BY producer_seq) AS prev_seq,
+           row_number() OVER (PARTITION BY producer_id, producer_run_id ORDER BY producer_seq) AS rn
     FROM (
         SELECT producer_id, producer_run_id, producer_seq FROM request_events
         UNION ALL SELECT producer_id, producer_run_id, producer_seq FROM ping_events
@@ -283,7 +298,7 @@ SELECT
     prev_seq + 1 AS first_missing_seq,
     producer_seq - prev_seq - 1 AS missing
 FROM ordered
-WHERE prev_seq IS NOT NULL AND producer_seq - prev_seq > 1;
+WHERE rn > 1 AND producer_seq - prev_seq > 1;
 
 -- savings: per producer_id/day/currency. Formula (events.md §9.1): total saving =
 -- (booked_preset − call.cost of spend ops) + (booked_keepalive − cg.ping.cost of sent

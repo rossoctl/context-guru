@@ -5,8 +5,15 @@ Why a generator, same reasoning as deploy/central/grafana/gen_dashboards.py: a G
 is a long JSON file in which a wrong query looks exactly like a right one. Here every panel is one
 short function call with its SQL as one readable string, so a review can read every query.
 
-    python3 grafana/gen_dashboards.py          # writes grafana/dashboards/*.json (see DASHBOARDS)
-    python3 grafana/gen_dashboards.py --check  # exit 1 if any committed JSON is out of date
+    python3 grafana/gen_dashboards.py            # writes grafana/dashboards/*.json (see DASHBOARDS)
+    python3 grafana/gen_dashboards.py --check    # exit 1 if any committed JSON is out of date
+    python3 grafana/gen_dashboards.py --emit-sql # NUL-separated, every panel/variable's rawSql,
+                                                  # Grafana macros replaced with literal ClickHouse
+                                                  # SQL (context-guru#1854 item 6): for a CI step
+                                                  # to pipe each query at a live ClickHouse and
+                                                  # fail on the first one that errors, catching a
+                                                  # SQL mistake like ILLEGAL_AGGREGATION or
+                                                  # UNKNOWN_IDENTIFIER before it reaches a dashboard.
 
 Every panel queries one of the curated views (clickhouse/006_curated_views.sql) -- the same views
 a researcher's own account is granted SELECT on (clickhouse/007_access.sql). The dashboards' own
@@ -657,8 +664,51 @@ def spec_link() -> dict:
 DASHBOARDS = {"events-overview.json": events_overview, "sessions.json": sessions,
               "traffic-mix.json": traffic_mix}
 
+# Every macro a panel's rawSql or a variable's query can use (TIME_FILTER, PRODUCER_FILTER and
+# DAY_FILTER above, plus $__fromTime/$__toTime, which DAY_FILTER itself expands to). Grafana's
+# ClickHouse plugin expands these against the dashboard's own time picker and the resolved
+# `producer_id` variable; a bare `clickhouse-client`/HTTP query has no dashboard to expand them,
+# so --emit-sql substitutes a literal, syntactically valid stand-in for each -- enough to catch a
+# SQL mistake (ILLEGAL_AGGREGATION, UNKNOWN_IDENTIFIER, ...) that a real time range and a real
+# producer_id would hit too, though the VALUES themselves prove nothing about real data.
+SQL_MACROS = {
+    "$__timeFilter(at)": "at >= now() - INTERVAL 1 DAY",
+    "$__fromTime": "(now() - INTERVAL 1 DAY)",
+    "$__toTime": "now()",
+    "${producer_id:singlequote}": "'ci-fixture-producer'",
+}
+
+
+def iter_raw_sql(obj):
+    """Every `rawSql` string in a generated dashboard dict (a panel's target, or a templating
+    variable's own query), in a fixed order given dict insertion order -- not sorted, since a
+    test that fails on the FIRST bad query is more useful than one that reports all of them in a
+    different order each run."""
+    if isinstance(obj, dict):
+        if "rawSql" in obj:
+            yield obj["rawSql"]
+        for v in obj.values():
+            yield from iter_raw_sql(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from iter_raw_sql(v)
+
+
+def emit_sql() -> int:
+    for name, fn in DASHBOARDS.items():
+        for sql in iter_raw_sql(fn()):
+            for macro, literal in SQL_MACROS.items():
+                sql = sql.replace(macro, literal)
+            if "$" in sql:
+                print(f"{name}: unreplaced macro in: {sql}", file=sys.stderr)
+                return 1
+            sys.stdout.write(sql + "\0")
+    return 0
+
 
 def main() -> int:
+    if "--emit-sql" in sys.argv:
+        return emit_sql()
     out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboards")
     os.makedirs(out_dir, exist_ok=True)
     stale = False
