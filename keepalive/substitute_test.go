@@ -641,3 +641,56 @@ func TestSubstitutePingCarriesTheGapWindow(t *testing.T) {
 		t.Fatalf("reports %+v, want one with Window %v", reps, at)
 	}
 }
+
+// TestSubstitutePingReportsTheCommittedCallID pins that a committed cache_aware_summarizer
+// substitute's report carries the same call id as the checkpoint it wrote
+// (sumCheckpoint.CallID, components.Report.AppliedCall): that id is what accrec.BuildPing puts on
+// events.Ping.CallID, so the ping's own accountant.call event carries the call.id a later
+// rewrite's applied_call names (rossoctl/accountant#254, context-guru#1878).
+func TestSubstitutePingReportsTheCommittedCallID(t *testing.T) {
+	k, _, clock := testKeeper(t)
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	kaCandidate(t, "sess-1", st, &usageSummaryModel{})
+	sink := &reportSink{}
+	recordBodyWithSink(k, sink, sess1, clock.now(), kaToolBody)
+	if n := k.Sweep(clock.advance(281 * time.Second)); n != 1 {
+		t.Fatalf("fired %d", n)
+	}
+	testutil.WaitFor(t, "the ping report", func() bool { return len(sink.all()) > 0 })
+	reps := sink.all()
+	if len(reps) != 1 || !reps[0].SummarySubstitute {
+		t.Fatalf("reports %+v, want one committed substitute", reps)
+	}
+	if reps[0].CallID == "" {
+		t.Fatal("CallID is empty, want the committed call's id")
+	}
+	b, ok := st.Get(store.SumPrefix + "sess-1")
+	if !ok {
+		t.Fatal("no checkpoint written")
+	}
+	var cp struct {
+		Call string `json:"call"`
+	}
+	if err := json.Unmarshal(b, &cp); err != nil {
+		t.Fatalf("unmarshal checkpoint: %v", err)
+	}
+	if cp.Call == "" || cp.Call != reps[0].CallID {
+		t.Fatalf("checkpoint call id = %q, report CallID = %q, want them equal and non-empty", cp.Call, reps[0].CallID)
+	}
+}
+
+// TestPlainKeepAlivePingHasNoCallID pins that an ordinary ping (no substitute) reports no call
+// id: a plain ping names no call a later rewrite could ever apply.
+func TestPlainKeepAlivePingHasNoCallID(t *testing.T) {
+	k, _, clock := testKeeper(t)
+	sink := &reportSink{}
+	recordWithSink(k, sink, sess1, clock.now())
+	if n := k.Sweep(clock.advance(281 * time.Second)); n != 1 {
+		t.Fatalf("fired %d", n)
+	}
+	testutil.WaitFor(t, "the ping report", func() bool { return len(sink.all()) > 0 })
+	reps := sink.all()
+	if len(reps) != 1 || reps[0].CallID != "" {
+		t.Fatalf("reports %+v, want one plain ping with CallID empty", reps)
+	}
+}

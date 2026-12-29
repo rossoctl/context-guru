@@ -325,6 +325,11 @@ type KeepAliveSummaryResult struct {
 	// call that was made and simply did not commit (its own error/empty counters already say why —
 	// see classifyCallErr and cacheAwareEmpty).
 	Reason KeepAliveSubstituteReason
+	// CallID is the committed call's id (components.ModelCall.ID, from components.NewCallID) when
+	// Committed is true, "" otherwise. It is the same id commitAsyncSummary puts on the checkpoint
+	// (sumCheckpoint.CallID) and a later splice names as components.Report.AppliedCall, so the
+	// keeper can carry it onto the ping row it books (KeepAliveReport.CallID).
+	CallID string
 }
 
 // commissionSync runs the whole commission call INLINE and blocks until it resolves, for the one
@@ -450,6 +455,9 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 	committedBefore := atomic.LoadInt64(&cacheAwareAsyncCommitted)
 	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen, callID)
 	res.Committed = atomic.LoadInt64(&cacheAwareAsyncCommitted) != committedBefore
+	if res.Committed {
+		res.CallID = callID
+	}
 	return res
 }
 

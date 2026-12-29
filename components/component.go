@@ -1396,6 +1396,14 @@ type KeepAliveReport struct {
 	// summarizer's own call cost. A sink uses this, not SweepAnswerUSD/SweepAnswer (always 0/zero here),
 	// to tell a summary substitute from a plain ping (#1785).
 	SummarySubstitute bool
+	// CallID is the id (components.ModelCall.ID, from components.NewCallID) of the committed
+	// cache_aware_summarizer call this ping row books, set only when SummarySubstitute is true.
+	// It is the same id a later rewrite's splice names as components.Report.AppliedCall, so the
+	// accountant.call event this ping becomes (accrec.BuildPing, events.Ping.CallID) carries the
+	// id that acct.ops[].applied_call will name, instead of naming a call with no event
+	// (rossoctl/accountant#254, context-guru#1878). "" for a plain ping or a sweep-question
+	// substitute: neither names a call a later rewrite can apply.
+	CallID string
 	// Window is the start of the idle gap this ping served: the start of the last upstream
 	// request the entry was kept warm after (kaEntry.startedAt as it stood before this ping
 	// began). Zero when the emitter site cannot know it; consumers must then not treat the ping

@@ -74,6 +74,28 @@ func TestBuildPingSummarySubstitute(t *testing.T) {
 	}
 }
 
+// TestBuildPingCallIDFromCommittedSubstitute pins that a committed cache_aware_summarizer
+// substitute's call id (KeepAliveReport.CallID) lands on events.Ping.CallID, so the
+// accountant.call event the converted ping becomes carries the same call.id a later rewrite's
+// applied_call names (rossoctl/accountant#254, context-guru#1878).
+func TestBuildPingCallIDFromCommittedSubstitute(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{
+		Pings: 1, Status: 200, SummarySubstitute: true, CallID: "cg:applied:abc123",
+	})
+	if p.CallID != "cg:applied:abc123" {
+		t.Errorf("CallID = %q, want cg:applied:abc123", p.CallID)
+	}
+}
+
+// TestBuildPingPlainHasNoCallID pins that a plain keep-alive (no committed substitute) carries
+// no call id: events.Ping.CallID stays "", so pingAsCall gives it no call.id (events.md §6.15).
+func TestBuildPingPlainHasNoCallID(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{Pings: 1, Status: 200})
+	if p.CallID != "" {
+		t.Errorf("CallID = %q, want \"\" for a plain keep-alive", p.CallID)
+	}
+}
+
 func TestBuildPingTTLFromOneHour(t *testing.T) {
 	if got := BuildPing(components.KeepAliveReport{}).Ping.TTL; got != 0 {
 		t.Errorf("TTL = %v, want 0 (not known) by default", got)
