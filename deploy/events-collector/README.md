@@ -428,7 +428,7 @@ belt-and-braces against the same class of bug either guard alone would catch.
 
 | Event | Effect |
 |---|---|
-| Collector down for a while | A host's own export queue is in-memory only (events.md §9, non-goal 4: no disk spool). An export that fails while the collector is down is lost; `producer.seq` surfaces the resulting gap (see the `gaps` view) so a researcher can see it happened, rather than silently undercounting. |
+| Collector down for a while | A host's own export queue is in-memory only (events.md §9, non-goal 4: no disk spool). An export that fails while the collector is down is lost; `producer.seq` surfaces the resulting gap (see the `gaps` view) so a researcher can see it happened, rather than silently undercounting. The `gaps` view only reports a loss between two stored rows -- a loss at the very start of a run, before its first stored row, is not reported (the view would otherwise mistake retention or a run older than this table for lost data; `006_curated_views.sql`'s own header comment). |
 | ClickHouse down for a while | The collector's own retry (`retry_on_failure` in `otel-collector.yml`) holds exports in memory for a bounded time and retries; a longer outage still loses whatever didn't fit in that window. |
 | A host restarts mid-session | `producer.run_id` changes; `producer.seq` restarts at 0 for the new run. No event is corrupted, but a researcher correlating across the restart needs both run ids. |
 | An `event_id` is older than `otel_logs`' 7-day TTL | The download link gives a 404. The event's typed columns are still in the 4 typed tables (180-day default) and the curated views -- only the raw, full-attribute download is gone. |
