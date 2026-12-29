@@ -1,6 +1,7 @@
 package accrec
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -151,5 +152,108 @@ func TestPingSavingsFactsDescribeTheWholeCall(t *testing.T) {
 func TestSweepOperatorIsTheBookedOperator(t *testing.T) {
 	if SweepOperator != accwire.Operator("extract_llm_sweep") {
 		t.Fatal(SweepOperator)
+	}
+}
+
+// With the same host and thread as the report, KeepAliveEntriesAs gives the same entries as KeepAliveEntries
+// (#1844): KeepAliveEntries is a thin wrapper, with no change in proxy behavior.
+func TestKeepAliveEntriesAsMatchesKeepAliveEntriesWhenIdentityIsTheReports(t *testing.T) {
+	r := splitReport()
+	r.CacheRead, r.FreshInput, r.Output = 50000, 600, 300
+	r.SweepAnswerUSD = 0.01
+	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300}
+
+	wantPing, wantSweep := KeepAliveEntries(r)
+	gotPing, gotSweep := KeepAliveEntriesAs(r, r.Route, r.Thread)
+	if gotPing != wantPing {
+		t.Errorf("ping %+v, want %+v", gotPing, wantPing)
+	}
+	if (gotSweep == nil) != (wantSweep == nil) || (gotSweep != nil && !reflect.DeepEqual(*gotSweep, *wantSweep)) {
+		t.Errorf("sweep %+v, want %+v", gotSweep, wantSweep)
+	}
+}
+
+// A host with its own host and thread identity -- Cortex, whose upstream host and accountant thread come from its
+// own pipeline context, not from the keeper's report (accountant#85, context-guru#1844) -- sees that identity on
+// both the ping and the sweep's ModelCall.Host.
+func TestKeepAliveEntriesAsCarriesItsOwnHostAndThread(t *testing.T) {
+	r := splitReport()
+	r.CacheRead, r.FreshInput, r.Output = 50000, 600, 300
+	r.SweepAnswerUSD = 0.01
+	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300}
+
+	const ownHost, ownThread = "cortex-upstream", "cortex-thread-1"
+	p, s := KeepAliveEntriesAs(r, ownHost, ownThread)
+	if p.Host != ownHost || p.ThreadID != ownThread {
+		t.Errorf("ping host/thread %q/%q, want %q/%q", p.Host, p.ThreadID, ownHost, ownThread)
+	}
+	if s == nil || s.Call.Host != ownHost {
+		t.Fatalf("sweep %+v, want Call.Host %q", s, ownHost)
+	}
+	// r.Route and r.Thread, the report's own identity, must not leak in.
+	if p.Host == r.Route || s.Call.Host == r.Route || p.ThreadID == r.Thread {
+		t.Error("ping or sweep carries the report's own host or thread, not the given one")
+	}
+}
+
+// The fallback cases (no answer, answer equals the whole call, answer larger than the call in any tier) return the
+// whole-call ping with the given host and thread, and no sweep, exactly as PingFromReportAs would.
+func TestKeepAliveEntriesAsFallsBackToTheWholeCallPing(t *testing.T) {
+	const ownHost, ownThread = "cortex-upstream", "cortex-thread-1"
+	r := splitReport()
+	r.CacheRead, r.Output = 5000, 1
+
+	// No answer at all.
+	p, s := KeepAliveEntriesAs(r, ownHost, ownThread)
+	if s != nil || p != PingFromReportAs(r, ownHost, ownThread) {
+		t.Fatalf("no answer: ping %+v sweep %+v", p, s)
+	}
+
+	// Answer equals the whole call.
+	r.SweepAnswerUSD = 0.01
+	r.SweepAnswer = components.SweepAnswerTokens{CacheRead: 5000, Output: 1}
+	if p, s = KeepAliveEntriesAs(r, ownHost, ownThread); s != nil || p != PingFromReportAs(r, ownHost, ownThread) {
+		t.Fatalf("answer equals call: ping %+v sweep %+v", p, s)
+	}
+
+	// Answer larger than the call, in one tier (Output).
+	r.SweepAnswer = components.SweepAnswerTokens{Output: 2}
+	if p, s = KeepAliveEntriesAs(r, ownHost, ownThread); s != nil || p != PingFromReportAs(r, ownHost, ownThread) {
+		t.Fatalf("answer larger than call: ping %+v sweep %+v", p, s)
+	}
+}
+
+// Whatever host and thread identity is given, the ping's usage and the sweep's usage add up to the call, tier by
+// tier -- the split changes WHO the tokens are booked on, never HOW MANY there are.
+func TestKeepAliveEntriesAsPartsAddUpToTheCall(t *testing.T) {
+	r := splitReport()
+	r.OneHour = true
+	r.CacheRead, r.CacheWrite, r.CacheWrite1h, r.FreshInput, r.Output = 90000, 30, 30, 600, 300
+	r.SweepAnswerUSD = 0.02
+	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, CacheRead: 40000, Output: 300}
+
+	p, s := KeepAliveEntriesAs(r, "cortex-upstream", "cortex-thread-1")
+	if u, out := sum(p, s); u != ReportUsage(r).Accountant() || out != 300 {
+		t.Errorf("parts add up to %+v out %d, not the call", u, out)
+	}
+}
+
+// Option A (#1844, #2618): the accountant.ping event keeps the WHOLE call even for a sweep_question report, while
+// PingSavings books the split into the keeper's ping and the sweep's own spend. BuildPing and the event path do
+// not change.
+func TestBuildPingKeepsTheWholeCallWhilePingSavingsBooksTheSplit(t *testing.T) {
+	r := splitReport()
+	r.CacheRead, r.FreshInput, r.Output = 50000, 600, 300
+	r.SweepAnswerUSD = 0.01
+	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300}
+
+	event := BuildPing(r)
+	if want := ReportUsage(r).Accountant(); event.Ping.Usage.Usage != want || event.Ping.Usage.Output != int(r.Output) {
+		t.Errorf("BuildPing usage %+v, want the whole call %+v / output %d", event.Ping.Usage, want, r.Output)
+	}
+
+	res, ok := PingSavings(r, nil, PingCalls{})
+	if !ok || len(res.Ops) != 2 {
+		t.Fatalf("PingSavings ok=%v ops=%d, want the split", ok, len(res.Ops))
 	}
 }

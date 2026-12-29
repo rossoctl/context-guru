@@ -45,35 +45,47 @@ func PingFromReport(r components.KeepAliveReport) accountant.Ping {
 // PingFromReportAs maps a keeper report to the library's Ping, with the WHOLE call as the ping, as PingFromReport
 // does, but with host and threadID in place of r.Route and r.Thread. A host whose own host and thread identity for
 // the ping differs from the report's -- for example Cortex, whose upstream host and accountant thread come from its
-// own pipeline context, not from the keeper's report (accountant#85) -- calls this instead of PingFromReport.
+// own pipeline context, not from the keeper's report (accountant#85) -- calls this instead of PingFromReport. A
+// host that books a keep-alive report with its own identity calls KeepAliveEntriesAs instead: it takes the sweep's
+// answer out of the ping.
 func PingFromReportAs(r components.KeepAliveReport, host, threadID string) accountant.Ping {
 	return pingOf(r, host, threadID, ReportUsage(r), int(r.Output))
 }
 
-// KeepAliveEntries is the one call a host makes to book a keep-alive report (#1566). It returns the ledger entries:
+// KeepAliveEntries is the one call a host makes to book a keep-alive report (#1566), with r.Route and r.Thread as
+// the ping's own host and thread identity, as PingFromReport does. It is a thin wrapper over KeepAliveEntriesAs. A
+// host whose own host and thread identity differs from the report's -- for example Cortex (accountant#85,
+// context-guru#1844) -- calls KeepAliveEntriesAs instead.
+func KeepAliveEntries(r components.KeepAliveReport) (ping accountant.Ping, sweep *accountant.Operation) {
+	return KeepAliveEntriesAs(r, r.Route, r.Thread)
+}
+
+// KeepAliveEntriesAs is KeepAliveEntries with host and threadID in place of r.Route and r.Thread, as PingFromReportAs
+// is to PingFromReport. It returns the ledger entries:
 //
-//   - ping: the keeper's ping, with the usage the replaced ping would have had;
-//   - sweep: the sweep's own spend (operator context-guru.extract_llm_sweep), or nil.
+//   - ping: the keeper's ping, with the usage the replaced ping would have had, host and threadID as its Host and
+//     ThreadID;
+//   - sweep: the sweep's own spend (operator context-guru.extract_llm_sweep), with host as its ModelCall.Host, or nil.
 //
 // Without a sweep answer (SweepAnswerUSD 0, or no token parts on the report) there is only the ping, the whole call,
-// as PingFromReport gives it. With one, the answer's tokens (r.SweepAnswer, set by the keeper from the split it
+// as PingFromReportAs gives it. With one, the answer's tokens (r.SweepAnswer, set by the keeper from the split it
 // priced SweepAnswerUSD with) move from the ping to the sweep, tier by tier, so the two add up to the call. The
 // sweep's operation carries no ChangeID: a spend is booked once, on the entry that paid it. No price is read.
 // A host prices both with its own rates.
-func KeepAliveEntries(r components.KeepAliveReport) (ping accountant.Ping, sweep *accountant.Operation) {
+func KeepAliveEntriesAs(r components.KeepAliveReport, host, threadID string) (ping accountant.Ping, sweep *accountant.Operation) {
 	a := r.SweepAnswer
 	// The ping part must hold something: the library marks a spend with no usage as unpriced (ping_result_unknown).
 	if r.SweepAnswerUSD <= 0 || a.IsZero() || a == (components.SweepAnswerTokens{FreshInput: r.FreshInput, CacheRead: r.CacheRead,
 		CacheWrite: r.CacheWrite, CacheWrite1h: r.CacheWrite1h, Output: r.Output}) || a.FreshInput > r.FreshInput || a.CacheRead > r.CacheRead ||
 		a.CacheWrite > r.CacheWrite || a.CacheWrite1h > r.CacheWrite1h || a.Output > r.Output {
-		return PingFromReport(r), nil
+		return PingFromReportAs(r, host, threadID), nil
 	}
 	rest := Usage{FreshInput: r.FreshInput - a.FreshInput, CacheRead: r.CacheRead - a.CacheRead,
 		CacheWrite: r.CacheWrite - a.CacheWrite, CacheWrite1h: r.CacheWrite1h - a.CacheWrite1h}
-	ping = pingOf(r, r.Route, r.Thread, rest, int(r.Output-a.Output))
+	ping = pingOf(r, host, threadID, rest, int(r.Output-a.Output))
 	sweep = &accountant.Operation{
 		ID: "sweep-answer", Kind: accountant.KindSpend, Operator: SweepOperator,
-		Call: &accountant.ModelCall{Host: r.Route, Model: r.Model, Usage: accountant.CallUsage{
+		Call: &accountant.ModelCall{Host: host, Model: r.Model, Usage: accountant.CallUsage{
 			Usage:  Usage{FreshInput: a.FreshInput, CacheRead: a.CacheRead, CacheWrite: a.CacheWrite, CacheWrite1h: a.CacheWrite1h}.Accountant(),
 			Output: int(a.Output)}},
 	}

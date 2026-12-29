@@ -128,29 +128,11 @@ func CallEvent(c components.ModelCall, in LateCallIn) events.Call {
 }
 
 // ErrorClassOf maps the provider error class of a 4xx answer (providerfacts.ClassifyProviderError) to the
-// resp.error.* and call.error.* facts (events.md §6.6.2). The zero ProviderError (no 4xx, or a body that is
-// not an error document) is nil: absent, not an empty group. A number of 0 (the message did not state it) is
-// absent too.
+// resp.error.* and call.error.* facts (events.md §6.6.2), with the accountant's shared rule (events.ErrorClass):
+// nil when the class names nothing (no type, no class, no number kept), so the group is absent, not empty; a
+// number of 0 or less, or above math.MaxInt, is absent.
 func ErrorClassOf(pe providerfacts.ProviderError) *events.ErrorClassFacts {
-	if pe == (providerfacts.ProviderError{}) {
-		return nil
-	}
-	return &events.ErrorClassFacts{
-		ProviderType: pe.Type,
-		Class:        pe.Class,
-		PromptTokens: positiveInt(pe.PromptTokens),
-		MaxTokens:    positiveInt(pe.MaxTokens),
-		LimitTokens:  positiveInt(pe.Limit),
-	}
-}
-
-// positiveInt is n as an optional int: nil when n is 0 or less (unknown).
-func positiveInt(n int64) *int {
-	if n <= 0 {
-		return nil
-	}
-	v := int(n)
-	return &v
+	return events.ErrorClass(pe.Type, pe.Class, pe.PromptTokens, pe.MaxTokens, pe.Limit)
 }
 
 // RunModelCalls is every model call of a run, in report order: the calls each component made on this request
