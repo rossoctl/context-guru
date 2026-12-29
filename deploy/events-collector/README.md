@@ -197,6 +197,8 @@ pod instead of the image's node-sized defaults (context-guru#1854 item 5):
 | Setting | New value | Default | Why |
 |---|---|---|---|
 | `background_pool_size` | 4 | 16 | Sized for a multi-core bare-metal node, not a pod's CPU share. |
+| `number_of_free_entries_in_pool_to_execute_mutation` (`config.d`, `merge_tree`) | 8 | 20 | ClickHouse 25.12 refuses to start (Code 36 BAD_ARGUMENTS) when this exceeds `background_pool_size` * `background_merges_mutations_concurrency_ratio` (4 * 2 = 8 here). Set to the whole budget: a mutation (a schema upgrade, `upgrade-sql.sh`'s backfill) is rare here, so it waits for the pool to be fully free instead of taking a thread from steady-state merges. |
+| `number_of_free_entries_in_pool_to_execute_optimize_entire_partition` (`config.d`, `merge_tree`) | 8 | 25 | Same start-up check as above, for a full-partition `OPTIMIZE`. Also rare and operator-triggered here, so it gets the same whole-budget treatment. |
 | `max_threads` (`users.d`, `default` profile) | 4 | `auto(N)` | `auto(N)` reads the NODE's core count, not the pod's CPU request/limit. |
 | `max_memory_usage` (`users.d`, `default` profile) | 1 GiB | unbounded | Caps one query instead of letting it alone push the server to its pod memory limit -- the failure mode #1853 and this file both guard against. |
 

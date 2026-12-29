@@ -18,4 +18,23 @@
     <!-- Threads that merge parts, mutate, move between volumes, and similar background work.
          The default is 16, sized for a multi-core bare-metal node, not a handful of pod CPUs. -->
     <background_pool_size>4</background_pool_size>
+
+    <!-- At start, the server checks each `number_of_free_entries_in_pool_to_execute_*` setting
+         against `background_pool_size` * `background_merges_mutations_concurrency_ratio` (the
+         default ratio is 2, so the budget here is 4 * 2 = 8 free pool entries) and refuses to
+         start (Code 36 BAD_ARGUMENTS) if a setting exceeds that budget. The image's own defaults
+         (20 and 25) are sized for the 16-thread default pool and exceed 8 on this 4-thread one
+         (context-guru#1857, #1856 regression). `number_of_free_entries_in_pool_to_lower_max_size_of_merge`
+         keeps its default (8): it already equals the budget, so it does not trip this check.
+
+         Both settings below go to 8, the whole budget: a mutation (a schema upgrade's
+         ALTER TABLE, or upgrade-sql.sh's backfill DELETE/INSERT) and a full-partition OPTIMIZE
+         are rare, operator-triggered events here, not steady-state traffic. On a 4-thread pool,
+         reserving them for when EVERY entry is free keeps them from taking a thread away from
+         the continuous part-merge work this pod's insert rate needs; they still run, just only
+         between merges rather than alongside one. -->
+    <merge_tree>
+        <number_of_free_entries_in_pool_to_execute_mutation>8</number_of_free_entries_in_pool_to_execute_mutation>
+        <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>8</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+    </merge_tree>
 </clickhouse>

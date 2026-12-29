@@ -47,6 +47,7 @@ for _ in $(seq 1 120); do
 done
 [ "$comm" = "clickhouse-serv" ] && [ "$n" = "1" ] || {
   echo "ClickHouse did not finish DDL and restart in time (comm=$comm, component_mix=$n)" >&2
+  docker compose -f compose.yaml logs clickhouse >&2
   exit 1
 }
 
