@@ -248,11 +248,18 @@ func recordCacheAwareCacheTokens(sink *cheapmodel.Sink) {
 // the model call (startAsyncSummary) or before commissionSync's own synchronous call. See
 // summarize_async.go's commitAsyncSummary for why a change refuses the whole commit (#1572
 // finding 2).
+//
+// committed reports whether THIS call wrote the checkpoint — commissionSync's own caller reads it
+// directly, rather than diffing cacheAwareAsyncCommitted (a process-wide /stats counter) around
+// the call: two sessions' commitAsyncSummary calls are never serialized against each other (only
+// a session's own calls are, by commissionSync's single-flight lock on its own conv), so a diff
+// of that counter could read true for a call that itself did nothing, if an unrelated session's
+// commit landed in the same narrow window (review finding on #1878).
 func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, st store.Store,
 	span []bschemas.ChatMessage, raw string, coveredCount int, reserved bool,
-	before store.EraseSnapshot, hasGen bool, callID string) {
+	before store.EraseSnapshot, hasGen bool, callID string) (committed bool) {
 	if !eraseStillSafe(st, before, hasGen) {
-		return
+		return false
 	}
 	// The reply is UNTRUSTED. The whole trajectory reached the summarizer, so planted text in any
 	// tool output had a long run at it — strip forged expand markers (both spellings), the summary
@@ -262,22 +269,25 @@ func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, 
 	if mode == markerFull {
 		spanJSON, err := json.Marshal(span)
 		if err != nil {
-			return
+			return false
 		}
 		key = hashKey(string(spanJSON))
 		if !store.PutStash(st, key, spanJSON) {
 			atomic.AddInt64(&cacheAwareRefusedStash, 1)
-			return
+			return false
 		}
 	}
 	summaryText := cacheAwareSummaryWrapper(summary, key, mode)
-	if b, err := json.Marshal(sumCheckpoint{
+	b, err := json.Marshal(sumCheckpoint{
 		SummaryMsg: summaryText, CoveredCount: coveredCount,
 		CoveredHash: spanHash(span), Key: key, Reserved: reserved, CallID: callID,
-	}); err == nil {
-		st.Put(sumKey(conv), b)
-		atomic.AddInt64(&cacheAwareAsyncCommitted, 1)
+	})
+	if err != nil {
+		return false
 	}
+	st.Put(sumKey(conv), b)
+	atomic.AddInt64(&cacheAwareAsyncCommitted, 1)
+	return true
 }
 
 // clearCheckpointCall removes callID from conv's checkpoint, when the checkpoint still names it. Every other
@@ -452,9 +462,7 @@ func (s *CacheAwareSummarizer) commissionSync(c *components.Ctx, call summaryCal
 		logging.From(c.Ctx).Warn("cg.cache_aware_summarizer.summary_truncated", "session", session)
 		return res
 	}
-	committedBefore := atomic.LoadInt64(&cacheAwareAsyncCommitted)
-	s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen, callID)
-	res.Committed = atomic.LoadInt64(&cacheAwareAsyncCommitted) != committedBefore
+	res.Committed = s.commitAsyncSummary(mode, conv, st, span, out, coveredCount, reserved, before, hasGen, callID)
 	if res.Committed {
 		res.CallID = callID
 	}
