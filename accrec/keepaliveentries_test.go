@@ -191,8 +191,8 @@ func TestKeepAliveEntriesAsCarriesItsOwnHostAndThread(t *testing.T) {
 		t.Fatalf("sweep %+v, want Call.Host %q", s, ownHost)
 	}
 	// r.Route and r.Thread, the report's own identity, must not leak in.
-	if p.Host == r.Route || s.Call.Host == r.Route {
-		t.Error("ping or sweep carries the report's own host, not the given one")
+	if p.Host == r.Route || s.Call.Host == r.Route || p.ThreadID == r.Thread {
+		t.Error("ping or sweep carries the report's own host or thread, not the given one")
 	}
 }
 
