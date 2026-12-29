@@ -8,9 +8,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
+	"github.com/rossoctl/context-guru/providerusage"
 )
 
 // Usage tracks cumulative token usage of the cheap (config-source) model across
@@ -279,6 +282,24 @@ func SinkFrom(ctx context.Context) *Sink {
 	}
 	s, _ := ctx.Value(sinkKey{}).(*Sink)
 	return s
+}
+
+// usageFromBody reads the provider's `usage` block out of a raw response body and reports
+// whether a USABLE usage object was there. Every cheapmodel call site must read this BEFORE it
+// tries to decode the rest of the body: the provider bills on `usage` alone, so a reply whose
+// `content` (or `output`, or `choices`) cannot be decoded — a malformed block, an unexpected type
+// — still cost real tokens, and the client must not lose them just because decoding the reply
+// text failed afterward (#1880).
+//
+// gjson resolves the "usage" path by scanning for that key directly; it does not require the
+// REST of the document to be well-formed JSON. So a body truncated right after a complete
+// `usage` object still yields it here (the provider billed before the truncation happened),
+// while a non-JSON body (no "usage" key gjson can resolve, e.g. an HTML error page that merely
+// contains the word "usage") or a malformed `usage` value (a string, null, or an empty object)
+// reports ok=false — exactly what providerusage.Parse and providerusage.Present already check,
+// so this is a thin, named wrapper rather than new logic.
+func usageFromBody(respBody []byte) (providerusage.Tiers, bool) {
+	return providerusage.Parse(gjson.GetBytes(respBody, "usage"))
 }
 
 // recordUsageCache adds one call's token usage to the process totals and to the calling
