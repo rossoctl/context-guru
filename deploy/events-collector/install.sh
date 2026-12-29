@@ -312,7 +312,7 @@ create_collector_account() {
   printf '%s' "CREATE USER IF NOT EXISTS events_collector IDENTIFIED WITH sha256_password BY '$pw'" \
     | $OCI exec -i ec-clickhouse clickhouse-client
   $OCI exec ec-clickhouse clickhouse-client --query "GRANT INSERT ON default.otel_logs TO events_collector"
-  # SELECT too, not INSERT-only: each of the 4 materialized views (002-005) pushes by running its
+  # SELECT too, not INSERT-only: each materialized view in 002-005 (6 today) pushes by running its
   # own SELECT against the just-inserted block, AS THE INSERTING USER -- confirmed live (the
   # collector's own INSERT failed with "Not enough privileges ... SELECT(...) ON default.otel_logs"
   # until this was added). Still no SELECT anywhere else: not on the typed tables, not on the
@@ -580,7 +580,7 @@ cmd_status() {
   say "ClickHouse"
   if $OCI exec ec-clickhouse clickhouse-client --query 'SELECT 1' >/dev/null 2>&1; then
     ok "answers queries"
-    for t in otel_logs request_events ping_events signal_events stats_events; do
+    for t in otel_logs request_events ping_events signal_events stats_events call_events; do
       local n
       n=$($OCI exec ec-clickhouse clickhouse-client --query "SELECT count() FROM $t" 2>/dev/null) || { no "table $t is missing"; continue; }
       ok "$t: $n row(s)"
