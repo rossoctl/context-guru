@@ -137,9 +137,10 @@ func TestBuildPingErrorKind(t *testing.T) {
 		{"429 rate limited", components.KeepAliveReport{Pings: 1, Status: 429}, "rate_limited"},
 		{"529 overloaded", components.KeepAliveReport{Pings: 1, Status: 529}, "overloaded"},
 		{"503 upstream error", components.KeepAliveReport{Pings: 1, Status: 503}, "upstream_error"},
-		{"3xx not failed", components.KeepAliveReport{Pings: 1, Status: 304}, ""},
+		{"3xx failed, no error_kind", components.KeepAliveReport{Pings: 1, Status: 304}, ""},
 		{"200 sent", components.KeepAliveReport{Pings: 1, Status: 200}, ""},
 		{"refused", components.KeepAliveReport{Pings: 1, RefuseReason: "cost_ceiling", Status: 200}, ""},
+		{"timed out with a status: timeout wins", components.KeepAliveReport{Pings: 1, TimedOut: true, Status: 429}, "upstream_timeout"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
