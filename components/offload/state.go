@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/components"
@@ -528,6 +529,32 @@ type sumCheckpoint struct {
 	// splices it can name that call (components.Report.AppliedCall). "" for summarize's own checkpoints and for
 	// a checkpoint written before this field existed.
 	CallID string `json:"call,omitempty"`
+	// ReserveTokens is schema.TextTokens(SummaryMsg) measured at commit time, when Reserved is
+	// true — 0 for every non-reserve checkpoint and for one written before this field existed.
+	// Feeds cg.summary.reserve_written/.reserve_used (events.md §6.9.1, context-guru#1910): a
+	// later turn that finds a Reserved checkpoint reports this as reserve_written, and again as
+	// reserve_used on the turn that graduates it.
+	ReserveTokens int `json:"rtok,omitempty"`
+	// ReserveCommittedAtUnix is time.Now().Unix() at the moment this reserve was committed, 0 for
+	// every non-reserve checkpoint and for one written before this field existed. Feeds
+	// cg.summary.reserve_age_s — see reserveAgeS, which turns 0 into "no age", never a 0 or
+	// epoch-based age (back-compat for a checkpoint persisted before this field existed).
+	ReserveCommittedAtUnix int64 `json:"rcau,omitempty"`
+}
+
+// reserveAgeS returns cp's reserve age in seconds as of now, for cg.summary.reserve_age_s. ok is
+// false when cp carries no commit time (not a reserve, or a checkpoint written before
+// ReserveCommittedAtUnix existed) — the caller must then leave reserve_age_s absent, never report
+// a 0 or epoch-based age.
+func (cp sumCheckpoint) reserveAgeS(now time.Time) (age int, ok bool) {
+	if cp.ReserveCommittedAtUnix <= 0 {
+		return 0, false
+	}
+	age = int(now.Unix() - cp.ReserveCommittedAtUnix)
+	if age < 0 {
+		age = 0
+	}
+	return age, true
 }
 
 func sumKey(conv string) string { return store.SumPrefix + conv }

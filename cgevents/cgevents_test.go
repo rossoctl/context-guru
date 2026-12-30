@@ -377,3 +377,78 @@ func TestNamesDeclaresTheCallReasons(t *testing.T) {
 		}
 	}
 }
+
+func intp(n int) *int { return &n }
+
+// TestSummaryFactsForNilWhenSummarizerDidNotRun: the component is absent from cg.components
+// entirely, so cg.summary.* must not apply (context-guru#1910).
+func TestSummaryFactsForNilWhenSummarizerDidNotRun(t *testing.T) {
+	comps := []components.Report{{Component: "extract_llm"}}
+	if sf := cgevents.SummaryFactsFor(comps); sf != nil {
+		t.Errorf("SummaryFactsFor = %+v, want nil: the summarizer did not run this request", sf)
+	}
+}
+
+// TestSummaryFactsForNilWhenGateNeverEvaluated: the component ran (it is in cg.components) but
+// never reached its own size gate this turn (a reuse, or a decline before the gate) -- GateBasis
+// stays "", and GateBasis/GateTokens are required whenever cg.summary.* is present at all, so the
+// whole group must be absent rather than filled with zeros.
+func TestSummaryFactsForNilWhenGateNeverEvaluated(t *testing.T) {
+	comps := []components.Report{{Component: "cache_aware_summarizer", Skipped: true}}
+	if sf := cgevents.SummaryFactsFor(comps); sf != nil {
+		t.Errorf("SummaryFactsFor = %+v, want nil: the gate was never evaluated this turn", sf)
+	}
+}
+
+// TestSummaryFactsForFillsGateBasisAndTokens covers cg.summary.gate_basis/.gate_tokens.
+func TestSummaryFactsForFillsGateBasisAndTokens(t *testing.T) {
+	comps := []components.Report{{
+		Component: "cache_aware_summarizer", SummaryGateBasis: "thread", SummaryGateTokens: 123456,
+	}}
+	sf := cgevents.SummaryFactsFor(comps)
+	if sf == nil {
+		t.Fatal("SummaryFactsFor returned nil, want a real SummaryFacts")
+	}
+	if sf.GateBasis != "thread" || sf.GateTokens != 123456 {
+		t.Errorf("GateBasis=%q GateTokens=%d, want thread/123456", sf.GateBasis, sf.GateTokens)
+	}
+	if sf.ReserveWritten != nil || sf.ReserveUsed != nil || sf.ReserveAgeS != nil {
+		t.Errorf("reserve fields = %+v, want all nil: no reserve applies", sf)
+	}
+}
+
+// TestSummaryFactsForFillsReserveWritten covers cg.summary.reserve_written.
+func TestSummaryFactsForFillsReserveWritten(t *testing.T) {
+	comps := []components.Report{{
+		Component: "cache_aware_summarizer", SummaryGateBasis: "thread", SummaryGateTokens: 1000,
+		SummaryReserveWritten: intp(250),
+	}}
+	sf := cgevents.SummaryFactsFor(comps)
+	if sf == nil || sf.ReserveWritten == nil || *sf.ReserveWritten != 250 {
+		t.Errorf("SummaryFactsFor = %+v, want ReserveWritten=250", sf)
+	}
+}
+
+// TestSummaryFactsForFillsReserveUsed covers cg.summary.reserve_used.
+func TestSummaryFactsForFillsReserveUsed(t *testing.T) {
+	comps := []components.Report{{
+		Component: "cache_aware_summarizer", SummaryGateBasis: "thread", SummaryGateTokens: 1000,
+		SummaryReserveWritten: intp(250), SummaryReserveUsed: intp(250),
+	}}
+	sf := cgevents.SummaryFactsFor(comps)
+	if sf == nil || sf.ReserveUsed == nil || *sf.ReserveUsed != 250 {
+		t.Errorf("SummaryFactsFor = %+v, want ReserveUsed=250", sf)
+	}
+}
+
+// TestSummaryFactsForFillsReserveAgeS covers cg.summary.reserve_age_s.
+func TestSummaryFactsForFillsReserveAgeS(t *testing.T) {
+	comps := []components.Report{{
+		Component: "cache_aware_summarizer", SummaryGateBasis: "thread", SummaryGateTokens: 1000,
+		SummaryReserveWritten: intp(250), SummaryReserveAgeS: intp(42),
+	}}
+	sf := cgevents.SummaryFactsFor(comps)
+	if sf == nil || sf.ReserveAgeS == nil || *sf.ReserveAgeS != 42 {
+		t.Errorf("SummaryFactsFor = %+v, want ReserveAgeS=42", sf)
+	}
+}
