@@ -9,6 +9,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
@@ -254,29 +256,45 @@ func (im *InferenceMetrics) observePing(ctx context.Context, e *dash.Event, mode
 		}
 	}
 	if e.PluginOperator != "" {
-		im.observePlugin(ctx, e, model)
+		im.observePlugin(ctx, model, e.PluginOperator, e.PluginUsage, e.PluginCostUSD, e.PluginEstimatedCostUSD)
 	}
 }
 
-// observePlugin books a host's own context-operator spend that a keep-alive carried (today only a split
-// keep-alive's sweep share, e.PluginOperator == accrec.SweepOperator, #1888 / cortex#2629). Attributes
-// match the Cortex counterpart's (cortex#2629) exactly, so the two hosts push the same series: "model",
-// "tier" on the token counter, plus "operator" on every instrument. No unit: a Prometheus remote-write
-// series name must stay the same in both hosts, and a unit would change it.
-func (im *InferenceMetrics) observePlugin(ctx context.Context, e *dash.Event, model string) {
-	op := attribute.String("operator", e.PluginOperator)
+// observePlugin books one host-own context-operator spend to llm.plugin.*: today a split keep-alive's
+// sweep share (observePing, e.PluginOperator == accrec.SweepOperator, #1888 / cortex#2629) and every
+// other context operator's own model call (ObserveOperatorSpend, accrec.CallOperatorSpends, #1894 /
+// cortex#2635) share this one path, so neither needs its own metric. Attributes match the Cortex
+// counterpart's (cortex#2629) exactly, so the two hosts push the same series: "model", "tier" on the
+// token counter, plus "operator" on every instrument. No unit: a Prometheus remote-write series name
+// must stay the same in both hosts, and a unit would change it.
+func (im *InferenceMetrics) observePlugin(ctx context.Context, model, operator string, usage accountant.CallUsage, costUSD, estimatedCostUSD float64) {
+	op := attribute.String("operator", operator)
 	tier := func(name string) metric.AddOption {
 		return metric.WithAttributes(attribute.String("model", model), attribute.String("tier", name), op)
 	}
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.Input), tier("input"))
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.CacheRead), tier("cache_read"))
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.CacheWrite-e.PluginUsage.CacheWrite1h), tier("cache_write_5m"))
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.CacheWrite1h), tier("cache_write_1h"))
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.Output), tier("output"))
-	if e.PluginCostUSD > 0 {
+	im.pluginTokens.Add(ctx, int64(usage.Input), tier("input"))
+	im.pluginTokens.Add(ctx, int64(usage.CacheRead), tier("cache_read"))
+	im.pluginTokens.Add(ctx, int64(usage.CacheWrite-usage.CacheWrite1h), tier("cache_write_5m"))
+	im.pluginTokens.Add(ctx, int64(usage.CacheWrite1h), tier("cache_write_1h"))
+	im.pluginTokens.Add(ctx, int64(usage.Output), tier("output"))
+	if costUSD > 0 {
 		attrs := metric.WithAttributes(attribute.String("model", model), op)
-		im.pluginCost.Add(ctx, e.PluginCostUSD, attrs)
-		im.pluginEstimatedCost.Add(ctx, e.PluginEstimatedCostUSD, attrs)
+		im.pluginCost.Add(ctx, costUSD, attrs)
+		im.pluginEstimatedCost.Add(ctx, estimatedCostUSD, attrs)
+	}
+}
+
+// ObserveOperatorSpend books every context operator's own model-call spend a request's ledger priced
+// (accrec.CallOperatorSpends), beyond a keep-alive's sweep share, which observePing already books
+// (#1888): the two never overlap, since a keep-alive's calls never reach a request's own ops (#1894,
+// cortex#2635). A panic costs the metric only: the caller recovers it, as every other Observe* does.
+func (im *InferenceMetrics) ObserveOperatorSpend(spends []accrec.OperatorSpend) {
+	if im == nil {
+		return
+	}
+	ctx := context.Background()
+	for _, s := range spends {
+		im.observePlugin(ctx, label(s.Model), s.Operator, s.Usage, s.CostUSD, s.EstimatedCostUSD)
 	}
 }
 

@@ -448,6 +448,54 @@ func TestPlainKeepAliveStillBooksTheWholeCall(t *testing.T) {
 	}
 }
 
+// TestObserveOperatorSpendBooksEachOperatorToPlugin checks ObserveOperatorSpend (context-guru#1894,
+// cortex#2635): every accrec.OperatorSpend reaches llm.plugin.*, tagged by its own operator and its
+// own model, and never llm.inference.*.
+func TestObserveOperatorSpendBooksEachOperatorToPlugin(t *testing.T) {
+	im, r := newInference(t)
+	im.ObserveOperatorSpend([]accrec.OperatorSpend{
+		{Operator: "context-guru.summarize", Model: "aws/claude-sonnet-5",
+			CostUSD: 0.01, EstimatedCostUSD: 0.002,
+			Usage: accountant.CallUsage{Usage: accountant.Usage{Input: 1000, CacheRead: 500}, Output: 100}},
+		{Operator: "context-guru.extract", Model: "openai/gpt-4",
+			CostUSD: 0.02, EstimatedCostUSD: 0,
+			Usage: accountant.CallUsage{Usage: accountant.Usage{Input: 2000}, Output: 200}},
+	})
+	all := collectAll(t, r)
+
+	byOp := floatByLabel(all["llm.plugin.cost.usd"], "operator")
+	if got := byOp["context-guru.summarize"]; got < 0.0099 || got > 0.0101 {
+		t.Errorf("summarize plugin cost = %v, want 0.01", got)
+	}
+	if got := byOp["context-guru.extract"]; got < 0.0199 || got > 0.0201 {
+		t.Errorf("extract plugin cost = %v, want 0.02", got)
+	}
+	if got := sumFloat(all["llm.plugin.estimated_cost.usd"]); got < 0.0019 || got > 0.0021 {
+		t.Errorf("plugin estimated cost = %v, want 0.002", got)
+	}
+	tiers := intByLabel(all["llm.plugin.tokens"], "tier")
+	if tiers["input"] != 3000 || tiers["cache_read"] != 500 || tiers["output"] != 300 {
+		t.Errorf("plugin tokens by tier = %v, want input 3000, cache_read 500, output 300", tiers)
+	}
+	for _, name := range []string{"llm.inference.requests", "llm.inference.tokens", "llm.inference.cost.usd"} {
+		if _, has := all[name]; has {
+			t.Errorf("operator spend reached %s: it is not the agent's own call", name)
+		}
+	}
+}
+
+// TestObserveOperatorSpendNoSpendsBooksNothing checks the empty case: no panic, no data points.
+func TestObserveOperatorSpendNoSpendsBooksNothing(t *testing.T) {
+	im, r := newInference(t)
+	im.ObserveOperatorSpend(nil)
+	all := collectAll(t, r)
+	for _, name := range []string{"llm.plugin.tokens", "llm.plugin.cost.usd", "llm.plugin.estimated_cost.usd"} {
+		if _, has := all[name]; has {
+			t.Errorf("no operator spends, but %s has a point", name)
+		}
+	}
+}
+
 func healthEvent(rows ...dash.CompRow) *dash.Event {
 	e := goodEvent()
 	e.Components = rows
