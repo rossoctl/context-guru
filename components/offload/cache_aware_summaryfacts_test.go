@@ -40,27 +40,34 @@ func TestCacheAwareBooksGateBasisAndTokens(t *testing.T) {
 }
 
 // TestCacheAwareGateBasisEmptyWhenGateNeverEvaluated covers the nil-when-not-evaluated side: a
-// side request bypasses the size gate entirely (no commission, see sideRequest), so
-// SummaryGateBasis must stay "" rather than report a comparison the component never made.
+// transcript too short for keep_last_turns declines with "summary_span_empty" before the
+// component even computes a span to reuse or summarize, so SummaryGateBasis must stay "" rather
+// than report a comparison the component never made.
+//
+// A side request (ThreadInherits && !DeclaresTools) is NOT this case: it still reaches tryReuse
+// unconditionally (Offload's own comment on why reuse is unconditional on the trigger), which is
+// exactly the turn SummaryReserveUsed needs the gate facts booked on too (round-1 review of
+// context-guru#1910) — so a side request DOES get SummaryGateBasis/.Tokens now, same as any
+// other turn that reaches a real span.
 func TestCacheAwareGateBasisEmptyWhenGateNeverEvaluated(t *testing.T) {
 	s := newCacheAware(t, "keep_last_turns: 1\nmin_tokens: 10\ninstruction_role: user\n"+
 		"trigger:\n  min_request_frac: 0\n  cache_state: any\n")
 	st := store.NewMemory(store.Options{MaxEntries: 400})
 
-	msgs := caTranscript(3)
+	// A single message: keep_last_turns: 1 leaves nothing to summarize (end <= start), so
+	// Offload declines with "summary_span_empty" before computing phase or calling tryReuse.
+	msgs := caTranscript(0)
 	turn := &bschemas.BifrostChatRequest{Input: append([]bschemas.ChatMessage(nil), msgs...)}
 	ctx := caGatedCtx("ca-facts-no-gate", st, "warm", 0, false, 5000)
-	// A side request: starts a new thread that continues another thread's prefix and declares no
-	// tools (sideRequest's own definition) -- it may splice a parent's checkpoint but never pays
-	// for a summary, so it never reaches the size gate at all.
-	ctx.ThreadInherits = true
-	ctx.DeclaresTools = false
 	var rep components.Report
 	if _, err := s.Offload(turn, &rep, ctx); err != nil {
 		t.Fatalf("Offload must fail open: %v", err)
 	}
+	if rep.Gates["summary_span_empty"] == 0 {
+		t.Fatalf("precondition: want a summary_span_empty decline (gates: %v)", rep.Gates)
+	}
 	if rep.SummaryGateBasis != "" {
-		t.Errorf("SummaryGateBasis = %q, want \"\": a side request never reaches the size gate", rep.SummaryGateBasis)
+		t.Errorf("SummaryGateBasis = %q, want \"\": an empty span never reaches a real span to gate", rep.SummaryGateBasis)
 	}
 }
 
@@ -149,8 +156,9 @@ func TestCacheAwareReserveUsedOnAColdTurn(t *testing.T) {
 
 // TestCacheAwareReserveAgeNilForACheckpointWithNoCommitTime is the back-compat case:
 // sumCheckpoint.ReserveCommittedAtUnix did not exist before this change, so a checkpoint
-// persisted by an older build decodes it as 0. reserveAgeS (and therefore
-// SummaryReserveAgeS) must report nil, never a 0 or epoch-based age.
+// persisted by an older build decodes it as 0. Both SummaryReserveAgeS and SummaryReserveWritten
+// must report nil then, never a 0 or epoch-based value: ReserveTokens == 0 on such a checkpoint
+// is an unmeasured placeholder, not a real reserve of size 0 (round-1 review finding).
 func TestCacheAwareReserveAgeNilForACheckpointWithNoCommitTime(t *testing.T) {
 	s := newCacheAware(t, "keep_last_turns: 1\nmin_tokens: 10\nresummarize_tokens: 50\ninstruction_role: user\n"+
 		"trigger:\n  min_request_frac: 0\n  cache_state: pre_expiry\n")
@@ -176,7 +184,8 @@ func TestCacheAwareReserveAgeNilForACheckpointWithNoCommitTime(t *testing.T) {
 	if rep.SummaryReserveAgeS != nil {
 		t.Errorf("SummaryReserveAgeS = %v, want nil: the checkpoint carries no commit time", *rep.SummaryReserveAgeS)
 	}
-	if rep.SummaryReserveWritten == nil || *rep.SummaryReserveWritten != 0 {
-		t.Errorf("SummaryReserveWritten = %v, want 0 (ReserveTokens defaults to 0 for an old checkpoint)", rep.SummaryReserveWritten)
+	if rep.SummaryReserveWritten != nil {
+		t.Errorf("SummaryReserveWritten = %v, want nil: the checkpoint carries no commit time, "+
+			"so its ReserveTokens is an unmeasured placeholder, not a real size", *rep.SummaryReserveWritten)
 	}
 }

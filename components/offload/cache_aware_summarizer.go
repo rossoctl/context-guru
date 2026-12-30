@@ -689,6 +689,24 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 		end = trimmed
 	}
 
+	// cg.summary.gate_basis/.gate_tokens (docs/events/events.md §6.9.1, context-guru#1910): the
+	// billed input the size gate (Trigger.Fires, below) reads, and which ruler it reads it on.
+	// Booked HERE, before tryReuse, on every turn that reaches a real span — including one that
+	// reuses or graduates a checkpoint and returns before Trigger.Fires ever runs below — because
+	// a graduating turn is exactly the turn whose SummaryReserveUsed (tryReuse's own reserve
+	// gating) needs this group present: cgevents.SummaryFactsFor drops the whole cg.summary.*
+	// group when GateBasis == "", and gate_basis/gate_tokens are required whenever the group is
+	// present at all (accountant's own emitter has no optional form for them). Side_request and
+	// the three empty-span declines above still return before this line, so they book neither —
+	// client_compaction (below) does not return, so it DOES reach this booking.
+	//
+	// Fires always reads c.PrevBilledInputThread, the request's OWN thread (see Fires' and
+	// FracResolvable's own doc comments, #1183), never the session's last figure, so basis is
+	// always "thread" today — booked from the same figure Fires itself reads, not a hardcoded
+	// literal, so a future second ruler there would be reflected here too.
+	rep.SummaryGateBasis = "thread"
+	rep.SummaryGateTokens = c.PrevBilledInputThread
+
 	// Computed HERE, before tryReuse, because tryReuse itself now needs it: a checkpoint
 	// commissioned under cache_state: pre_expiry is held IN RESERVE (see sumCheckpoint.Reserved)
 	// until a turn whose phase is Cold or Unknown graduates it — see cacheAwareApplyPhase and the
@@ -773,13 +791,7 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// a candidate worth keeping (fill is there, the component is just waiting for the right cache
 	// phase to spend on it), so it falls through to the resource checks and the keep-alive
 	// registration before declining.
-	// cg.summary.gate_basis/.gate_tokens (docs/events/events.md §6.9.1, context-guru#1910): what
-	// Trigger.Fires compares below. Fires always reads c.PrevBilledInputThread, the request's OWN
-	// thread (see Fires' and FracResolvable's own doc comments, #1183), never the session's last
-	// figure, so basis is always "thread" today — booked from the same figure Fires itself reads,
-	// not a hardcoded literal, so a future second ruler there would be reflected here too.
-	rep.SummaryGateBasis = "thread"
-	rep.SummaryGateTokens = c.PrevBilledInputThread
+	// gate_basis/gate_tokens are already booked above, before tryReuse — see that comment for why.
 	sized := s.trigger.Fires(req, c)
 	if !sized {
 		rep.Gate("below_request_trigger")
@@ -1183,9 +1195,15 @@ func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, rep *components.Repor
 	// switched to `any` is deliberately ignored (`any` has no reserve concept, so an existing
 	// checkpoint is live the moment it is found, exactly as it always was for that mode).
 	if cp.Reserved && s.trigger.CacheState == components.CacheStatePreExpiry {
-		written := cp.ReserveTokens
-		rep.SummaryReserveWritten = &written
-		if age, ok := cp.reserveAgeS(time.Now()); ok {
+		// age, ok together gate BOTH ReserveWritten and ReserveAgeS, not just the age: a
+		// checkpoint with no commit time (ok false — see reserveAgeS) is one a build before this
+		// change wrote, and its ReserveTokens is an unmeasured zero, not a real size. Reporting 0
+		// there would read as a measured reserve of size 0, which is not what it means; nil is
+		// honest for both fields on the same checkpoint, the same way it already is for age alone.
+		age, ok := cp.reserveAgeS(time.Now())
+		if ok {
+			written := cp.ReserveTokens
+			rep.SummaryReserveWritten = &written
 			rep.SummaryReserveAgeS = &age
 		}
 		if !cacheAwareApplyPhase(phase) {
@@ -1209,8 +1227,10 @@ func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, rep *components.Repor
 				c.Store.Put(cp.Key, b)
 			}
 		}
-		used := cp.ReserveTokens
-		rep.SummaryReserveUsed = &used
+		if ok {
+			used := cp.ReserveTokens
+			rep.SummaryReserveUsed = &used
+		}
 		spliced := s.splice(msgs, headCount, boundary, cp.SummaryMsg)
 		if cp.Key != "" {
 			return spliced, []string{cp.Key}, true, false, cp.CallID

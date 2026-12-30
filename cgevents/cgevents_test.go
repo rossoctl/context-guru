@@ -1,9 +1,11 @@
 package cgevents_test
 
 import (
+	"context"
 	"regexp"
 	"testing"
 
+	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
@@ -11,6 +13,8 @@ import (
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/keepalive"
+	"github.com/rossoctl/context-guru/schema"
+	"github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/tooldefer"
 )
 
@@ -450,5 +454,77 @@ func TestSummaryFactsForFillsReserveAgeS(t *testing.T) {
 	sf := cgevents.SummaryFactsFor(comps)
 	if sf == nil || sf.ReserveAgeS == nil || *sf.ReserveAgeS != 42 {
 		t.Errorf("SummaryFactsFor = %+v, want ReserveAgeS=42", sf)
+	}
+}
+
+func cgeMsg(role bschemas.ChatMessageRole, text string) bschemas.ChatMessage {
+	m := bschemas.ChatMessage{Role: role}
+	schema.SetMessageText(&m, text)
+	return m
+}
+
+// TestSummaryFactsForEndToEndOnAColdGraduateTurn is the round-1 review's missing seam: a real
+// cold turn through cache_aware_summarizer.Offload that graduates a pre_expiry reserve, then
+// cgevents.SummaryFactsFor on the SAME Report it produced. Round 1 found that SummaryReserveUsed
+// (booked only on this exact turn) was always paired with SummaryGateBasis == "" -- because the
+// gate booking sat AFTER the tryReuse call that returns early on this turn -- so
+// SummaryFactsFor dropped the whole group on the one turn reserve_used could ever appear on. The
+// fix moved the gate booking above tryReuse; this test exercises the real path end to end rather
+// than a synthetic Report, so a future regression on this seam fails here.
+func TestSummaryFactsForEndToEndOnAColdGraduateTurn(t *testing.T) {
+	comp, err := components.New("cache_aware_summarizer",
+		[]byte("keep_last_turns: 1\nmin_tokens: 10\ninstruction_role: user\n"+
+			"trigger:\n  min_request_frac: 0\n  cache_state: pre_expiry\n"))
+	if err != nil {
+		t.Fatalf("components.New: %v", err)
+	}
+	s, ok := comp.(*offload.CacheAwareSummarizer)
+	if !ok {
+		t.Fatalf("got %T, want *offload.CacheAwareSummarizer", comp)
+	}
+
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	session := "cge-e2e-cold"
+	msgs := []bschemas.ChatMessage{
+		cgeMsg(bschemas.ChatMessageRoleUser, "start the task"),     // head (keepFirst: 1)
+		cgeMsg(bschemas.ChatMessageRoleAssistant, "working on it"), // covered
+		cgeMsg(bschemas.ChatMessageRoleUser, "continue"),           // covered
+		cgeMsg(bschemas.ChatMessageRoleAssistant, "done for now"),  // kept (keepLast: 1)
+	}
+	covered := msgs[1:3]
+	summaryText := "<summary>explored the handler, 3 tests fail.</summary>"
+	// Seed a reserve directly (SeedReservedCheckpointForTest's own purpose: a session with "a
+	// pre_expiry reserve with a tail of known size" without driving a real model call through
+	// Offload) rather than commissioning one, so this test needs no fake model.
+	offload.SeedReservedCheckpointForTest(session, st, covered, summaryText)
+
+	ctx := &components.Ctx{
+		Ctx: context.Background(), Session: session, Store: st, MaxCachedIdx: -1,
+		ColdCache: true, // phase: Cold, which graduates a pre_expiry reserve
+	}
+	req := &bschemas.BifrostChatRequest{Input: append([]bschemas.ChatMessage(nil), msgs...)}
+	// Component is normally stamped by the pipeline that calls Offload, not by the component
+	// itself (comp.Name() names it); this test calls Offload directly, so it stamps the Report
+	// the same way, or SummaryFactsFor's own filter by name would never match it.
+	rep := components.Report{Component: comp.Name()}
+	if _, err := s.Offload(req, &rep, ctx); err != nil {
+		t.Fatalf("Offload must fail open: %v", err)
+	}
+	if len(req.Input) == len(msgs) {
+		t.Fatalf("precondition: the cold turn did not splice the reserve (gates: %v, events: %v)", rep.Gates, rep.Events)
+	}
+
+	sf := cgevents.SummaryFactsFor([]components.Report{rep})
+	if sf == nil {
+		t.Fatalf("SummaryFactsFor = nil, want a real SummaryFacts (Report: %+v)", rep)
+	}
+	if sf.GateBasis != "thread" {
+		t.Errorf("GateBasis = %q, want thread", sf.GateBasis)
+	}
+	if sf.ReserveWritten == nil {
+		t.Error("ReserveWritten is nil, want the reserve's size")
+	}
+	if sf.ReserveUsed == nil {
+		t.Error("ReserveUsed is nil, want the reserve's size: this turn graduated it")
 	}
 }
