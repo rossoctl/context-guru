@@ -11,7 +11,9 @@ import (
 )
 
 // PingFields builds the events.PingHostFields of a keeper report: the ping kind, outcome, index,
-// status, latency and cost (docs/accountant/events-integration-plan.md, Sub-plan C3). BuildPing
+// status, error_kind, latency and cost (docs/accountant/events-integration-plan.md, Sub-plan C3).
+// It sets cg.ping.error_kind (and so call.error_kind on a converted ping) by the same rule as
+// resp.error_kind: events.ErrorKind(status, failure). BuildPing
 // calls this for the context-guru proxy's own report. A host whose Ping.Ping or Window differs
 // from BuildPing's (Cortex's pingEmitter, core/plugins/contextguru/ping.go, builds its own
 // accountant.Ping because its thread and upstream come from its own accounting, not the report)
@@ -55,6 +57,13 @@ func PingFields(r components.KeepAliveReport) events.PingHostFields {
 	if r.Status != 0 {
 		status := r.Status
 		fields.Status = &status
+	}
+	if outcome == "failed" {
+		f := events.FailureNone
+		if r.TimedOut {
+			f = events.FailureUpstreamTimeout
+		}
+		fields.ErrorKind = events.ErrorKind(r.Status, f)
 	}
 	if r.DurationMs != 0 {
 		latency := int(r.DurationMs)

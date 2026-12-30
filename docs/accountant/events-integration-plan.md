@@ -271,6 +271,15 @@ below but not started):
       `Price` each site already prices from. `accrec.PingFields` maps it exactly as
       `BuildCostFacts` maps `cost.currency`: `"usd"` only when `strings.EqualFold(Currency,
       modelinfo.USD)`, else `"other"`.
+- [x] **C12 — `accountant.ping`'s `cg.ping.error_kind` on a failed or timed-out ping**
+      (rossoctl/context-guru#1891). C3 set `outcome: "failed"` for a timed-out or non-2xx ping,
+      but never filled `error_kind`, so a converted ping's `call.error_kind` stayed absent too.
+      `accrec.PingFields` now sets it by the same rule `resp.error_kind` already uses:
+      `events.ErrorKind(r.Status, f)`, with `f` set to `events.FailureUpstreamTimeout` when
+      `r.TimedOut`, else `events.FailureNone` (so the result follows `r.Status` alone). A fast
+      transport failure (refused, DNS, TLS) still has no ping report to fill, because no
+      `KeepAliveEmitter.KeepAlivePing` call site sends one for that case; passing the real
+      transport cause through `events.FailureOf` is left open (see the PR).
 
 ## Sub-plan C, remaining — a closer look at what is left
 
