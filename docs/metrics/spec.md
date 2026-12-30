@@ -326,6 +326,7 @@ Labels in this section:
 |---|---|---|
 | `model` | As in 5.1 | The model whose cache the ping kept warm. |
 | `outcome` | `ok`, `failed`, `timeout`, `skipped` | `ok`: the ping succeeded. `failed`: the provider returned an error. `timeout`: no answer in time; the ping ran to the keeper's 60 s timeout (#754). `skipped`: the proxy chose not to ping, for example because a sibling thread kept the cache warm. |
+| `operator` | `context-guru.extract_llm_sweep` today | On the `llm_plugin_*` series only (below): which context operator the spend belongs to. A central collector's attribute filter must keep it. |
 
 
 | Metric | Type | Unit | Labels | Meaning |
@@ -351,6 +352,10 @@ Net keep-alive value is `rescue_usd - cost_usd`.
 - The two keep-alive counters plus `llm_plugin_cost_usd_total` for the same ping add up to the whole provider call.
 - A plain keep-alive (no sweep) pushes exactly what it pushed before this change: the whole call on `llm_keepalive_cost_usd_total`, nothing on `llm_plugin_*`.
 - Only the sweep pushes to `llm_plugin_*` today. A host's other context-operator spend (compaction calls, summaries) does not push there yet.
+
+The OTel instrument names are `llm.plugin.tokens`, `llm.plugin.cost.usd` and `llm.plugin.estimated_cost.usd`, this repo's own dotted style for a USD counter (as `llm.inference.cost.usd` and `llm.keepalive.cost.usd` already are). Cortex's counterpart (cortex#2629) names its two cost instruments `llm.plugin.cost_usd` and `llm.plugin.estimated_cost_usd` instead, its own style; the Prometheus conversion (above) maps both to the same series, `llm_plugin_cost_usd_total` and `llm_plugin_estimated_cost_usd_total`, so the two hosts still push one series each.
+
+**`operator` is an allowed attribute of every `llm_plugin_*` series**, alongside `model` (and `tier` on the tokens counter): it is the only thing that tells two operators' spend apart in one series, for example `context-guru.extract_llm_sweep` next to a later operator's own spend. A central collector that filters data-point attributes to a fixed keep-list (any `keep_matching_keys`-style step, or an equivalent allow-list) MUST include `operator` in that list, the same as `model`, `tier` and `outcome` above. Dropping it does not just lose a label: points from two operators collapse into one series and silently add together (found on Cortex's counterpart, cortex#2629 review). This repo's own checked-in collector config (`deploy/central/otel-collector.yml`) filters only RESOURCE attributes (`machine`, `preset`, `service.version`); it has no data-point attribute keep-list today, so it is not affected, but any collector config that adds one — here or on a host's own stack — must keep `operator`.
 
 ### 5.4 Cache health
 

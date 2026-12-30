@@ -399,17 +399,17 @@ func TestSplitKeepAliveSendsTheSweepToPlugin(t *testing.T) {
 	if c := sumFloat(all["llm.keepalive.cost.usd"]); c < 0.0499 || c > 0.0501 {
 		t.Errorf("keep-alive cost = %v, want 0.05 (the whole call minus the sweep's own share)", c)
 	}
-	if c := sumFloat(all["llm.plugin.cost_usd"]); c < 0.0020 || c > 0.0022 {
+	if c := sumFloat(all["llm.plugin.cost.usd"]); c < 0.0020 || c > 0.0022 {
 		t.Errorf("plugin cost = %v, want 0.0021 (the sweep's own share)", c)
 	}
-	if c := sumFloat(all["llm.keepalive.cost.usd"]) + sumFloat(all["llm.plugin.cost_usd"]); c < 0.0519 || c > 0.0523 {
+	if c := sumFloat(all["llm.keepalive.cost.usd"]) + sumFloat(all["llm.plugin.cost.usd"]); c < 0.0519 || c > 0.0523 {
 		t.Errorf("keep-alive + plugin = %v, want the whole call 0.0521", c)
 	}
-	if c := sumFloat(all["llm.plugin.estimated_cost_usd"]); c < 0.00009 || c > 0.00011 {
+	if c := sumFloat(all["llm.plugin.estimated_cost.usd"]); c < 0.00009 || c > 0.00011 {
 		t.Errorf("plugin estimated cost = %v, want 0.0001", c)
 	}
 
-	byOp := floatByLabel(all["llm.plugin.cost_usd"], "operator")
+	byOp := floatByLabel(all["llm.plugin.cost.usd"], "operator")
 	if got := byOp[accrec.SweepOperator]; got < 0.0020 || got > 0.0022 {
 		t.Errorf("plugin cost by operator = %v, want it under operator %q", byOp, accrec.SweepOperator)
 	}
@@ -438,7 +438,7 @@ func TestPlainKeepAliveStillBooksTheWholeCall(t *testing.T) {
 	if c := sumFloat(all["llm.keepalive.cost.usd"]); c < 0.0029 || c > 0.0031 {
 		t.Errorf("keep-alive cost = %v, want 0.003 (no sweep: the whole call, unchanged)", c)
 	}
-	for _, name := range []string{"llm.plugin.tokens", "llm.plugin.cost_usd", "llm.plugin.estimated_cost_usd"} {
+	for _, name := range []string{"llm.plugin.tokens", "llm.plugin.cost.usd", "llm.plugin.estimated_cost.usd"} {
 		if _, has := all[name]; has {
 			t.Errorf("a plain keep-alive reached %s: it carries no sweep", name)
 		}

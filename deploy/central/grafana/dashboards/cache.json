@@ -395,7 +395,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Keep-alive: cost, rescue and net (USD per hour)",
-      "description": "Do the pings pay? The rescue is a write that became a read, so its value is the write saved minus the read paid.",
+      "description": "Do the pings pay? The rescue is a write that became a read, so its value is the write saved minus the read paid. \"ping cost\" is the ping's own share only (context-guru#1888): a keep-alive whose sweep question stood in for the ping has its own spend split out into \"Plugin spend by operator\" below, by owner decision 2026-12-30 (ping only here; the sweep's share is not added back in).",
       "datasource": {
         "type": "prometheus",
         "uid": "central-prom"
@@ -599,6 +599,53 @@
             ]
           }
         ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Plugin spend by operator (USD per hour)",
+      "description": "A host's own context-operator spend that a keep-alive carried (context-guru#1888 / cortex#2629): today only a sweep question standing in for a ping, operator \"context-guru.extract_llm_sweep\" (Cortex's own prefix on its own proxy series). Not part of the keep-alive panel above: the ping's own share stays there, this is the sweep's own share.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "central-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (operator)(rate(llm_plugin_cost_usd_total{proxy=~\"$proxy\", machine=~\"$machine\"}[$__rate_interval])) * 3600",
+          "legendFormat": "{{operator}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "central-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "stacking": {
+              "mode": "normal"
+            },
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
       },
       "options": {
         "legend": {

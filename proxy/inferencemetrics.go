@@ -109,8 +109,12 @@ func NewInferenceMetrics(m metric.Meter, prices modelinfo.Pricer, components ...
 	f64(&im.pingEstimatedCost, "llm.keepalive.estimated_cost.usd",
 		"Part of the ping cost that is the keeper's projection, for pings that timed out with no answer.")
 	i64(&im.pluginTokens, "llm.plugin.tokens", "Provider-billed tokens of a host's own context-operator spend, by tier.")
-	f64(&im.pluginCost, "llm.plugin.cost_usd", "What a host's own context-operator spend cost.")
-	f64(&im.pluginEstimatedCost, "llm.plugin.estimated_cost_usd", "Part of the plugin cost priced from a fallback rate.")
+	// llm.plugin.cost.usd and llm.plugin.estimated_cost.usd follow this repo's own naming for a USD counter
+	// (llm.inference.cost.usd, llm.keepalive.cost.usd), not Cortex's llm.plugin.cost_usd: the Prometheus
+	// exporter maps both dotted and underscored names to the same series, llm_plugin_cost_usd_total, so the
+	// two hosts still push the one series (#1893 PR discussion).
+	f64(&im.pluginCost, "llm.plugin.cost.usd", "What a host's own context-operator spend cost.")
+	f64(&im.pluginEstimatedCost, "llm.plugin.estimated_cost.usd", "Part of the plugin cost priced from a fallback rate.")
 	if err != nil {
 		return nil, err
 	}
