@@ -147,6 +147,9 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Status: c.status, Failure: c.upFailure,
 		StopReason: stopReason, SSEBuffered: sseBuffered,
 	}, timing)
+	// time.tz_offset_min: the same rule and the same start time as the dashboard's strategy meta
+	// (dashcapture.go fillStrategyMeta), so the two never disagree (context-guru#1911).
+	host.Timing.TZOffsetMin = accrec.TZOffsetMin(c.start, !c.hosted)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
 	host.StructureIn.ToolsTokens, host.StructureIn.SystemTokens, host.StructureIn.MessagesTokens, host.StructureIn.TokensBasis = accrec.BuildTokenCounts(c.accClient)

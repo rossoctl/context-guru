@@ -1177,13 +1177,10 @@ func (c *capture) noResultWhy(usageOK bool) string {
 //
 // The offset comes from the host's own time zone at the request time, and only on a local proxy,
 // where the host is the user's machine. A hosted proxy has no zone of its user, so it leaves the
-// field NULL (unknown).
+// field NULL (unknown). accrec.TZOffsetMin holds the rule, so emitEvent's structural event agrees
+// (context-guru#1911).
 func (c *capture) fillStrategyMeta(e *dash.Event) {
-	if !c.hosted {
-		_, off := c.start.Zone()
-		v := off / 60
-		e.TZOffsetMin = &v
-	}
+	e.TZOffsetMin = accrec.TZOffsetMin(c.start, !c.hosted)
 	e.ClientEntrypoint = c.agent.Entrypoint
 	if p := c.kaPlan; p != nil {
 		e.KAPlannedPings, e.KAMinPrefixTokens, e.KAIdleS = &p.MaxPings, &p.MinPrefixTokens, &p.IdleSeconds
