@@ -123,6 +123,35 @@ func TestBuildPingCurrencyFollowsTheTablesOwnUnit(t *testing.T) {
 	}
 }
 
+// TestBuildPingErrorKind pins cg.ping.error_kind: PingFields sets it by the same rule
+// events.ErrorKind(status, failure) gives resp.error_kind (context-guru#1891). A timed-out ping
+// has no Status, so it maps from events.FailureUpstreamTimeout alone; a failed ping with a status
+// maps from that status; a sent or refused ping carries no error_kind.
+func TestBuildPingErrorKind(t *testing.T) {
+	cases := []struct {
+		name string
+		r    components.KeepAliveReport
+		want string
+	}{
+		{"timed out", components.KeepAliveReport{Pings: 1, TimedOut: true}, "upstream_timeout"},
+		{"429 rate limited", components.KeepAliveReport{Pings: 1, Status: 429}, "rate_limited"},
+		{"529 overloaded", components.KeepAliveReport{Pings: 1, Status: 529}, "overloaded"},
+		{"503 upstream error", components.KeepAliveReport{Pings: 1, Status: 503}, "upstream_error"},
+		{"3xx failed, no error_kind", components.KeepAliveReport{Pings: 1, Status: 304}, ""},
+		{"200 sent", components.KeepAliveReport{Pings: 1, Status: 200}, ""},
+		{"refused", components.KeepAliveReport{Pings: 1, RefuseReason: "cost_ceiling", Status: 200}, ""},
+		{"timed out with a status: timeout wins", components.KeepAliveReport{Pings: 1, TimedOut: true, Status: 429}, "upstream_timeout"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := PingFields(c.r).ErrorKind
+			if got != c.want {
+				t.Errorf("ErrorKind = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // A decision not to send a ping is outcome "refused" with its reason, and no status, latency or cost (§6.10).
 func TestBuildPingRefused(t *testing.T) {
 	p := BuildPing(components.KeepAliveReport{Pings: 3, RefuseReason: "cost_ceiling", Status: 200, DurationMs: 5, CostUSD: 0.2, Currency: "USD"})
