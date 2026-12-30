@@ -1425,7 +1425,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				// SelfRates read the request's context, and RatesFor keeps the sink context of the row.
 				rctx := cp.llmCtx(r.Context())
 				// The late calls this request starts are booked when their records are written (#1844).
-				rctx = ac.withCallRecordHook(rctx)
+				rctx = ac.withCallRecordHook(rctx, b)
 				selfRates, ratesFor := lifecycle.RequestRates(r.Context(), rctx, h.opts.Prices, gjson.GetBytes(b, "model").String())
 				return h.applyMode(&reqInfo{
 					// cp.llmCtx: context-guru's OWN compaction-model spend under this context

@@ -235,6 +235,14 @@ chose the device-id fallback because real (API-key-billed) Claude Code traffic s
 own cost: one person on two machines now counts as two `user_hash` values, not one. The raw key
 never leaves memory; the accountant module hashes it before any record is built. To turn it off,
 turn off the events stream (`events.enabled: false`) — there is no narrower switch, the same as
-every other identity field this row already lists. **This row needs a human's confirmation**
-(CLAUDE.md "Metadata first"): a person-level hash is a new identity fact, not merely a new field on
-an existing one. Decided by: needs confirmation, rossoctl/context-guru#1908.
+every other identity field this row already lists.
+
+The RULE is decided: option 2 (`session.UserKey`'s account-else-device-else-legacy fallback, over
+the spec's account-only reading), owner David Boaz,
+https://github.com/rossoctl/context-guru/issues/1908#issuecomment-8227199583 (2026-12-30). The
+accountant spec PR that names this fallback is rossoctl/accountant#260.
+
+**This row still needs a human's confirmation of the ROW itself** (CLAUDE.md "Metadata first"): a
+person-level hash is a new identity fact leaving the machine, not merely a new field on an
+existing one, and that is a separate question from which rule computes it. Decided by: needs
+confirmation, rossoctl/context-guru#1908.

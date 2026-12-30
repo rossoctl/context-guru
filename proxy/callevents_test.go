@@ -281,7 +281,11 @@ func TestALateCallGoesOutWhenItEndsWithNoNextRequest(t *testing.T) {
 	session := fmt.Sprintf("it-call-event-hook-%d", time.Now().UnixNano())
 	post := func(msgs []any) {
 		t.Helper()
-		body, _ := json.Marshal(map[string]any{"model": "gpt-x", "messages": msgs})
+		// metadata.user_id, with an empty account_uuid and a set device_id, as real Claude Code
+		// traffic sends it (context-guru#1908). agent.Client.UserID reads this field by its own
+		// name, regardless of provider or dialect, so it is read the same way on this OpenAI route.
+		body, _ := json.Marshal(map[string]any{"model": "gpt-x", "messages": msgs,
+			"metadata": map[string]any{"user_id": `{"account_uuid":"","device_id":"dev-hook-1"}`}})
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/openai/v1/chat/completions", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("x-context-guru-session", session)
@@ -328,6 +332,22 @@ func TestALateCallGoesOutWhenItEndsWithNoNextRequest(t *testing.T) {
 			t.Errorf("call %s went out %d times, want once", id, n)
 		}
 	}
+	// context-guru#1920 review round 1: the FIRST accountant.call event -- the one withCallRecordHook
+	// sent when the deferred call ended, before any next request's accEndNow set c.accClient -- must
+	// carry user_hash too, not only a call a later request replays through sendRunCalls.
+	hookSent := false
+	for _, r := range logger.all() {
+		if r.EventName() != "accountant.call" {
+			continue
+		}
+		if _, ok := attr(r, "user_hash"); ok {
+			hookSent = true
+			break
+		}
+	}
+	if !hookSent {
+		t.Error(`no accountant.call record carries "user_hash": the record hook's own event must carry it too`)
+	}
 }
 
 // One send path, one event per call id (#1844, after #1859): an inline call, a late call the run took, a late
@@ -346,7 +366,7 @@ func TestEachCallHasExactlyOneEventAcrossTheHookAndTheRun(t *testing.T) {
 	hooked := components.ModelCall{ID: "hooked", Component: "cache_aware_summarizer", Model: "claude-3", PromptTokens: 80,
 		Reason: components.ReasonDeferred, ParentRequestID: "r0"}
 	// The call ends during an earlier request: the hook sends it at once.
-	hook, books := components.CallRecordHookFrom(c.withCallRecordHook(context.Background()))
+	hook, books := components.CallRecordHookFrom(c.withCallRecordHook(context.Background(), body))
 	if books != (components.CallBooking{Event: true}) {
 		t.Fatalf("the proxy's hook books %+v, want the event only", books)
 	}
@@ -419,7 +439,7 @@ func TestTheFigureIsTheSameWithEventsOnAndOff(t *testing.T) {
 		late := components.ModelCall{ID: "late", Component: "cache_aware_summarizer", Model: "claude-3",
 			PromptTokens: 2000, CacheRead: 5000, CompletionTokens: 50, Reason: components.ReasonDeferred}
 		// What deferUsageAs writes on the record, from the proxy's own hook registration.
-		_, books := components.CallRecordHookFrom(c.withCallRecordHook(context.Background()))
+		_, books := components.CallRecordHookFrom(c.withCallRecordHook(context.Background(), body))
 		late.EventSent, late.SpendBooked = books.Event, books.Spend
 		c.noteTrace(apply.Trace{Session: "s1", Run: &components.RunReport{Components: []components.Report{
 			{Component: "cache_aware_summarizer", Calls: []components.ModelCall{late}}}}})
