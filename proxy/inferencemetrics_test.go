@@ -384,6 +384,9 @@ func splitKeepAliveEvent(wholeUSD, pluginUSD, pluginEstUSD float64) *dash.Event 
 	e.PluginOperator = accrec.SweepOperator
 	e.PluginCostUSD, e.PluginEstimatedCostUSD = pluginUSD, pluginEstUSD
 	e.PluginUsage = accountant.CallUsage{Usage: accountant.Usage{Input: 600, CacheRead: 40_000}, Output: 300}
+	// The split is computed in accrec (KeepAlivePluginSplit.PingCostUSD), not re-derived here:
+	// observePing now only reads KeepAlivePingCostUSD, round 1 review.
+	e.KeepAlivePingCostUSD = wholeUSD - pluginUSD
 	return e
 }
 

@@ -167,7 +167,7 @@ Three needs drive these requirements.
 ### 3.4 Data rules
 
 - R29. Metrics use counts, sizes, token numbers, prices, model names and status codes only. They use no stored customer data.
-- R30. Allowed labels have few values: `proxy`, `machine`, `model`, `provider`, `status_class`, `stream`, `stage`, `direction`, `source`, `kind`, `tier`, `effect`, `cause`, `component`, `result`, `reason`, `check`, `outcome`, `version`, `preset`.
+- R30. Allowed labels have few values: `proxy`, `machine`, `model`, `provider`, `status_class`, `stream`, `stage`, `direction`, `source`, `kind`, `tier`, `effect`, `cause`, `component`, `result`, `reason`, `check`, `outcome`, `operator`, `version`, `preset`.
 - R31. Forbidden labels: request ID, session ID, thread ID, change ID, user ID (unless R32), prompt text, tool name, file path.
 - R32. `user` is a label only if the user count is about 50 or fewer. **Open.** Otherwise per-user figures come from the ledger.
 - R33. Tokens are recorded as tokens. Money is recorded when the request happens, at the rate of that moment. Old money is never recomputed with new rates.
@@ -338,7 +338,7 @@ Labels in this section:
 | `llm_keepalive_shared_warm_tokens_total` | counter | 1 | `model` | Tokens not credited because a sibling thread kept them warm (#853). |
 | `llm_plugin_tokens_total` | counter | 1 | `model`, `tier`, `operator` | Provider-billed tokens of a host's own context-operator spend, by tier. Today only the sweep's own answer on a split keep-alive, `operator="context-guru.extract_llm_sweep"`. |
 | `llm_plugin_cost_usd_total` | counter | none | `model`, `operator` | What a host's own context-operator spend cost. |
-| `llm_plugin_estimated_cost_usd_total` | counter | none | `model`, `operator` | Part of the plugin cost that is priced from a fallback rate (the same rule as `llm_keepalive_estimated_cost_usd_total`). |
+| `llm_plugin_estimated_cost_usd_total` | counter | none | `model`, `operator` | Part of the plugin cost that is priced from a fallback rate (the same rule as `llm_inference_estimated_cost_usd_total`, #1248 -- not the timeout-projection rule `llm_keepalive_estimated_cost_usd_total` follows). |
 
 Net keep-alive value is `rescue_usd - cost_usd`.
 

@@ -99,31 +99,59 @@ func KeepAliveEntriesAs(r components.KeepAliveReport, host, threadID string) (pi
 	return ping, sweep
 }
 
+// KeepAlivePluginSplit is the dollar and token split KeepAlivePluginSpend returns: the sweep's own share of
+// a split keep-alive, and the ping's own share derived from it, so a host only assigns fields and does no
+// cost math of its own (#1888 / cortex#2629 review).
+type KeepAlivePluginSplit struct {
+	// CostUSD is the sweep's price, accountant.CallCost at the whole call's prompt tier (via CallCostOf, the
+	// same call CallOps uses for a run's own calls).
+	CostUSD float64
+	// EstimatedCostUSD is the part of CostUSD a fallback rate priced, at the SAME prompt tier as CostUSD
+	// (modelinfo.Price.At(PromptTokens).FallbackCost on the sweep's own cache-read tokens), the same rule
+	// llm.inference.estimated_cost.usd uses (#1248). Never more than CostUSD.
+	EstimatedCostUSD float64
+	// Usage is the sweep's own tokens, by tier, for llm.plugin.tokens.
+	Usage accountant.CallUsage
+	// PingCostUSD is the ping's own share: r.CostUSD minus CostUSD, clamped to 0. r.CostUSD is the keeper's
+	// own whole-call price at request time; CostUSD above is priced again here, at emit time, from
+	// whatever rate map the host holds then. The two should never disagree (both read the one price
+	// source), but if a later rate change ever makes CostUSD exceed r.CostUSD, PingCostUSD floors at 0
+	// rather than go negative. The two shares then no longer add up to the whole call for that one ping;
+	// neither series goes negative, and the next ping, priced consistently again, is unaffected.
+	PingCostUSD float64
+}
+
 // KeepAlivePluginSpend is the sweep's own share of a split keep-alive (KeepAliveEntriesAs), for a host's
 // llm.plugin.* metrics (context-guru#1888, cortex#2629, #1844): both hosts push the same split, so it lives
 // here rather than in each host's own metrics code. ok is false for a plain keep-alive (no sweep answer on
 // the report) or when the sweep's model has no rate: a host then pushes nothing new, and its keep-alive
-// metric keeps reporting the whole call, as before #1888.
-//
-// usd is the sweep's price, accountant.CallCost at the whole call's prompt tier (via CallCostOf, the same
-// call CallOps uses for a run's own calls), so usd and the ping's own share -- the whole call's cost minus
-// usd -- add up to the whole call. estimatedUSD is the part of usd a fallback rate priced
-// (modelinfo.Price.FallbackCost on the sweep's own cache-read tokens), the same rule
-// llm.inference.estimated_cost_usd uses (#1248). usage is the sweep's own tokens, by tier, for
-// llm.plugin.tokens. at is the time that picks the rate (W6.10); the zero time prices at now.
-func KeepAlivePluginSpend(r components.KeepAliveReport, pricer modelinfo.Pricer, at time.Time) (usd, estimatedUSD float64, usage accountant.CallUsage, ok bool) {
+// metric keeps reporting the whole call, as before #1888. at is the time that picks the rate (W6.10); the
+// zero time prices at now.
+func KeepAlivePluginSpend(r components.KeepAliveReport, pricer modelinfo.Pricer, at time.Time) (split KeepAlivePluginSplit, ok bool) {
 	_, sweep := KeepAliveEntriesAs(r, "", "")
 	if sweep == nil || sweep.Call == nil {
-		return 0, 0, accountant.CallUsage{}, false
+		return KeepAlivePluginSplit{}, false
 	}
 	cost, _ := CallCostOf(pricer, *sweep.Call, at)
 	if cost == nil {
-		return 0, 0, accountant.CallUsage{}, false
+		return KeepAlivePluginSplit{}, false
 	}
+	split.Usage = sweep.Call.Usage
+	split.CostUSD = *cost
 	if price, _, found := modelinfo.PriceSourced(pricer, context.Background(), sweep.Call.Model); found {
-		estimatedUSD = price.FallbackCost(int64(sweep.Call.Usage.CacheRead))
+		// The fallback part prices at the SAME tier as CostUSD (CallCostOf picks its rate at
+		// sweep.Call.PromptTokens, the whole call's prompt): a tiered model's cache-read rate above its
+		// line can differ from the base rate FallbackCost would otherwise use (#1888 round-1 review).
+		split.EstimatedCostUSD = price.At(sweep.Call.PromptTokens).FallbackCost(int64(sweep.Call.Usage.CacheRead))
+		if split.EstimatedCostUSD > split.CostUSD {
+			split.EstimatedCostUSD = split.CostUSD // a part of the sweep's own cost, never more
+		}
 	}
-	return *cost, estimatedUSD, sweep.Call.Usage, true
+	split.PingCostUSD = r.CostUSD - split.CostUSD
+	if split.PingCostUSD < 0 {
+		split.PingCostUSD = 0 // see PingCostUSD's own comment
+	}
+	return split, true
 }
 
 func pingOf(r components.KeepAliveReport, host, threadID string, u Usage, output int) accountant.Ping {

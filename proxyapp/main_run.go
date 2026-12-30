@@ -1196,9 +1196,11 @@ func (d *dashEmitter) KeepAlivePing(r components.KeepAliveReport) {
 	ev.SweepAnswerUSD = r.SweepAnswerUSD
 	// The sweep's own share of this ping's cost, for llm.plugin.* (context-guru#1888 / cortex#2629,
 	// #1844): "" PluginOperator means a plain keep-alive, or a sweep the pricer cannot price, and the
-	// keep-alive metric keeps reporting the whole call, as before.
-	if usd, est, usage, ok := accrec.KeepAlivePluginSpend(r, d.prices, time.UnixMilli(r.TS)); ok {
-		ev.PluginCostUSD, ev.PluginEstimatedCostUSD, ev.PluginUsage = usd, est, usage
+	// keep-alive metric keeps reporting the whole call, as before. accrec computes both shares and the
+	// clamp; this only assigns fields (#1888 round-1 review).
+	if split, ok := accrec.KeepAlivePluginSpend(r, d.prices, time.UnixMilli(r.TS)); ok {
+		ev.PluginCostUSD, ev.PluginEstimatedCostUSD, ev.PluginUsage = split.CostUSD, split.EstimatedCostUSD, split.Usage
+		ev.KeepAlivePingCostUSD = split.PingCostUSD
 		ev.PluginOperator = accrec.SweepOperator
 	}
 	ev.Lifecycle = d.rec.PingLifecycle(r.Pings)

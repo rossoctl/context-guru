@@ -228,9 +228,11 @@ func (im *InferenceMetrics) component(name string) string {
 // row, so skipped is not reported here.
 //
 // A split keep-alive (e.PluginOperator set, #1888 / cortex#2629) books only the reduced ping's own
-// share here -- the whole call's cost minus the sweep's (e.PluginCostUSD) -- and its sweep share goes
-// to observePlugin, llm.plugin.*, never here and never to llm.inference.*. A plain keep-alive keeps
-// reporting the whole call, as before this PR.
+// share here (e.KeepAlivePingCostUSD, already split and clamped in accrec -- see
+// accrec.KeepAlivePluginSplit.PingCostUSD -- so this reads a field and does no cost math of its own,
+// #1888 round-1 review), and its sweep share goes to observePlugin, llm.plugin.*, never here and never
+// to llm.inference.*. A plain keep-alive keeps reporting the whole call, as before this PR: e.PluginOperator
+// is then "" and pingCostUSD falls back to e.CostUSD.
 func (im *InferenceMetrics) observePing(ctx context.Context, e *dash.Event, model string) {
 	outcome := "ok"
 	switch {
@@ -240,7 +242,10 @@ func (im *InferenceMetrics) observePing(ctx context.Context, e *dash.Event, mode
 		outcome = "failed"
 	}
 	im.pings.Add(ctx, 1, metric.WithAttributes(attribute.String("model", model), attribute.String("outcome", outcome)))
-	pingCostUSD := e.CostUSD - e.PluginCostUSD
+	pingCostUSD := e.CostUSD
+	if e.PluginOperator != "" {
+		pingCostUSD = e.KeepAlivePingCostUSD
+	}
 	if pingCostUSD > 0 {
 		attrs := metric.WithAttributes(attribute.String("model", model))
 		im.pingCost.Add(ctx, pingCostUSD, attrs)
