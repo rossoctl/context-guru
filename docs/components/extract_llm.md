@@ -745,6 +745,13 @@ splice and the saving are still real, so `gross_saved_tokens`, `gross_value_usd`
 book it exactly as they would a model-made one — only the call ledger and the ratio tracker treat
 it as free, which it was.
 
+The per-call DEBUG record (`cg.extract_llm.call`, #177) still logs for
+a deterministic run, carrying `billed: false` and the strategy, gate, acceptance and saved-token
+figures, with `model`, `latency_ms`, the token and cache fields and `cost_usd` all zero. It is the
+one trace that survives for this mode once the ledger row is gone — an operator running with
+`strategy: deterministic` and DEBUG on should look for `billed: false` there, not for a `ModelCall`
+row that is deliberately not written.
+
 Plus, at the top level of `/stats`: **`llm_truncated`** — replies that stopped at the model's
 output cap. That is the worst outcome available, full price for zero result, and it used to be
 invisible because a truncated program parses as nothing, exactly like a model that declined to

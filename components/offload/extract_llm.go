@@ -1380,6 +1380,29 @@ func (e *ExtractLLM) Offload(req *bschemas.BifrostChatRequest, rep *components.R
 				if res != "" && res != cands[k].content {
 					out[k].projected, out[k].summary = res, sum
 				}
+				// A LEAN ROW, for the same reason #177 added one at all: without it, an operator
+				// with DEBUG on gets NO per-candidate trace for a `deterministic` run — the ledger
+				// row is deliberately dropped too (#1901), so this is the only place left that
+				// names the candidate, the strategy and the outcome. There is no latency, model or
+				// token figure to report, because there was no call; `billed: false` says so
+				// explicitly rather than leaving a reader to infer it from the zeros.
+				//
+				// DEFERRED TO AFTER PHASE 3, same as the billed row below and for the same reason:
+				// `accepted`/`saved_tokens` come from calls[k], which phase 3 fills from
+				// out[k].ran — a flag this leader sets exactly like a billed one, regardless of
+				// whether a call went out.
+				if dbg {
+					logRows[k] = func() {
+						logging.From(c.Ctx).Debug("cg.extract_llm.call",
+							"session", c.Session, "content_key", cands[k].id,
+							"candidate_tokens", before, "model", "",
+							"latency_ms", float64(0), "input_tokens", int64(0), "output_tokens", int64(0),
+							"cache_read", int64(0), "cache_write", int64(0), "cost_usd", float64(0),
+							"accepted", calls[k].Accepted, "saved_tokens", calls[k].SavedTokens,
+							"rejection", why, "gate", cands[k].gate,
+							"strategy", strategy, "timed_out", false, "billed", false)
+					}
+				}
 				return
 			}
 			latency := float64(time.Since(start).Milliseconds())
@@ -1542,7 +1565,7 @@ func (e *ExtractLLM) Offload(req *bschemas.BifrostChatRequest, rep *components.R
 						"cache_read", cr, "cache_write", cw, "cost_usd", calls[k].CostUSD,
 						"accepted", calls[k].Accepted, "saved_tokens", calls[k].SavedTokens,
 						"rejection", calls[k].Rejection, "gate", cands[k].gate,
-						"strategy", strategy, "timed_out", timedOut)
+						"strategy", strategy, "timed_out", timedOut, "billed", true)
 				}
 			}
 		}

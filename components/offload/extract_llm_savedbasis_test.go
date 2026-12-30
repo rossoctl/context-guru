@@ -206,13 +206,16 @@ func TestExtractLLMReplayBooksWhatTheReplayedMessageActuallySaved(t *testing.T) 
 
 // A SINGLE-FLIGHT FOLLOWER's message shrinks too, and its saving must NOT be booked a second time.
 //
-// This test exists because of what the wire measurement did to the `out[k].called` guard. While
-// `saved` was computed in runCall's accept branch, a follower — which returns before that branch —
-// carried saved == 0, so the guard prevented nothing and its own comment said as much. Phase 3 is a
-// different matter: a follower's slot holds a non-empty `projected`, so it does not take the
-// `projected == ""` skip, it splices, and the wire measurement stores a POSITIVE saving for it.
-// `called` is now the only thing between that number and RecordExtractionSaving, e.ratios.observe
-// and calls[k].SavedTokens — so the guard needs a test, and it had none.
+// This test exists because of what the wire measurement did to the `out[k].ran` guard (`ran`
+// as of #1901; it was the single field `called` when this test was written — see
+// extract_llm.go's outT for the split). While `saved` was computed in runCall's accept
+// branch, a follower — which returns before that branch — carried saved == 0, so the guard
+// prevented nothing and its own comment said as much. Phase 3 is a different matter: a
+// follower's slot holds a non-empty `projected`, so it does not take the `projected == ""`
+// skip, it splices, and the wire measurement stores a POSITIVE saving for it. `ran` is now
+// the only thing between that number and RecordExtractionSaving, calls[k].SavedTokens and
+// (via the further `billed` check #1901 added) e.ratios.observe — so the guard needs a test,
+// and it had none.
 //
 // The contract it upholds is metrics.RecordExtractionSaving's own: "count each distinct compaction
 // once — the caller dedups by content key". Four byte-identical outputs are one compaction derived

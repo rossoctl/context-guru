@@ -2,7 +2,9 @@ package offload
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
@@ -20,25 +22,34 @@ func extractCalls(name string) int64 {
 	return 0
 }
 
-// neverCalledModel fails the test the moment Complete runs. Mode: "deterministic" never
-// touches `model` (DeterministicProject takes no Model at all) — see extract.go's
-// rawStrategyOrder, which returns []string{"deterministic"} for that mode — so a fixture
-// that actually needs this strategy must prove the model was never consulted, not merely
-// that a result came back some other way.
-type neverCalledModel struct{ t *testing.T }
+// neverCalledModel records whether Complete ran, so a fixture that actually needs the
+// `deterministic` strategy can prove the model was never consulted, not merely that a
+// result came back some other way. Mode: "deterministic" never touches `model`
+// (DeterministicProject takes no Model at all) — see extract.go's rawStrategyOrder, which
+// returns []string{"deterministic"} for that mode.
+//
+// Complete runs on a goroutine runCall starts (extract_llm.go's `go func(k int) {...}`),
+// never the test goroutine, so it must not call t.Fatal/t.Fatalf/t.FailNow itself —
+// testing's own contract restricts those to the goroutine running the test. It sets an
+// atomic flag instead; the test asserts on the flag with t.Errorf after Offload returns,
+// and Complete also returns an error so a call that does slip through cannot be mistaken
+// for a real compaction result.
+type neverCalledModel struct{ called atomic.Bool }
 
 func (m *neverCalledModel) Complete(context.Context, string) (string, error) {
-	m.t.Fatal("neverCalledModel.Complete was invoked: the deterministic strategy must never " +
-		"touch the model")
-	return "", nil
+	m.called.Store(true)
+	return "", errors.New("neverCalledModel: Complete must not be invoked by the " +
+		"deterministic strategy")
 }
 
 // newDeterministicTestComponent is newTimeoutTestComponent's shape (see its own comment for
 // why the registered constructor is mandatory here), but with `strategy: deterministic`,
-// so the only strategy rawStrategyOrder offers is the one that sends no provider call.
-func newDeterministicTestComponent(t *testing.T) *ExtractLLM {
+// so the only strategy rawStrategyOrder offers is the one that sends no provider call. It
+// returns the component and the model, so the caller can assert on neverCalledModel.called
+// after Offload returns.
+func newDeterministicTestComponent(t *testing.T) (*ExtractLLM, *neverCalledModel) {
 	t.Helper()
-	model := &neverCalledModel{t: t}
+	model := &neverCalledModel{}
 	c, err := newExtractLLM([]byte("min_tokens: 1\nstrategy: deterministic\neconomic_gate: false\n"))
 	if err != nil {
 		t.Fatalf("newExtractLLM: %v", err)
@@ -49,7 +60,7 @@ func newDeterministicTestComponent(t *testing.T) *ExtractLLM {
 	}
 	e.modelClient = model
 	e.mode = markerFull
-	return e
+	return e, model
 }
 
 // THE DEFECT (#1901): extract_llm wrote a ModelCall row, counted a model call and fed the
@@ -62,7 +73,7 @@ func newDeterministicTestComponent(t *testing.T) *ExtractLLM {
 // component's own metrics, because a deterministic reduction is real work even though it
 // cost nothing.
 func TestExtractLLMDeterministicModeSendsNoProviderCall(t *testing.T) {
-	e := newDeterministicTestComponent(t)
+	e, model := newDeterministicTestComponent(t)
 	st := store.NewMemory(store.Options{MaxEntries: 400})
 	// Well over sampleChars (4000 chars): large enough that the deterministic window is a
 	// real reduction of the body, not a no-op that validateExtraction would refuse.
@@ -70,7 +81,7 @@ func TestExtractLLMDeterministicModeSendsNoProviderCall(t *testing.T) {
 	req := &bschemas.BifrostChatRequest{Input: []bschemas.ChatMessage{
 		userMsg("summarize the worker log"), toolResultMsg(body),
 	}}
-	c := pricedCtx("deterministic-no-call", st, e.modelClient)
+	c := pricedCtx("deterministic-no-call", st, model)
 	rep := &components.Report{Component: "extract_llm"}
 	callsBefore := extractCalls("extract_llm")
 	savedBefore := extractGrossSaved("extract_llm")
@@ -80,6 +91,14 @@ func TestExtractLLMDeterministicModeSendsNoProviderCall(t *testing.T) {
 
 	if _, err := e.Offload(req, rep, c); err != nil {
 		t.Fatalf("Offload must fail open: %v", err)
+	}
+
+	// THE MODEL WAS NEVER CONSULTED. Asserted here, in the test goroutine, after Offload has
+	// returned — runCall's own goroutines (extract_llm.go's `go func(k int) {...}`) have all
+	// finished by then, so neverCalledModel.called cannot still be written concurrently with
+	// this read.
+	if model.called.Load() {
+		t.Error("the deterministic strategy consulted the model; it must never touch it")
 	}
 
 	// PRECONDITION: the splice actually happened, or none of the assertions below mean
@@ -118,6 +137,57 @@ func TestExtractLLMDeterministicModeSendsNoProviderCall(t *testing.T) {
 	}
 	if got := extractGrossValue("extract_llm") - valueBefore; got <= 0 {
 		t.Errorf("RecordExtractionValue booked %v for a real splice, want a positive value", got)
+	}
+}
+
+// A DETERMINISTIC RUN STILL GETS A DEBUG ROW, even though it gets no ledger row (#1901): the
+// ledger row and the per-component counters are deliberately dropped because nothing was
+// billed, but an operator with DEBUG on still needs a per-candidate trace to see what the
+// strategy did — otherwise a `strategy: deterministic` deployment is the one mode with no
+// trace left at all once #1901's ledger row goes away. The row carries `billed: false`
+// rather than the zeroed latency/model/token fields being left to imply it.
+func TestExtractLLMDeterministicModeStillLogsADebugRow(t *testing.T) {
+	e, model := newDeterministicTestComponent(t)
+	ctx, buf := debugCtx(t)
+	body := strings.Repeat("2026-08-31T10:00:00Z INFO worker: processed batch\n", 400)
+	req := &bschemas.BifrostChatRequest{Input: []bschemas.ChatMessage{
+		userMsg("summarize the worker log"), toolResultMsg(body),
+	}}
+	c := &components.Ctx{
+		Session: "det-debug-row", Store: store.NewMemory(store.Options{MaxEntries: 400}),
+		Ctx: ctx, Model: components.ModelSpec{Static: model, Incoming: model},
+	}
+	rep := &components.Report{Component: "extract_llm"}
+	if _, err := e.Offload(req, rep, c); err != nil {
+		t.Fatalf("Offload must fail open: %v", err)
+	}
+	if len(rep.Calls) != 0 {
+		t.Fatalf("rep.Calls = %+v, want none: this test is about the debug row surviving the "+
+			"ledger row's absence, not about the ledger itself", rep.Calls)
+	}
+
+	got := records(t, buf, "cg.extract_llm.call")
+	if len(got) != 1 {
+		t.Fatalf("got %d cg.extract_llm.call records, want 1 — the one candidate that ran the "+
+			"deterministic strategy. Log was:\n%s", len(got), buf.String())
+	}
+	rec := got[0]
+	if rec["billed"] != false {
+		t.Errorf(`billed = %v, want false: this row describes a run that sent no provider call`,
+			rec["billed"])
+	}
+	if rec["strategy"] != "deterministic" {
+		t.Errorf("strategy = %v, want %q", rec["strategy"], "deterministic")
+	}
+	if rec["accepted"] != true {
+		t.Errorf("accepted = %v, want true: the splice happened and phase 3 must still fill "+
+			"this in for a no-call row", rec["accepted"])
+	}
+	if st, _ := rec["saved_tokens"].(float64); st <= 0 {
+		t.Errorf("saved_tokens = %v, want a positive figure on an accepted splice", rec["saved_tokens"])
+	}
+	if rec["session"] != "det-debug-row" {
+		t.Errorf("session = %v, want det-debug-row", rec["session"])
 	}
 }
 
