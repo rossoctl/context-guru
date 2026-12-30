@@ -102,5 +102,7 @@ if [ "$vn" = 0 ]; then
 fi
 
 echo "Ran $vn templating-variable queries as events_grafana."
-[ "$fail" = 0 ] && [ "$vfail" = 0 ]
-exit $?
+if [ "$fail" = 0 ] && [ "$vfail" = 0 ]; then
+  exit 0
+fi
+exit 1

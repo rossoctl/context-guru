@@ -287,7 +287,21 @@ carries its own macro XML and merges it into its own copy of this ConfigMap with
 instead), `events-otel-collector-config` (`otel-collector.yml`, as `config.yml`),
 `events-download-script` (`download-event.py`) and `events-grafana-dashboards` (the 3 dashboard
 JSON files). The ConfigMap names match what Cortex's own kustomization already named them before
-this base existed, so adopting the base is a drop-in `resources:` change, not a rename.
+this base existed, so adopting the base is a drop-in `resources:` change, not a rename --
+kustomize appends a content-hash suffix to each name at build time (for example
+`events-clickhouse-ddl-c4gc59576c`), but a reference to the ConfigMap in the same kustomize build
+(a Deployment's `envFrom`/`volumes`, Cortex's own overlay) resolves that suffix automatically, so
+the fixed name above is still what you write in `resources:`/`patches:`.
+
+**The dashboard's download link needs the `events_download_url` macro.** Any host that uses
+`events-grafana-dashboards` (the dashboard JSON) must also set ClickHouse's
+`events_download_url` macro for its own cluster -- see "Dashboard and event download", below. A
+host that mounts the dashboard but never sets the macro gets a broken download link: the hidden
+variable reads empty, so the link resolves against Grafana's own origin instead of the download
+server and 404s. The compose dev stack (`compose.yaml`) mounts `download-url.xml` with a fixed,
+committed value; if you change `EVENTS_DOWNLOAD_PORT` there, update that file to match, or the
+link breaks the same way (`install.sh`'s VM install renders the macro from the real port
+instead, so it stays correct there).
 
 **Bump the pinned tag.** Cortex pins a release tag (`?ref=v0.7.27` above), the same way it pins
 the Go module version -- one database serves both hosts, so the schema must follow the newest

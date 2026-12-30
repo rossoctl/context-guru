@@ -731,29 +731,30 @@ def iter_raw_sql(obj):
             yield from iter_raw_sql(v)
 
 
-def _emit(sql_iter) -> int:
-    for sql in sql_iter:
+def _emit(named_sql_iter) -> int:
+    for name, sql in named_sql_iter:
         for macro, literal in SQL_MACROS.items():
             sql = sql.replace(macro, literal)
         if "$" in sql:
-            print(f"unreplaced macro in: {sql}", file=sys.stderr)
+            print(f"unreplaced macro in {name}: {sql}", file=sys.stderr)
             return 1
         sys.stdout.write(sql + "\0")
     return 0
 
 
 def emit_sql() -> int:
-    return _emit(sql for fn in DASHBOARDS.values() for sql in iter_raw_sql(fn()))
+    return _emit((name, sql) for name, fn in DASHBOARDS.items() for sql in iter_raw_sql(fn()))
 
 
 def iter_variable_sql():
-    """Every templating VARIABLE's own `query.rawSql`, across every dashboard -- not a panel
-    target's. `producer_id` and `download_url` (events_overview only) are the only two today."""
-    for fn in DASHBOARDS.values():
+    """Every templating VARIABLE's own `(dashboard name, query.rawSql)` pair, across every
+    dashboard -- not a panel target's. `producer_id` and `download_url` (events_overview only)
+    are the only two today."""
+    for name, fn in DASHBOARDS.items():
         for var in fn().get("templating", {}).get("list", []):
             q = var.get("query")
             if isinstance(q, dict) and "rawSql" in q:
-                yield q["rawSql"]
+                yield name, q["rawSql"]
 
 
 def emit_variable_sql() -> int:
