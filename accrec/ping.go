@@ -9,6 +9,7 @@ import (
 	acmetrics "github.com/rossoctl/accountant/metrics"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
 
 // PingSink keeps the facts of a priced ping for the thread's next real request, and counts the pings priced. The
@@ -84,8 +85,9 @@ func KeepAliveEntriesAs(r components.KeepAliveReport, host, threadID string) (pi
 		CacheWrite: r.CacheWrite - a.CacheWrite, CacheWrite1h: r.CacheWrite1h - a.CacheWrite1h}
 	// wholePromptTokens is the WHOLE provider call's prompt size (CacheWrite already counts CacheWrite1h once, as
 	// components.SweepAnswerTokens' comment says), the rate tier both split parts must be priced at so they add up
-	// to the call priced once (cortex#2622 review comment).
-	wholePromptTokens := r.FreshInput + r.CacheRead + r.CacheWrite
+	// to the call priced once (cortex#2622 review comment). modelinfo.PromptTokens is the one place that says what
+	// counts as prompt size (cortex#2618 review comment).
+	wholePromptTokens := modelinfo.PromptTokens(r.FreshInput, r.CacheRead, r.CacheWrite)
 	ping = pingOf(r, host, threadID, rest, int(r.Output-a.Output))
 	ping.PromptTokens = wholePromptTokens
 	sweep = &accountant.Operation{
