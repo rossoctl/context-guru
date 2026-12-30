@@ -51,7 +51,7 @@ func pingSavingsUSD(t *testing.T, r components.KeepAliveReport, p modelinfo.Pric
 // the call priced once (the whole call is above the line).
 func TestKeepAliveEntriesAsSplitPricesTheWholeCallOnceAboveTheLongContextLine(t *testing.T) {
 	r := splitReport()
-	r.CacheRead, r.FreshInput, r.Output = 199_700, 600, 300 // whole call: 200,600 prompt tokens, above 200,000
+	r.CacheRead, r.FreshInput, r.Output = 199_700, 600, 300 // whole call: 200,300 prompt tokens, above 200,000
 	r.SweepAnswerUSD = 0.01
 	r.SweepAnswer = components.SweepAnswerTokens{FreshInput: 600, Output: 300}
 
