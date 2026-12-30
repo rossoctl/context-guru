@@ -162,6 +162,9 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	host.Trigger = c.triggers.Classify(triggerKey, triggerIn)
 	c.triggers.RecordStopReason(triggerKey, stopReason)
 	host.ToolDecls, host.ToolDeclsKnown = accrec.BuildToolDecls(wire, c.accClient, c.accForwardedRaw)
+	// cache.host_miss_reason (§6.8, issue #1912): "" (no attribute sent) on a hit, and whenever the
+	// dashboard is off -- c.accHostMissReason is set only by the dashboard-on path (dashcapture.go).
+	host.Cache.HostMissReason = c.accHostMissReason
 	// cg.* (accountant/events §6.9.1-§6.9.3, package cgevents): c.cg is nil only for a request the
 	// engine never ran on at all (no session identity, or an empty body -- proxy.go's own early
 	// returns before noteCGEngineFacts), the correct "no engine" answer (a nil *CGEngineFacts

@@ -7,6 +7,7 @@ import (
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
@@ -342,7 +343,7 @@ func TestNames(t *testing.T) {
 	if len(names.Presets) == 0 {
 		t.Error("Names().Presets is empty, want the engine's preset registry")
 	}
-	for _, key := range []string{"cg.sweep.warm_gate", "cg.defer.client_search_disabled", "cg.defer.probe", "cg.ka.strategy", "cg.ka.skip_reason"} {
+	for _, key := range []string{"cg.sweep.warm_gate", "cg.defer.client_search_disabled", "cg.defer.probe", "cg.ka.strategy", "cg.ka.skip_reason", "cache.host_miss_reason"} {
 		if len(names.Enums[key]) == 0 {
 			t.Errorf("Names().Enums[%q] is empty", key)
 		}
@@ -374,6 +375,30 @@ func TestNamesDeclaresTheCallReasons(t *testing.T) {
 	for _, v := range got {
 		if v == events.ReasonKeepAlive {
 			t.Errorf("call.reason declares the built-in %q", v)
+		}
+	}
+}
+
+// Issue #1912: cache.host_miss_reason must list exactly the 4 miss labels the proxy may send.
+// "hit" is not a miss, so it is never in this list -- proxy/dashcapture.go sends no attribute at
+// all on a hit.
+func TestNamesDeclaresCacheHostMissReason(t *testing.T) {
+	got := cgevents.Names().Enums["cache.host_miss_reason"]
+	want := []string{cachecause.CacheColdStart, cachecause.CacheTTLExpiry, cachecause.CachePrefixChange, cachecause.CacheUnknown}
+	if len(got) != len(want) {
+		t.Fatalf("cache.host_miss_reason = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("cache.host_miss_reason[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	for _, v := range got {
+		if v == cachecause.CacheHit {
+			t.Errorf("cache.host_miss_reason declares %q, a hit is not a miss", v)
+		}
+		if !enumValuePattern.MatchString(v) {
+			t.Errorf("cache.host_miss_reason value %q does not match the enum shape", v)
 		}
 	}
 }
