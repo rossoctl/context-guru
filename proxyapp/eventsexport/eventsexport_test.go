@@ -3,6 +3,7 @@ package eventsexport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,17 @@ import (
 	"time"
 
 	"github.com/rossoctl/context-guru/internal/testutil"
+	"go.opentelemetry.io/otel"
 )
+
+// saveErrorHandler saves the current global OTel error handler and restores it in t.Cleanup. A
+// test that enables the events stream makes Start call otel.SetErrorHandler; without this, that
+// change would leak into tests that run after it.
+func saveErrorHandler(t *testing.T) {
+	t.Helper()
+	prev := otel.GetErrorHandler()
+	t.Cleanup(func() { otel.SetErrorHandler(prev) })
+}
 
 // TestStartDisabledIsNoop: with Enabled false, Start makes no connection, returns a nil Emitter and a
 // non-nil Shutdown that is safe to call.
@@ -36,6 +47,7 @@ func TestStartDisabledIsNoop(t *testing.T) {
 // TestStartEnabledFailsOpenOnMissingKeyFile: a missing hash key file does not stop the proxy. Start
 // logs and returns a nil Emitter and a no-op Shutdown, never an error.
 func TestStartEnabledFailsOpenOnMissingKeyFile(t *testing.T) {
+	saveErrorHandler(t)
 	emitter, shutdown, err := Start(context.Background(), Config{
 		Enabled:     true,
 		Endpoint:    "https://collector.example:4318",
@@ -59,6 +71,7 @@ func TestStartEnabledFailsOpenOnMissingKeyFile(t *testing.T) {
 // TestStartEnabledFailsOpenOnBadVersion: a non-release version (for example a "dev" build) cannot
 // match the events version format, so Start fails open rather than refusing to start.
 func TestStartEnabledFailsOpenOnBadVersion(t *testing.T) {
+	saveErrorHandler(t)
 	keyFile := filepath.Join(t.TempDir(), "hash.key")
 	if err := os.WriteFile(keyFile, []byte(strings.Repeat("x", 32)), 0o600); err != nil {
 		t.Fatal(err)
@@ -85,18 +98,23 @@ func TestStartEnabledFailsOpenOnBadVersion(t *testing.T) {
 // receives one POST to /v1/logs, with the bearer token and a parseable OTLP/JSON body that carries
 // the resource's service.instance.id and the stats event name. This exercises the whole export path.
 func TestStartEnabledBuildsEmitterAndExports(t *testing.T) {
+	saveErrorHandler(t)
 	type capture struct {
 		path, auth, contentType string
 		body                    []byte
 	}
+	// got holds only the latest request: an early batch export must not hide the shutdown stats
+	// record behind a stale, already-buffered one.
 	got := make(chan capture, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		c := capture{path: r.URL.Path, auth: r.Header.Get("Authorization"),
+			contentType: r.Header.Get("Content-Type"), body: b}
 		select {
-		case got <- capture{path: r.URL.Path, auth: r.Header.Get("Authorization"),
-			contentType: r.Header.Get("Content-Type"), body: b}:
+		case <-got:
 		default:
 		}
+		got <- c
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -194,6 +212,7 @@ func TestStartEnabledBuildsEmitterAndExports(t *testing.T) {
 // real request/response is accountant's to test; this only checks the Option is passed and Start
 // does not fail because of it.
 func TestStartPrefixAtMessagesBuildsEmitter(t *testing.T) {
+	saveErrorHandler(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -222,6 +241,106 @@ func TestStartPrefixAtMessagesBuildsEmitter(t *testing.T) {
 	}
 	if err := shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown failed: %v", err)
+	}
+}
+
+// TestStartRegistersExportErrorHandler: Start registers the Emitter's ExportErrorHandler as the
+// process-global OTel error handler (otel#2630). After Start, an error given to otel.Handle must
+// raise stats.export_errors in the next stats record the Emitter exports.
+func TestStartRegistersExportErrorHandler(t *testing.T) {
+	saveErrorHandler(t)
+
+	type capture struct{ body []byte }
+	// got holds only the latest request, the same way as in TestStartEnabledBuildsEmitterAndExports:
+	// an early batch export must not hide the shutdown stats record.
+	got := make(chan capture, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		c := capture{body: b}
+		select {
+		case <-got:
+		default:
+		}
+		got <- c
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	keyFile := filepath.Join(t.TempDir(), "hash.key")
+	if err := os.WriteFile(keyFile, []byte(strings.Repeat("x", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emitter, shutdown, err := Start(context.Background(), Config{
+		Enabled:     true,
+		Endpoint:    srv.URL,
+		HashKeyFile: keyFile,
+		HashKeyID:   "k1",
+		InstanceID:  "0123456789abcdef0123456789abcdef",
+		Kind:        "context-guru",
+		Version:     "1.2.3",
+	})
+	if err != nil {
+		t.Fatalf("valid Start: %v", err)
+	}
+	if emitter == nil {
+		t.Fatalf("valid config must build an Emitter")
+	}
+
+	// Simulate an export failure, the way an OTel exporter reports one: through the global handler.
+	otel.Handle(errors.New("simulated export failure"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := shutdown(ctx); err != nil {
+		t.Fatalf("shutdown export failed: %v", err)
+	}
+
+	var c capture
+	testutil.WaitFor(t, "collector received the final stats export", func() bool {
+		select {
+		case c = <-got:
+			return true
+		default:
+			return false
+		}
+	})
+
+	var payload struct {
+		ResourceLogs []struct {
+			ScopeLogs []struct {
+				LogRecords []struct {
+					EventName  string `json:"eventName"`
+					Attributes []struct {
+						Key   string `json:"key"`
+						Value struct {
+							IntValue string `json:"intValue"`
+						} `json:"value"`
+					} `json:"attributes"`
+				} `json:"logRecords"`
+			} `json:"scopeLogs"`
+		} `json:"resourceLogs"`
+	}
+	if err := json.Unmarshal(c.body, &payload); err != nil {
+		t.Fatalf("body is not OTLP/JSON: %v\n%s", err, c.body)
+	}
+
+	var sawExportErrors bool
+	for _, rl := range payload.ResourceLogs {
+		for _, sl := range rl.ScopeLogs {
+			for _, rec := range sl.LogRecords {
+				if rec.EventName != "accountant.stats" {
+					continue
+				}
+				for _, a := range rec.Attributes {
+					if a.Key == "stats.export_errors" && a.Value.IntValue != "" && a.Value.IntValue != "0" {
+						sawExportErrors = true
+					}
+				}
+			}
+		}
+	}
+	if !sawExportErrors {
+		t.Errorf("stats.export_errors did not rise after otel.Handle; registering ExportErrorHandler as the global OTel handler may be missing. body: %s", c.body)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/cgevents"
+	"go.opentelemetry.io/otel"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 )
@@ -145,6 +146,14 @@ func Start(ctx context.Context, cfg Config) (*events.Emitter, Shutdown, error) {
 		log.Warn("context-guru: events stream is off; the emitter could not be built", "err", err)
 		return nil, noop, nil
 	}
+
+	// otel.SetErrorHandler is process-global, so this also counts export errors of the process's
+	// other OTel exporters: the metrics push (proxyapp/metricspush, via the SDK's periodic reader)
+	// and, in a cg_record build, the session recorder's trace exporter. So stats.export_errors
+	// counts events, metrics-push and (in cg_record builds) trace export errors together. This is
+	// why events' stats.export_errors (docs/events/events.md §6.11 in rossoctl/accountant) says to
+	// read it as a signal, not as an exact loss figure.
+	otel.SetErrorHandler(emitter.ExportErrorHandler())
 
 	shutdown := func(ctx context.Context) error {
 		// Close first so the Emitter's final stats snapshot is written into the batch, then flush and
