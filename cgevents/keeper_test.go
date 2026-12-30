@@ -33,31 +33,8 @@ func kaTestPolicy() keepalive.Policy {
 // fake), the same construction keepalive's own tests use (keepalive.New + two real Record calls,
 // a session's first request is never tracked).
 func TestFillKeeperFactsHeldReachesCGKA(t *testing.T) {
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	fake := dispatchtest.NewFake(func(dispatch.Request) (dispatch.Response, error) {
-		return dispatch.Response{Status: http.StatusOK}, nil
-	})
-	k := keepalive.New(keepalive.Options{Dispatcher: fake, Now: func() time.Time { return now }, Go: func(f func()) { f() }})
-	t.Cleanup(k.Shutdown)
-
-	key := keepalive.Key{Tenant: "t1", Session: "s1"}
-	hdr := http.Header{"Authorization": {"Bearer sk-test"}}
-	hold := func() dispatch.Ref { return dispatch.Ref("fake-ref") }
+	k, key, at := heldKeeper(t, "")
 	pol := kaTestPolicy()
-
-	// A session's first request is never tracked (the gate skips it); the second is the one the
-	// keeper actually holds.
-	k.Record(keepalive.Record{Key: key, StartedAt: now, Body: []byte(kaTestBody),
-		Provider: bschemas.Anthropic, Endpoint: "http://up", Route: "/v1/messages", Status: http.StatusOK,
-		Usage: keepalive.Usage{CacheRead: 48576}, UsageOK: true, Policy: pol, Header: hdr, Hold: hold})
-	at := now.Add(time.Second)
-	k.Record(keepalive.Record{Key: key, StartedAt: at, Body: []byte(kaTestBody),
-		Provider: bschemas.Anthropic, Endpoint: "http://up", Route: "/v1/messages", Status: http.StatusOK,
-		Usage: keepalive.Usage{CacheRead: 48576}, UsageOK: true, Policy: pol, Header: hdr, Hold: hold})
-
-	if keys := k.LiveSessionKeys(); len(keys) != 1 {
-		t.Fatalf("expected 1 live keep-alive entry, got %d (%v)", len(keys), keys)
-	}
 
 	cg := &events.CGEngineFacts{}
 	cgevents.FillKeeperFacts(cg, k, cgevents.KAInput{

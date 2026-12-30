@@ -2031,9 +2031,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 					OpenTasks:         open,
 					Subagent:          keepalive.IsSubagentThread(threadID),
 					StartedAt:         lastUpStart,
-					// tn.Strategy is this tenant's own `cache.strategy` name (tenancy.go), read
-					// here rather than cached earlier so a hosted tenant's reload is reflected
-					// the same turn, the same way tn.Preset already is (see cgPreset above).
+					// tn.Strategy is this tenant's own `cache.strategy` name (tenancy.go), read off
+					// this request's own tenant snapshot (tn, h.authenticate), the same way
+					// tn.Preset already is (see cgPreset above). A reload mid-request shows on the
+					// NEXT request, which resolves a fresh tn of its own.
 					Strategy: tn.Strategy,
 				})
 			},
