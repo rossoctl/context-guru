@@ -1,0 +1,60 @@
+# The kustomize base for the events stack's files shared by every host (context-guru#1887): the
+# ClickHouse schema, the dashboard JSON and the collector config that VM installs (install.sh,
+# compose.yaml) and Cortex's cluster deployment both run from ONE copy, instead of a hand-copied
+# second one drifting out of sync (see README.md, "Kubernetes base (Cortex)", and the issue for
+# the drift history this fixes).
+#
+# This file holds ONLY `configMapGenerator`s -- no `resources:` -- so a consumer such as Cortex's
+# `deploy/central/components/events/kustomization.yaml` (a `kind: Component`) can list it under
+# its own `resources:` with a remote `?ref=<tag>` URL and layer its own Deployments/Services/
+# Routes/NetworkPolicy/backup on top, none of which belong in a generic base. The ConfigMap NAMES
+# below are fixed to match what Cortex names them today (`git show
+# origin/main:deploy/central/components/events/kustomization.yaml` in rossoctl/cortex) -- a
+# rename here is a breaking change for Cortex's own overlay.
+#
+# `events-clickhouse-config` carries exactly the 4 XMLs this repo's own compose.yaml/install.sh
+# mount (clickhouse-config/*.xml) EXCEPT `download-url.xml`: that file's value (a localhost URL)
+# is per host, not shared -- Cortex carries its own macro XML and merges it into its copy of this
+# ConfigMap with `behavior: merge` (its own kustomization.yaml), instead of reading this one. A
+# host mounts only the files it wants, by `subPath` -- an extra file in a ConfigMap is harmless
+# (README.md, "OpenShift").
+#
+# Kustomize's load restrictor forbids a `configMapGenerator` file outside this file's own
+# directory (no `../`), so this file must sit here, at the repo-relative path a remote `?ref=`
+# consumer also uses -- not in a nested `k8s/` subdirectory.
+#
+# `.github/workflows/events-collector.yaml`'s `kustomize-base` job renders this with `kubectl
+# kustomize deploy/events-collector` and checks that every top-level `clickhouse/*.sql`,
+# `clickhouse-config/*.xml` (except `download-url.xml`) and dashboard JSON file is listed below,
+# so a new file cannot be forgotten.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+configMapGenerator:
+  - name: events-clickhouse-ddl
+    files:
+      - clickhouse/001_otel_logs.sql
+      - clickhouse/002_request_events.sql
+      - clickhouse/003_ping_events.sql
+      - clickhouse/004_signal_events.sql
+      - clickhouse/005_call_events.sql
+      - clickhouse/005_stats_events.sql
+      - clickhouse/006_curated_views.sql
+      - clickhouse/007_access.sql
+  - name: events-clickhouse-config
+    files:
+      - clickhouse-config/system-logs.xml
+      - clickhouse-config/no-query-profiler.xml
+      - clickhouse-config/small-pod.xml
+      - clickhouse-config/small-pod-profile.xml
+  - name: events-otel-collector-config
+    files:
+      - config.yml=otel-collector.yml
+  - name: events-download-script
+    files:
+      - download-event.py
+  - name: events-grafana-dashboards
+    files:
+      - grafana/dashboards/events-overview.json
+      - grafana/dashboards/sessions.json
+      - grafana/dashboards/traffic-mix.json

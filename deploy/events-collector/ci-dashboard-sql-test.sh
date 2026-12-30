@@ -13,6 +13,12 @@
 # Uses compose.yaml's own `clickhouse` service (same DDL, same clickhouse-config/, same dev
 # accounts), not a hand-rolled container: this is the same stack "DDL applies" (README.md,
 # "Tests") already brings up.
+#
+# context-guru#1887: after the panel queries above (run as the superuser), it ALSO runs every
+# templating VARIABLE's own query (gen_dashboards.py --emit-variable-sql: producer_id,
+# download_url) as the dashboard's real, read-only `events_grafana` account -- proving
+# getMacro('events_download_url') (and every other variable query) actually works under that
+# account's settings profile, not just under the superuser.
 
 set -euo pipefail
 
@@ -70,4 +76,33 @@ if [ "$n" = 0 ]; then
 fi
 
 echo "Ran $n dashboard queries."
-exit "$fail"
+
+# context-guru#1887: run every templating VARIABLE's own query (producer_id, download_url) as the
+# dashboard's OWN read-only account (events_grafana via `grafana`, compose.yaml's/
+# dev-grafana-account.sql's fixed dev password), not the superuser above -- a grant or a profile
+# setting (readonly=2, clickhouse/007_access.sql) that works for the superuser can still fail for
+# that account. getMacro('events_download_url') (download_url_var()) is the one this proves on
+# purpose: a settings-profile mismatch (readonly=1 vs. readonly=2) was exactly the kind of bug
+# that only shows up under the real account.
+vn=0
+vfail=0
+while IFS= read -r -d '' sql; do
+  vn=$((vn + 1))
+  if ! out=$(docker compose -f compose.yaml exec -T clickhouse clickhouse-client \
+      --user grafana --password dev-only-not-a-secret-grafana-password \
+      --query "$sql" < /dev/null 2>&1 >/dev/null); then
+    printf 'FAIL (variable query %d, as events_grafana): %s\n%s\n' "$vn" "$sql" "$out" >&2
+    vfail=1
+  fi
+done < <(python3 grafana/gen_dashboards.py --emit-variable-sql)
+
+if [ "$vn" = 0 ]; then
+  echo "No variable queries emitted -- gen_dashboards.py --emit-variable-sql found nothing. That is itself a bug." >&2
+  exit 1
+fi
+
+echo "Ran $vn templating-variable queries as events_grafana."
+if [ "$fail" = 0 ] && [ "$vfail" = 0 ]; then
+  exit 0
+fi
+exit 1

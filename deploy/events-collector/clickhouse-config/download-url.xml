@@ -1,0 +1,24 @@
+<!-- The ClickHouse server macro the dashboard's hidden `download_url` variable reads
+     (grafana/gen_dashboards.py's download_url_var(), via SELECT getMacro('events_download_url')),
+     so the "Download this event" link (download_link()) is host-neutral: this committed
+     dashboard JSON is now the SAME file here and in Cortex, instead of carrying a hardcoded
+     localhost port (context-guru#1887).
+
+     This file is config.d, not DDL, so it lives in clickhouse-config/ (every file in clickhouse/
+     runs as an init script). It is per-host, like the rest of clickhouse-config/, but it is
+     DELIBERATELY NOT in deploy/events-collector/kustomization.yaml's events-clickhouse-config
+     ConfigMap: the value below is this host's own localhost URL, meaningless on Cortex's cluster.
+     Cortex carries its own macro XML (its own Route URL) and merges it into its copy of that
+     ConfigMap with `behavior: merge` (plan CX-2); it never reads this file.
+
+     install.sh renders this file at install time (render_download_url_macro): it replaces the
+     port below with the real EVENTS_DOWNLOAD_PORT setting, so the link matches that port even
+     when an operator changes it from the default, closing the "link breaks if the port changes"
+     limitation this macro replaces (see README.md, "Dashboard and event download", for the
+     ssh-tunnel setup that makes "localhost" the right host here). compose.yaml mounts this
+     committed copy unchanged: its own EVENTS_DOWNLOAD_PORT default is already 8124, below. -->
+<clickhouse>
+    <macros>
+        <events_download_url>http://localhost:8124</events_download_url>
+    </macros>
+</clickhouse>

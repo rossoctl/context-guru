@@ -14,6 +14,14 @@ short function call with its SQL as one readable string, so a review can read ev
                                                   # fail on the first one that errors, catching a
                                                   # SQL mistake like ILLEGAL_AGGREGATION or
                                                   # UNKNOWN_IDENTIFIER before it reaches a dashboard.
+    python3 grafana/gen_dashboards.py --emit-variable-sql
+                                                  # NUL-separated, only each templating VARIABLE's
+                                                  # own rawSql (producer_id, download_url) --
+                                                  # context-guru#1887: ci-dashboard-sql-test.sh
+                                                  # runs these, specifically, as the read-only
+                                                  # `events_grafana` account, not the superuser, to
+                                                  # prove the dashboard's own account can run them
+                                                  # (getMacro() under readonly=2 included).
 
 Every panel queries one of the curated views (clickhouse/006_curated_views.sql) -- the same views
 a researcher's own account is granted SELECT on (clickhouse/007_access.sql). The dashboards' own
@@ -95,25 +103,25 @@ def stat(pid: int, title: str, sql: str, x: int, y: int, w: int = 8, h: int = 8,
                  extra={"fieldConfig": {"defaults": {"unit": unit, "noValue": "no data"}}})
 
 
-# download-event.py's own default port (compose.yaml's and install.sh's EVENTS_DOWNLOAD_PORT
-# default). The link below MUST be absolute, not root-relative: a root-relative url resolves
-# against the dashboard's own origin (Grafana's), a different port/host than download-event.py's,
-# and 404s there. Hardcoding this port means the link only works as committed when an operator
-# leaves EVENTS_DOWNLOAD_PORT at its default -- see README.md, "Dashboard and event download", for
-# the second ssh-tunnel leg production needs and this known limitation if that port is changed.
-DOWNLOAD_PORT = 8124
-
-
 def download_link() -> dict:
     """A data link on the `event_id` column: GET /events/download?id=<event_id>, proxied by
     download-event.py (never a direct link to ClickHouse -- see README.md). ${__value.raw} is the
-    clicked cell's own value, so the link always names the row it was opened from. The url is
-    absolute (http://localhost:<DOWNLOAD_PORT>/...) -- see that constant's comment for why."""
+    clicked cell's own value, so the link always names the row it was opened from.
+
+    ${download_url} (download_url_var(), below) is the hidden variable's own resolved value --
+    each host's own ClickHouse server macro `events_download_url` (context-guru#1887), read with
+    `getMacro()`. This makes the link host-neutral: this committed dashboard JSON is now the SAME
+    file for context-guru's VM install (install.sh writes the macro with its real
+    EVENTS_DOWNLOAD_PORT) and Cortex's cluster deployment (its own macro XML, the cluster's own
+    Route URL) -- neither hardcodes a port or a host here. The link must still be an ABSOLUTE url
+    (what the macro's own value already is): a root-relative link resolves against the dashboard's
+    own origin (Grafana's), a different port/host than download-event.py's, and 404s there --
+    confirmed live, this was the shape of the bug in an earlier version of this dashboard."""
     return {
         "matcher": {"id": "byName", "options": "event_id"},
         "properties": [{"id": "links", "value": [{
             "title": "Download this event (otel_logs, 7-day TTL)",
-            "url": f"http://localhost:{DOWNLOAD_PORT}/events/download?id=${{__value.raw}}",
+            "url": "${download_url}/events/download?id=${__value.raw}",
             "targetBlank": True,
         }]}],
     }
@@ -261,6 +269,23 @@ def producer_id_var() -> dict:
     }
 
 
+def download_url_var() -> dict:
+    """Hidden variable (never shown on the dashboard, `hide: 2`): each host's own ClickHouse
+    server macro `events_download_url` (context-guru#1887), set in that host's own `config.d` XML
+    -- context-guru: install.sh renders clickhouse-config/download-url.xml with the real
+    EVENTS_DOWNLOAD_PORT; Cortex: its own macro XML, merged into events-clickhouse-config with
+    `behavior: merge` (CX-2). Read with `getMacro()`, confirmed to run under the dashboard's own
+    read-only `events_grafana` account (`readonly = 2`, clickhouse/007_access.sql) --
+    ci-dashboard-sql-test.sh runs this exact query as that account, not as the superuser, to keep
+    that proof live. `download_link()` (above) expands `${download_url}` against whatever this
+    variable resolves to."""
+    return {
+        "name": "download_url", "label": "Download URL", "type": "query", "datasource": DS,
+        "query": {"rawSql": "SELECT getMacro('events_download_url')", "format": 1},
+        "hide": 2, "refresh": 1, "sort": 0, "includeAll": False, "multi": False,
+    }
+
+
 def events_overview() -> dict:
     panels = [
         timeseries(
@@ -359,7 +384,7 @@ def events_overview() -> dict:
         "time": {"from": "now-24h", "to": "now"},
         "timezone": "browser",
         "links": [spec_link()],
-        "templating": {"list": [producer_id_var()]},
+        "templating": {"list": [producer_id_var(), download_url_var()]},
         "panels": panels,
     }
 
@@ -706,21 +731,41 @@ def iter_raw_sql(obj):
             yield from iter_raw_sql(v)
 
 
-def emit_sql() -> int:
-    for name, fn in DASHBOARDS.items():
-        for sql in iter_raw_sql(fn()):
-            for macro, literal in SQL_MACROS.items():
-                sql = sql.replace(macro, literal)
-            if "$" in sql:
-                print(f"{name}: unreplaced macro in: {sql}", file=sys.stderr)
-                return 1
-            sys.stdout.write(sql + "\0")
+def _emit(named_sql_iter) -> int:
+    for name, sql in named_sql_iter:
+        for macro, literal in SQL_MACROS.items():
+            sql = sql.replace(macro, literal)
+        if "$" in sql:
+            print(f"unreplaced macro in {name}: {sql}", file=sys.stderr)
+            return 1
+        sys.stdout.write(sql + "\0")
     return 0
+
+
+def emit_sql() -> int:
+    return _emit((name, sql) for name, fn in DASHBOARDS.items() for sql in iter_raw_sql(fn()))
+
+
+def iter_variable_sql():
+    """Every templating VARIABLE's own `(dashboard name, query.rawSql)` pair, across every
+    dashboard -- not a panel target's. `producer_id` and `download_url` (events_overview only)
+    are the only two today."""
+    for name, fn in DASHBOARDS.items():
+        for var in fn().get("templating", {}).get("list", []):
+            q = var.get("query")
+            if isinstance(q, dict) and "rawSql" in q:
+                yield name, q["rawSql"]
+
+
+def emit_variable_sql() -> int:
+    return _emit(iter_variable_sql())
 
 
 def main() -> int:
     if "--emit-sql" in sys.argv:
         return emit_sql()
+    if "--emit-variable-sql" in sys.argv:
+        return emit_variable_sql()
     out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboards")
     os.makedirs(out_dir, exist_ok=True)
     stale = False

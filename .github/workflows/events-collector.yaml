@@ -24,6 +24,24 @@ permissions:
   contents: read
 
 jobs:
+  kustomize-base:
+    # context-guru#1887: the kustomize base (kustomization.yaml) is this repo's own source of
+    # truth for the shared events files -- Cortex's overlay reads it by a remote `?ref=` URL
+    # (CX-2). Render it, and fail if a top-level clickhouse/*.sql, clickhouse-config/*.xml or
+    # dashboard JSON file was added without adding it to kustomization.yaml too.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy/events-collector
+    steps:
+      - uses: actions/checkout@v4
+      - name: kubectl is available
+        # ubuntu-latest ships kubectl already (GitHub's runner-images "Kubernetes Tools" set);
+        # this only confirms it, rather than silently depending on that image detail.
+        run: kubectl version --client
+      - name: Render the base and check every shared file is listed
+        run: ./ci-kustomize-test.sh
+
   dashboard-sql:
     runs-on: ubuntu-latest
     defaults:

@@ -18,7 +18,9 @@
 # no-query-profiler.xml (users.d) limit ClickHouse's own system logs (README.md, "ClickHouse system
 # logs"). small-pod.xml (config.d) and small-pod-profile.xml (users.d) size ClickHouse for a
 # small pod rather than the image's node-sized defaults (README.md, "Sizing for a small pod").
-# They live outside clickhouse/ because every file there runs as an init script.
+# download-url.xml (config.d) sets the `events_download_url` macro the dashboard's download link
+# reads (README.md, "Dashboard and event download"; context-guru#1887). They live outside
+# clickhouse/ because every file there runs as an init script.
 
 name: events-collector
 
@@ -109,6 +111,14 @@ services:
       - ./clickhouse-config/no-query-profiler.xml:/etc/clickhouse-server/users.d/no-query-profiler.xml:ro
       - ./clickhouse-config/small-pod.xml:/etc/clickhouse-server/config.d/small-pod.xml:ro
       - ./clickhouse-config/small-pod-profile.xml:/etc/clickhouse-server/users.d/small-pod-profile.xml:ro
+      # The dashboard's host-neutral download link (context-guru#1887); see this file's own
+      # header comment. Mounted unchanged: its committed default (8124) already matches
+      # EVENTS_DOWNLOAD_PORT's own default above. Unlike install.sh (which renders this macro
+      # from the real port at install time), this dev stack does NOT render it -- if you
+      # override EVENTS_DOWNLOAD_PORT in .env, the published port changes but this file's
+      # committed macro does not, so the dashboard's download link breaks. Edit this file by
+      # hand to match, or leave EVENTS_DOWNLOAD_PORT at its default.
+      - ./clickhouse-config/download-url.xml:/etc/clickhouse-server/config.d/download-url.xml:ro
       - clickhouse-data:/var/lib/clickhouse
     ports:
       - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"

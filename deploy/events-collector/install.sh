@@ -127,6 +127,18 @@ render_ddl() {
   sed -i "s/INTERVAL 180 DAY  -- CALL_EVENTS_RETENTION_DAYS.*/INTERVAL ${CALL_EVENTS_RETENTION_DAYS} DAY/" "$dst/005_call_events.sql"
 }
 
+# Render clickhouse-config/download-url.xml's committed macro value (http://localhost:8124) into
+# a scratch copy that carries the REAL EVENTS_DOWNLOAD_PORT, the same sed-at-apply idiom
+# render_ddl uses above. This is what makes the dashboard's download link (context-guru#1887,
+# grafana/gen_dashboards.py's download_url_var()) track a changed EVENTS_DOWNLOAD_PORT instead of
+# breaking -- see that file's own header comment.
+render_download_url_macro() {
+  local dst="$1"
+  install -d -m0755 "$dst"
+  install -m0644 "$EC_DIR/clickhouse-config/download-url.xml" "$dst/download-url.xml"
+  sed -i "s#http://localhost:8124#http://localhost:${EVENTS_DOWNLOAD_PORT}#" "$dst/download-url.xml"
+}
+
 # --- install ---------------------------------------------------------------------------------
 
 cmd_install() {
@@ -146,6 +158,7 @@ cmd_install() {
   install -m0644 "$EC_DIR/clickhouse-config/system-logs.xml" "$EC_DIR/clickhouse-config/no-query-profiler.xml" \
     "$EC_DIR/clickhouse-config/small-pod.xml" "$EC_DIR/clickhouse-config/small-pod-profile.xml" \
     "$ETC/clickhouse-config/"
+  render_download_url_macro "$ETC/clickhouse-config"
   install -m0644 "$EC_DIR"/grafana/provisioning/datasources/*.yml "$ETC/grafana/provisioning/datasources/"
   install -m0644 "$EC_DIR"/grafana/provisioning/dashboards/*.yml "$ETC/grafana/provisioning/dashboards/"
   install -m0644 "$EC_DIR"/grafana/dashboards/*.json "$ETC/grafana/dashboards/"
@@ -196,8 +209,9 @@ cmd_install() {
   echo "  Authentication is off today: the stack does not check a token (see README.md)."
   echo "  sudo $0 account add <researcher-name>"
   echo "  Reach the dashboard at $BIND:$GRAFANA_PORT (ssh -L, or your own VPN/SSO front end)."
-  echo "  Tunnel $BIND:$EVENTS_DOWNLOAD_PORT too, to local port 8124: the dashboard's download"
-  echo "  link is hardcoded to http://localhost:8124 (see README.md, \"Dashboard and event download\")."
+  echo "  Tunnel $BIND:$EVENTS_DOWNLOAD_PORT too, to local port $EVENTS_DOWNLOAD_PORT: the dashboard's"
+  echo "  download link reads http://localhost:$EVENTS_DOWNLOAD_PORT from ClickHouse's events_download_url"
+  echo "  macro (see README.md, \"Dashboard and event download\")."
   echo "  Put TLS in front of $BIND:$EVENTS_PORT and $BIND:$EVENTS_DOWNLOAD_PORT (nginx.example.conf)."
   return_fails
 }
@@ -212,6 +226,7 @@ start_clickhouse() {
     -v "$ETC/clickhouse-config/no-query-profiler.xml:/etc/clickhouse-server/users.d/no-query-profiler.xml:ro,Z" \
     -v "$ETC/clickhouse-config/small-pod.xml:/etc/clickhouse-server/config.d/small-pod.xml:ro,Z" \
     -v "$ETC/clickhouse-config/small-pod-profile.xml:/etc/clickhouse-server/users.d/small-pod-profile.xml:ro,Z" \
+    -v "$ETC/clickhouse-config/download-url.xml:/etc/clickhouse-server/config.d/download-url.xml:ro,Z" \
     "$CLICKHOUSE_IMAGE" >/dev/null
   ok "ec-clickhouse (private)"
 }
