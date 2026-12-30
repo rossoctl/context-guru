@@ -181,3 +181,63 @@ func TestTwoMainWindowsSwapThePrimaryOnceAndThenStay(t *testing.T) {
 		t.Fatalf("unmarked client: swaps = %d, last = %v; want 0 swaps, A on the primary", swaps, last)
 	}
 }
+
+// A main agent can re-key more than once in a session (#1906, round 1). After the first hand-over the
+// old holder is OLDER than the new holder of "" and shares the same leading run with the next re-key
+// request. The hand-over must still take "" on that tie. Each old holder keeps its own p: id.
+func TestTheMainAgentTakesThePrimaryBackOnEveryReKey(t *testing.T) {
+	for _, rekeys := range []int{1, 2, 3} {
+		tr := testTracker()
+		lists := [][]string{base()}
+		resolve(tr, marking, "", withTools(conv(lists[0]...)))
+		ids := []string{Primary} // the id each list's thread holds now
+		for k := 1; k <= rekeys; k++ {
+			tail := []string{"x" + string(rune('0'+k)) + "a", "x" + string(rune('0'+k)) + "b", "x" + string(rune('0'+k)) + "c", "x" + string(rune('0'+k)) + "d"}
+			list := append([]string{base()[0], base()[1], base()[2]}, tail...)
+			res := resolve(tr, marking, "", withTools(conv(list...)))
+			if res.ID != Primary {
+				t.Fatalf("%d re-keys: re-key %d got %q, want the primary", rekeys, k, res.ID)
+			}
+			lists = append(lists, list)
+			ids = append(ids, Primary)
+			// Every older list continues on its own thread; the new main thread continues on "".
+			for i := range lists {
+				lists[i] = append(append([]string{}, lists[i]...), "a-next", "u-next")
+				got := resolve(tr, marking, "", withTools(conv(lists[i]...))).ID
+				if i == k {
+					if got != Primary {
+						t.Fatalf("%d re-keys, after re-key %d: the main thread's next request got %q, want the primary", rekeys, k, got)
+					}
+					continue
+				}
+				if got == Primary || !strings.HasPrefix(got, "p:") {
+					t.Fatalf("%d re-keys, after re-key %d: old holder %d got %q, want a p: id", rekeys, k, i, got)
+				}
+				if ids[i] != Primary && ids[i] != got {
+					t.Fatalf("%d re-keys, after re-key %d: old holder %d moved from %q to %q", rekeys, k, i, ids[i], got)
+				}
+				ids[i] = got
+			}
+			seen := map[string]bool{}
+			for i, id := range ids {
+				if i != k && seen[id] {
+					t.Fatalf("%d re-keys: two old holders share the id %q", rekeys, id)
+				}
+				seen[id] = true
+			}
+		}
+	}
+}
+
+// The tie rule does not widen the hand-over: a thread that shares MORE than the holder still blocks it
+// (TestNoHandOverWhenTheRequestDoesNotInheritTheHolder), and the unmarked client never takes it.
+func TestAnUnmarkedClientNeverTakesThePrimaryOnASecondReKey(t *testing.T) {
+	tr := testTracker()
+	resolve(tr, ClientFacts{}, "", withTools(conv(base()...)))
+	for k := 1; k <= 3; k++ {
+		tail := []string{"x" + string(rune('0'+k)) + "a", "x" + string(rune('0'+k)) + "b", "x" + string(rune('0'+k)) + "c", "x" + string(rune('0'+k)) + "d"}
+		if id := resolve(tr, ClientFacts{}, "", lostMain(tail...)).ID; id == Primary {
+			t.Fatalf("re-key %d: an unmarked client took the primary", k)
+		}
+	}
+}

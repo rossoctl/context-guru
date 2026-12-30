@@ -378,7 +378,8 @@ func (t *Tracker) ResolveFacts(scope, agentID string, body []byte, agentCompacti
 // its first thread as the primary, exactly as before.
 //
 // A thread with tools also takes the primary from a holder with tools, in one case only: marksMain
-// is true, and the request continues the holder's conversation (mostShared names the holder). This
+// is true, and the request continues the holder's conversation (the holder shares the most leading
+// mass with it; a tie counts, see sharesMostWith). This
 // is how the main agent gets "" back after it lost it to a p: id (#1906). The old holder moves to a
 // fingerprint id, as above. A client that does not mark its subagents never gets this case, because
 // without the mark a fork with tools cannot be told from the main agent.
@@ -417,7 +418,7 @@ func (s *sessionState) newID(sums []uint64, mass []int, hasTools bool, model str
 	}
 	// The hand-over to a main agent that lost "" (#1906). It runs after the compaction lookup, so a
 	// post-compaction request keeps taking its own compacting thread's id.
-	if holder != nil && hasTools && holder.tools && marksMain && s.mostShared(sums, mass) == holder {
+	if holder != nil && hasTools && holder.tools && marksMain && s.sharesMostWith(holder, sums, mass) {
 		holder.id = fingerprintID(holder.sum)
 		return Primary, false
 	}
@@ -459,6 +460,38 @@ func (s *sessionState) mostShared(sums []uint64, mass []int) *threadState {
 		return nil
 	}
 	return best
+}
+
+// sharesMostWith reports whether th is a thread mostShared would name, or ties with it: th's common
+// leading run with this request is at least inheritMass of the request's message bytes, and no other
+// thread shares more. mostShared breaks a tie for the first thread of the session. That is the wrong
+// thread for the hand-over after a first hand-over: the old holder moved to a p: id, is older than
+// the new holder of "", and shares the same leading run with the next re-key request (#1906).
+func (s *sessionState) sharesMostWith(th *threadState, sums []uint64, mass []int) bool {
+	total := mass[len(mass)-1]
+	if total <= 0 {
+		return false
+	}
+	shared := func(o *threadState) int {
+		lcp := 0
+		for lcp < len(o.sums) && lcp < len(sums) && o.sums[lcp] == sums[lcp] {
+			lcp++
+		}
+		if lcp == 0 {
+			return 0
+		}
+		return mass[lcp-1]
+	}
+	own := shared(th)
+	if float64(own) < inheritMass*float64(total) {
+		return false
+	}
+	for _, o := range s.threads {
+		if o != th && shared(o) > own {
+			return false
+		}
+	}
+	return true
 }
 
 // compactionParent returns the thread an agent compaction request summarizes when it extends no
