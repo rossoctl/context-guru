@@ -19,6 +19,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/cgevents"
@@ -153,7 +155,22 @@ func Start(ctx context.Context, cfg Config) (*events.Emitter, Shutdown, error) {
 	// counts events, metrics-push and (in cg_record builds) trace export errors together. This is
 	// why events' stats.export_errors (docs/events/events.md §6.11 in rossoctl/accountant) says to
 	// read it as a signal, not as an exact loss figure.
-	otel.SetErrorHandler(emitter.ExportErrorHandler())
+	//
+	// Before this handler existed, a failed export fell through to OTel's default ErrDelegator,
+	// which logs every failure with the standard library's log.Print (go.opentelemetry.io/otel's
+	// internal/errorhandler). Registering our own handler replaces that delegate, so we must keep
+	// logging ourselves or a collector outage becomes silent (rossoctl/cortex#2632). The log is
+	// rate-limited to at most once a minute, because every export failure reaches here, and a
+	// down collector can fail every batch. None of the exporters in this process (events, metrics
+	// push, cg_record's trace exporter) ever put a token or other credential in the endpoint URL
+	// -- each sends its token as an Authorization header, or (cg_record) has none -- so logging
+	// the error's own text is safe.
+	count := emitter.ExportErrorHandler()
+	warn := newRateLimitedWarn(log, time.Minute, time.Now)
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		count.Handle(err)
+		warn.logWarn("context-guru: an OTel export failed; stats.export_errors counts it", "err", err)
+	}))
 
 	shutdown := func(ctx context.Context) error {
 		// Close first so the Emitter's final stats snapshot is written into the batch, then flush and
@@ -171,6 +188,33 @@ func redactURL(raw string) string {
 		return u.Scheme + "://" + u.Host
 	}
 	return ""
+}
+
+// rateLimitedWarn logs a slog.Warn at most once per limit. now is time.Now in production, and a
+// fake clock in a test, so a test can assert the throttling without a real sleep.
+type rateLimitedWarn struct {
+	log   *slog.Logger
+	limit time.Duration
+	now   func() time.Time
+
+	mu   sync.Mutex
+	last time.Time // zero until the first call
+}
+
+func newRateLimitedWarn(log *slog.Logger, limit time.Duration, now func() time.Time) *rateLimitedWarn {
+	return &rateLimitedWarn{log: log, limit: limit, now: now}
+}
+
+// logWarn logs msg and args at WARN, unless the previous call was less than limit ago.
+func (r *rateLimitedWarn) logWarn(msg string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	if !r.last.IsZero() && now.Sub(r.last) < r.limit {
+		return
+	}
+	r.last = now
+	r.log.Warn(msg, args...)
 }
 
 // newLoggerProvider has no attribute count limit. The SDK default of 128 silently dropped every

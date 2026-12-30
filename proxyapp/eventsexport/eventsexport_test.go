@@ -5,17 +5,46 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/rossoctl/context-guru/internal/testutil"
 	"go.opentelemetry.io/otel"
 )
+
+// capturingHandler is a slog.Handler that stores each record's message, so a test can check what
+// Start logged.
+type capturingHandler struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (h *capturingHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *capturingHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.msgs = append(h.msgs, r.Message)
+	return nil
+}
+
+func (h *capturingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *capturingHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *capturingHandler) messages() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]string, len(h.msgs))
+	copy(out, h.msgs)
+	return out
+}
 
 // saveErrorHandler saves the current global OTel error handler and restores it in t.Cleanup. A
 // test that enables the events stream makes Start call otel.SetErrorHandler; without this, that
@@ -341,6 +370,90 @@ func TestStartRegistersExportErrorHandler(t *testing.T) {
 	}
 	if !sawExportErrors {
 		t.Errorf("stats.export_errors did not rise after otel.Handle; registering ExportErrorHandler as the global OTel handler may be missing. body: %s", c.body)
+	}
+}
+
+// warnMsg is the message Start's error handler logs for a failed OTel export.
+const warnMsg = "context-guru: an OTel export failed; stats.export_errors counts it"
+
+// TestStartLogsAnExportErrorAndCountsIt: replacing the OTel default error handler (otel#2632,
+// cortex#2632) must not make a collector outage silent. Start's handler must still log a WARN for
+// a failed export, in addition to counting it, and a second failure inside the same minute must
+// not log a second line.
+func TestStartLogsAnExportErrorAndCountsIt(t *testing.T) {
+	saveErrorHandler(t)
+	h := &capturingHandler{}
+	logger := slog.New(h)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	keyFile := filepath.Join(t.TempDir(), "hash.key")
+	if err := os.WriteFile(keyFile, []byte(strings.Repeat("x", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emitter, shutdown, err := Start(context.Background(), Config{
+		Enabled:     true,
+		Endpoint:    srv.URL,
+		HashKeyFile: keyFile,
+		HashKeyID:   "k1",
+		InstanceID:  "0123456789abcdef0123456789abcdef",
+		Kind:        "context-guru",
+		Version:     "1.2.3",
+		Logger:      logger,
+	})
+	if err != nil {
+		t.Fatalf("valid Start: %v", err)
+	}
+	if emitter == nil {
+		t.Fatalf("valid config must build an Emitter")
+	}
+	defer func() {
+		if err := shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown failed: %v", err)
+		}
+	}()
+
+	// Two failures inside the same minute: both must be counted, only the first logged.
+	otel.Handle(errors.New("export failure one"))
+	otel.Handle(errors.New("export failure two"))
+
+	var got int
+	testutil.WaitFor(t, "the export failure was logged", func() bool {
+		got = 0
+		for _, m := range h.messages() {
+			if m == warnMsg {
+				got++
+			}
+		}
+		return got > 0
+	})
+	if got != 1 {
+		t.Errorf("WARN logged %d times for two failures inside the rate limit, want 1", got)
+	}
+}
+
+// TestRateLimitedWarnThrottles: rateLimitedWarn logs at most once per limit, using an injected
+// clock so the test needs no real sleep.
+func TestRateLimitedWarnThrottles(t *testing.T) {
+	h := &capturingHandler{}
+	logger := slog.New(h)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	w := newRateLimitedWarn(logger, time.Minute, clock)
+
+	w.logWarn("first")
+	w.logWarn("second") // same instant: still inside the limit
+	if got := len(h.messages()); got != 1 {
+		t.Fatalf("messages after two calls at the same instant = %d, want 1", got)
+	}
+
+	now = now.Add(2 * time.Minute) // past the limit
+	w.logWarn("third")
+	if got := len(h.messages()); got != 2 {
+		t.Fatalf("messages after advancing the clock past the limit = %d, want 2", got)
 	}
 }
 
