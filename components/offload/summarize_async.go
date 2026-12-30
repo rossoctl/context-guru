@@ -669,24 +669,17 @@ func deferUsageAs(origin callOrigin, st store.Store, session, component, path, t
 	defer deferredUsageMu.Unlock()
 	calls, in, out := sink.Totals()
 	cw, cr := sink.CacheTotals()
-	res := sink.Result()
-	if calls == 0 || (in == 0 && out == 0 && cw == 0 && cr == 0) {
-		// A call that billed nothing writes a row only when it FAILED (a transport failure, or a status of
-		// 400 or above): its accountant.call event is then the one record that the call was sent and why it
-		// failed (#1844, owner decision on #1855). Its tokens are all 0, so the ledger below adds nothing.
-		// A call that billed nothing and did not fail keeps no row, as before: it either never reached the
-		// provider (no prefix, a stale one, so no Result), or it answered with no usage at all, and a row of
-		// zeros for it would only add an empty line to the dashboard's call list.
-		//
-		// A failure is read from the newest FAILED call of the sink (LastFailure), not only from the newest
-		// call: a failed call followed by a retry that also billed nothing keeps its failure.
-		if !res.Failed() {
-			f, ok := sink.LastFailure()
-			if !ok {
-				return false
-			}
-			res = f
-		}
+	billed := calls != 0 && (in != 0 || out != 0 || cw != 0 || cr != 0)
+	// A call that billed nothing writes a row only when it FAILED (a transport failure, or a status of
+	// 400 or above): its accountant.call event is then the one record that the call was sent and why it
+	// failed (#1844, owner decision on #1855). Its tokens are all 0, so the ledger below adds nothing.
+	// A call that billed nothing and did not fail keeps no row, as before: it either never reached the
+	// provider (no prefix, a stale one, so no Result), or it answered with no usage at all, and a row of
+	// zeros for it would only add an empty line to the dashboard's call list. Sink.Outcome carries this
+	// rule (#1892), so extract_llm's inline calls follow the same one.
+	res, ok := sink.Outcome(billed)
+	if !ok {
+		return false
 	}
 	model := sink.Model()
 	if model == "" {

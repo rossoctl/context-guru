@@ -1368,6 +1368,18 @@ func (e *ExtractLLM) Offload(req *bschemas.BifrostChatRequest, rep *components.R
 				Before:     cands[k].content,
 				Rejection:  why,
 			}
+			// Extraction always writes its row, unlike summarize_async's deferred one, so the bool Outcome
+			// returns is ignored here (#1892): auto mode can try several strategies for this one candidate
+			// (rlm, code, single in turn; rlm itself sends up to 6 chunks at once), and this reports the
+			// newest provider call's outcome for the row, the same rule deferUsageAs applies. StartedAt
+			// stays the FIRST call's send time (callSink.Start keeps the first), so on a multi-leg row
+			// StartedAt and the status/failure below can legitimately name two different calls.
+			billed := inTok != 0 || outTok != 0 || cw != 0 || cr != 0
+			outcome, _ := callSink.Outcome(billed)
+			calls[k].Status, calls[k].Failure, calls[k].ProviderError = outcome.Status, string(outcome.Failure), outcome.Error
+			if t := callSink.Start(); !t.IsZero() {
+				calls[k].StartedAt = t
+			}
 			// THIS component's spend, at THIS component's rates. /stats used to derive
 			// extraction cost from cheapmodel's process-global token totals through one rate
 			// card, which is neither this component's spend nor extraction's: `summarize` and

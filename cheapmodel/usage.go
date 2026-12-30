@@ -214,6 +214,32 @@ func (s *Sink) Result() CallResult {
 	return CallResult{}
 }
 
+// Outcome returns the outcome a caller should report for this scope, and whether that outcome is worth a
+// row: true when the scope billed something, or when a failure was found even though it billed nothing.
+// billed is the caller's own answer to "did this scope's tokens add up to anything" (summarize_async and
+// extract_llm each compute it from their own totals, because what "billed" means — one call's tokens, or a
+// sum across several — is the caller's business, not the sink's).
+//
+// When billed is true, Outcome returns Result(): the newest call's outcome, success or failure. When billed
+// is false, a zero-token answer is not itself a failure (no prefix, a stale one, so no call was ever sent;
+// or the provider answered with no usage at all), so Outcome falls back to LastFailure() — the newest call
+// in the scope that DID fail, if any. This mirrors deferUsageAs's own rule byte for byte (#1892): a call that
+// billed nothing writes a row only when it failed, never a silent row of zeros.
+//
+// Nil-receiver safe, like every other Sink reader.
+func (s *Sink) Outcome(billed bool) (CallResult, bool) {
+	if s == nil {
+		return CallResult{}, false
+	}
+	if billed {
+		return s.Result(), true
+	}
+	if f, ok := s.LastFailure(); ok {
+		return f, true
+	}
+	return CallResult{}, false
+}
+
 // noteStart records the send time of a call on this sink and every sink it nests inside. The first call
 // of a scope keeps its time.
 func (s *Sink) noteStart(t time.Time) {
