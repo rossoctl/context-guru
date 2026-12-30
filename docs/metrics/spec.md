@@ -167,7 +167,7 @@ Three needs drive these requirements.
 ### 3.4 Data rules
 
 - R29. Metrics use counts, sizes, token numbers, prices, model names and status codes only. They use no stored customer data.
-- R30. Allowed labels have few values: `proxy`, `machine`, `model`, `provider`, `status_class`, `stream`, `stage`, `direction`, `source`, `kind`, `tier`, `effect`, `cause`, `component`, `result`, `reason`, `check`, `outcome`, `version`, `preset`.
+- R30. Allowed labels have few values: `proxy`, `machine`, `model`, `provider`, `status_class`, `stream`, `stage`, `direction`, `source`, `kind`, `tier`, `effect`, `cause`, `component`, `result`, `reason`, `check`, `outcome`, `operator`, `version`, `preset`.
 - R31. Forbidden labels: request ID, session ID, thread ID, change ID, user ID (unless R32), prompt text, tool name, file path.
 - R32. `user` is a label only if the user count is about 50 or fewer. **Open.** Otherwise per-user figures come from the ledger.
 - R33. Tokens are recorded as tokens. Money is recorded when the request happens, at the rate of that moment. Old money is never recomputed with new rates.
@@ -326,21 +326,36 @@ Labels in this section:
 |---|---|---|
 | `model` | As in 5.1 | The model whose cache the ping kept warm. |
 | `outcome` | `ok`, `failed`, `timeout`, `skipped` | `ok`: the ping succeeded. `failed`: the provider returned an error. `timeout`: no answer in time; the ping ran to the keeper's 60 s timeout (#754). `skipped`: the proxy chose not to ping, for example because a sibling thread kept the cache warm. |
+| `operator` | `context-guru.extract_llm_sweep` today | On the `llm_plugin_*` series only (below): which context operator the spend belongs to. A central collector's attribute filter must keep it. |
 
 
 | Metric | Type | Unit | Labels | Meaning |
 |---|---|---|---|---|
 | `llm_keepalive_pings_total` | counter | 1 | `model`, `outcome` | `outcome` is `ok`, `failed`, `timeout`, `skipped`. |
-| `llm_keepalive_cost_usd_total` | counter | none | `model` | What pings cost. Includes the projected cost of each `timeout` ping (see below). |
+| `llm_keepalive_cost_usd_total` | counter | none | `model` | What pings cost. Includes the projected cost of each `timeout` ping (see below). On a split keep-alive (below), this is the reduced ping's own share, not the whole provider call. |
 | `llm_keepalive_estimated_cost_usd_total` | counter | none | `model` | Part of the ping cost that is a projection, not a billed figure: the `timeout` pings. Sub-set of the line above. |
 | `llm_keepalive_rescue_usd_total` | counter | none | `model` | Saving from rescues (`rescue` effect). |
 | `llm_keepalive_shared_warm_tokens_total` | counter | 1 | `model` | Tokens not credited because a sibling thread kept them warm (#853). |
+| `llm_plugin_tokens_total` | counter | 1 | `model`, `tier`, `operator` | Provider-billed tokens of a host's own context-operator spend, by tier. Today only the sweep's own answer on a split keep-alive, `operator="context-guru.extract_llm_sweep"`. |
+| `llm_plugin_cost_usd_total` | counter | none | `model`, `operator` | What a host's own context-operator spend cost. |
+| `llm_plugin_estimated_cost_usd_total` | counter | none | `model`, `operator` | Part of the plugin cost that is priced from a fallback rate (the same rule as `llm_inference_estimated_cost_usd_total`, #1248 -- not the timeout-projection rule `llm_keepalive_estimated_cost_usd_total` follows). |
 
 Net keep-alive value is `rescue_usd - cost_usd`.
 
 **A `timeout` ping is booked at an estimated cost (#754).** No answer came back, so the proxy has no usage to price. But the request probably reached the provider, which bills it whether or not the proxy waits. So the proxy books the keeper's projection of one ping: the prompt prefix at the model's cache-read rate. The ping counts in `llm_keepalive_pings_total{outcome="timeout"}`. Its cost counts in both `llm_keepalive_cost_usd_total` and `llm_keepalive_estimated_cost_usd_total`. It is not a refresh, so it never adds to `llm_keepalive_rescue_usd_total`. A fast failure (EOF, reset, refused) probably never reached the provider. It is `failed` only if the provider answered with an error; a fast transport error books no metric.
 
 `skipped` is in the label set but is not emitted yet: a skipped ping writes no row, and the push books pings from rows.
+
+**A split keep-alive (#1888, cortex#2629) carries a sweep question** (`extract_llm_sweep`) in place of a plain ping: the proxy's ledger (`accrec.KeepAliveEntriesAs`) already splits that one provider call into the reduced ping's own spend and the sweep's own spend, both priced at the whole call's prompt tier (#1844). The metrics now split the same way:
+- `llm_keepalive_cost_usd_total` and `llm_keepalive_estimated_cost_usd_total` carry only the reduced ping's own share.
+- `llm_plugin_cost_usd_total`, `llm_plugin_estimated_cost_usd_total` and `llm_plugin_tokens_total` carry the sweep's own share, tagged `operator="context-guru.extract_llm_sweep"`.
+- The two keep-alive counters plus `llm_plugin_cost_usd_total` for the same ping add up to the whole provider call.
+- A plain keep-alive (no sweep) pushes exactly what it pushed before this change: the whole call on `llm_keepalive_cost_usd_total`, nothing on `llm_plugin_*`.
+- Only the sweep pushes to `llm_plugin_*` today. A host's other context-operator spend (compaction calls, summaries) does not push there yet.
+
+The OTel instrument names are `llm.plugin.tokens`, `llm.plugin.cost.usd` and `llm.plugin.estimated_cost.usd`, this repo's own dotted style for a USD counter (as `llm.inference.cost.usd` and `llm.keepalive.cost.usd` already are). Cortex's counterpart (cortex#2629) names its two cost instruments `llm.plugin.cost_usd` and `llm.plugin.estimated_cost_usd` instead, its own style; the Prometheus conversion (above) maps both to the same series, `llm_plugin_cost_usd_total` and `llm_plugin_estimated_cost_usd_total`, so the two hosts still push one series each.
+
+**`operator` is an allowed attribute of every `llm_plugin_*` series**, alongside `model` (and `tier` on the tokens counter): it is the only thing that tells two operators' spend apart in one series, for example `context-guru.extract_llm_sweep` next to a later operator's own spend. A central collector that filters data-point attributes to a fixed keep-list (any `keep_matching_keys`-style step, or an equivalent allow-list) MUST include `operator` in that list, the same as `model`, `tier` and `outcome` above. Dropping it does not just lose a label: points from two operators collapse into one series and silently add together (found on Cortex's counterpart, cortex#2629 review). This repo's own checked-in collector config (`deploy/central/otel-collector.yml`) filters only RESOURCE attributes (`machine`, `preset`, `service.version`); it has no data-point attribute keep-list today, so it is not affected, but any collector config that adds one — here or on a host's own stack — must keep `operator`.
 
 ### 5.4 Cache health
 

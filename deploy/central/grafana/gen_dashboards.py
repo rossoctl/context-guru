@@ -286,7 +286,10 @@ def cache():
         (f'({rescue(RESCUE_SAVED)} - {rescue(RESCUE_ADDED)}) * 3600', "rescue (net of reads)"),
         (f'(({rescue(RESCUE_SAVED)} - {rescue(RESCUE_ADDED)}) - {rate("llm_keepalive_cost_usd_total")}) * 3600', "net")],
         0, 16, 24, 8, unit=USD, colors={"ping cost": ORANGE, "rescue (net of reads)": GREEN, "net": BLUE},
-        desc="Do the pings pay? The rescue is a write that became a read, so its value is the write saved minus the read paid."))
+        desc="Do the pings pay? The rescue is a write that became a read, so its value is the write saved minus the read paid. "
+             "\"ping cost\" is the ping's own share only (context-guru#1888): a keep-alive whose sweep question stood in "
+             "for the ping has its own spend split out into \"Plugin spend by operator\" below, by owner decision "
+             "2026-12-30 (ping only here; the sweep's share is not added back in)."))
     premium = f'({rescue(MARK_PREMIUM_SAVED)} - {rescue(MARK_PREMIUM_ADDED)})'
     payback = f'({rescue(MARK_PAYBACK_SAVED)} - {rescue(MARK_PAYBACK_ADDED)})'
     P.append(series(9, "Cache marks the proxy adds: premium, payback and net (USD per hour)", [
@@ -299,6 +302,13 @@ def cache():
              "The next request reads that entry: the payback, above zero (mark_payback). A payback far above the premium "
              "is a sign to check: before accountant v0.13.0, side calls that shared a thread with the main agent booked "
              "almost every read as a payback (rossoctl/accountant#136)."))
+    P.append(series(10, "Plugin spend by operator (USD per hour)",
+                    [(f'{rate("llm_plugin_cost_usd_total", "operator")} * 3600', "{{operator}}")],
+                    0, 32, 24, 8, unit=USD, stack=True, bars=True,
+                    desc="A host's own context-operator spend that a keep-alive carried (context-guru#1888 / cortex#2629): "
+                         "today only a sweep question standing in for a ping, operator \"context-guru.extract_llm_sweep\" "
+                         "(Cortex's own prefix on its own proxy series). Not part of the keep-alive panel above: the "
+                         "ping's own share stays there, this is the sweep's own share."))
     return dash("central-cache", "Cache and keep-alive", "Does the cache pay, and do pings pay?", P, ["cache"])
 
 

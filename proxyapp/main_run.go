@@ -29,6 +29,7 @@ import (
 	"time"
 
 	acmetrics "github.com/rossoctl/accountant/metrics"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent/claudecode"
 	"github.com/rossoctl/context-guru/components"
 	_ "github.com/rossoctl/context-guru/components/all"
@@ -1193,6 +1194,15 @@ func (d *dashEmitter) KeepAlivePing(r components.KeepAliveReport) {
 	ev.ManualPing = r.Manual
 	// The sweep's answer cost, on the ping row its question replaced (#404 point 9).
 	ev.SweepAnswerUSD = r.SweepAnswerUSD
+	// The sweep's own share of this ping's cost, for llm.plugin.* (context-guru#1888 / cortex#2629,
+	// #1844): "" PluginOperator means a plain keep-alive, or a sweep the pricer cannot price, and the
+	// keep-alive metric keeps reporting the whole call, as before. accrec computes both shares and the
+	// clamp; this only assigns fields (#1888 round-1 review).
+	if split, ok := accrec.KeepAlivePluginSpend(r, d.prices, time.UnixMilli(r.TS)); ok {
+		ev.PluginCostUSD, ev.PluginEstimatedCostUSD, ev.PluginUsage = split.CostUSD, split.EstimatedCostUSD, split.Usage
+		ev.KeepAlivePingCostUSD = split.PingCostUSD
+		ev.PluginOperator = accrec.SweepOperator
+	}
 	ev.Lifecycle = d.rec.PingLifecycle(r.Pings)
 	ev.Agent = r.Agent
 	ev.FreshInput, ev.CacheRead = r.FreshInput, r.CacheRead

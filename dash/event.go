@@ -305,6 +305,19 @@ type Event struct {
 	// the accountant fallback of Overview.FallbackCostUSD. The metrics read it from the live event.
 	// Not stored.
 	FallbackRateCostUSD float64 `json:"-"`
+	// PluginCostUSD and PluginEstimatedCostUSD are a split keep-alive's sweep share (accrec.KeepAlivePluginSpend,
+	// context-guru#1888 / cortex#2629): what the sweep's own question-and-answer cost inside this ping's whole
+	// prompt (CostUSD includes it; it is not added on top), and the part of that a fallback rate priced, the
+	// same rule FallbackRateCostUSD does for CostUSD. PluginUsage is the sweep's own tokens, by tier.
+	// KeepAlivePingCostUSD is the ping's OWN share of CostUSD (accrec.KeepAlivePluginSplit.PingCostUSD):
+	// CostUSD minus PluginCostUSD, already computed in accrec so the metrics do no cost math of their own
+	// (#1888 round-1 review). PluginOperator names the operator the spend belongs to (accrec.SweepOperator
+	// today, the only one a host books here so far) and is "" on a plain keep-alive or when the sweep's
+	// model has no rate; KeepAlivePingCostUSD is then left at 0 and unused (the metrics fall back to the
+	// whole CostUSD). Not stored: the metrics read them from the live event, as FallbackRateCostUSD above.
+	PluginCostUSD, PluginEstimatedCostUSD, KeepAlivePingCostUSD float64              `json:"-"`
+	PluginUsage                                                 accountant.CallUsage `json:"-"`
+	PluginOperator                                              string               `json:"-"`
 	// CGCostUnpriced is set by PriceCG when the request made compaction calls that could not be
 	// priced, so CGLLMCostUSD is an unknown 0 and not a free one. Not stored: the reprice pass
 	// prices such a row on both halves once the price map loads (issues #920, #1033).

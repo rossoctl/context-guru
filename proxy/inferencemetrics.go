@@ -35,7 +35,13 @@ type InferenceMetrics struct {
 	pingCost      metric.Float64Counter
 	// pingEstimatedCost is the part of pingCost that is a projection, not a billed figure (#754).
 	pingEstimatedCost metric.Float64Counter
-	prices            modelinfo.Pricer // nil: no money for a miss
+	// pluginTokens, pluginCost and pluginEstimatedCost book a host's own context-operator spend (today only a
+	// split keep-alive's sweep share, #1888 / cortex#2629): never the ping part, which stays in pings/pingCost
+	// above, and never an agent's own call, which stays in tokens/cost above.
+	pluginTokens        metric.Int64Counter
+	pluginCost          metric.Float64Counter
+	pluginEstimatedCost metric.Float64Counter
+	prices              modelinfo.Pricer // nil: no money for a miss
 	// Proxy health (spec 5.5). The info gauge and the export-failure counter live with the push.
 	compDuration metric.Float64Histogram
 	compFailures metric.Int64Counter
@@ -102,6 +108,13 @@ func NewInferenceMetrics(m metric.Meter, prices modelinfo.Pricer, components ...
 	f64(&im.pingCost, "llm.keepalive.cost.usd", "What the pings cost.")
 	f64(&im.pingEstimatedCost, "llm.keepalive.estimated_cost.usd",
 		"Part of the ping cost that is the keeper's projection, for pings that timed out with no answer.")
+	i64(&im.pluginTokens, "llm.plugin.tokens", "Provider-billed tokens of a host's own context-operator spend, by tier.")
+	// llm.plugin.cost.usd and llm.plugin.estimated_cost.usd follow this repo's own naming for a USD counter
+	// (llm.inference.cost.usd, llm.keepalive.cost.usd), not Cortex's llm.plugin.cost_usd: the Prometheus
+	// exporter maps both dotted and underscored names to the same series, llm_plugin_cost_usd_total, so the
+	// two hosts still push the one series (#1893 PR discussion).
+	f64(&im.pluginCost, "llm.plugin.cost.usd", "What a host's own context-operator spend cost.")
+	f64(&im.pluginEstimatedCost, "llm.plugin.estimated_cost.usd", "Part of the plugin cost priced from a fallback rate.")
 	if err != nil {
 		return nil, err
 	}
@@ -213,6 +226,13 @@ func (im *InferenceMetrics) component(name string) string {
 // keeper's timeout writes a row marked dash.StopTimeoutEstimated (#754), so it is reported as
 // timeout, and its cost is the keeper's projection, not a measured figure. A skipped ping leaves no
 // row, so skipped is not reported here.
+//
+// A split keep-alive (e.PluginOperator set, #1888 / cortex#2629) books only the reduced ping's own
+// share here (e.KeepAlivePingCostUSD, already split and clamped in accrec -- see
+// accrec.KeepAlivePluginSplit.PingCostUSD -- so this reads a field and does no cost math of its own,
+// #1888 round-1 review), and its sweep share goes to observePlugin, llm.plugin.*, never here and never
+// to llm.inference.*. A plain keep-alive keeps reporting the whole call, as before this PR: e.PluginOperator
+// is then "" and pingCostUSD falls back to e.CostUSD.
 func (im *InferenceMetrics) observePing(ctx context.Context, e *dash.Event, model string) {
 	outcome := "ok"
 	switch {
@@ -222,12 +242,41 @@ func (im *InferenceMetrics) observePing(ctx context.Context, e *dash.Event, mode
 		outcome = "failed"
 	}
 	im.pings.Add(ctx, 1, metric.WithAttributes(attribute.String("model", model), attribute.String("outcome", outcome)))
-	if e.CostUSD > 0 {
+	pingCostUSD := e.CostUSD
+	if e.PluginOperator != "" {
+		pingCostUSD = e.KeepAlivePingCostUSD
+	}
+	if pingCostUSD > 0 {
 		attrs := metric.WithAttributes(attribute.String("model", model))
-		im.pingCost.Add(ctx, e.CostUSD, attrs)
+		im.pingCost.Add(ctx, pingCostUSD, attrs)
 		if outcome == "timeout" {
-			im.pingEstimatedCost.Add(ctx, e.CostUSD, attrs) // a sub-set of pingCost, never added to it
+			im.pingEstimatedCost.Add(ctx, pingCostUSD, attrs) // a sub-set of pingCost, never added to it
 		}
+	}
+	if e.PluginOperator != "" {
+		im.observePlugin(ctx, e, model)
+	}
+}
+
+// observePlugin books a host's own context-operator spend that a keep-alive carried (today only a split
+// keep-alive's sweep share, e.PluginOperator == accrec.SweepOperator, #1888 / cortex#2629). Attributes
+// match the Cortex counterpart's (cortex#2629) exactly, so the two hosts push the same series: "model",
+// "tier" on the token counter, plus "operator" on every instrument. No unit: a Prometheus remote-write
+// series name must stay the same in both hosts, and a unit would change it.
+func (im *InferenceMetrics) observePlugin(ctx context.Context, e *dash.Event, model string) {
+	op := attribute.String("operator", e.PluginOperator)
+	tier := func(name string) metric.AddOption {
+		return metric.WithAttributes(attribute.String("model", model), attribute.String("tier", name), op)
+	}
+	im.pluginTokens.Add(ctx, int64(e.PluginUsage.Input), tier("input"))
+	im.pluginTokens.Add(ctx, int64(e.PluginUsage.CacheRead), tier("cache_read"))
+	im.pluginTokens.Add(ctx, int64(e.PluginUsage.CacheWrite-e.PluginUsage.CacheWrite1h), tier("cache_write_5m"))
+	im.pluginTokens.Add(ctx, int64(e.PluginUsage.CacheWrite1h), tier("cache_write_1h"))
+	im.pluginTokens.Add(ctx, int64(e.PluginUsage.Output), tier("output"))
+	if e.PluginCostUSD > 0 {
+		attrs := metric.WithAttributes(attribute.String("model", model), op)
+		im.pluginCost.Add(ctx, e.PluginCostUSD, attrs)
+		im.pluginEstimatedCost.Add(ctx, e.PluginEstimatedCostUSD, attrs)
 	}
 }
 

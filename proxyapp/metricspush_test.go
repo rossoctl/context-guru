@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,10 +16,12 @@ import (
 
 	"github.com/rossoctl/accountant"
 	acmetrics "github.com/rossoctl/accountant/metrics"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/proxy"
+	"go.opentelemetry.io/otel/attribute"
 	sdk "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -223,6 +226,160 @@ func TestKeepAlivePingReachesTheMetrics(t *testing.T) {
 	}
 	if names["llm.inference.requests"] {
 		t.Error("a ping was counted as a request the user made")
+	}
+}
+
+// collectMetrics is counterNames's sibling that keeps the raw ResourceMetrics, for a test that also
+// needs a value or an attribute, not only a metric's presence.
+func collectMetrics(t *testing.T, r *sdk.ManualReader) metricdata.ResourceMetrics {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := r.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	return rm
+}
+
+// sumFloatMetric sums every data point of a Float64Counter named name, 0 if the series does not exist.
+func sumFloatMetric(rm metricdata.ResourceMetrics, name string) (n float64) {
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			if s, ok := m.Data.(metricdata.Sum[float64]); ok {
+				for _, dp := range s.DataPoints {
+					n += dp.Value
+				}
+			}
+		}
+	}
+	return n
+}
+
+// floatByAttr sums a Float64Counter's data points by the value of one attribute key.
+func floatByAttr(rm metricdata.ResourceMetrics, name, key string) map[string]float64 {
+	out := map[string]float64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			if s, ok := m.Data.(metricdata.Sum[float64]); ok {
+				for _, dp := range s.DataPoints {
+					v, _ := dp.Attributes.Value(attribute.Key(key))
+					out[v.Emit()] += dp.Value
+				}
+			}
+		}
+	}
+	return out
+}
+
+// namesOfMetrics is counterNames over an already-collected ResourceMetrics.
+func namesOfMetrics(rm metricdata.ResourceMetrics) map[string]bool {
+	out := map[string]bool{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			out[m.Name] = true
+		}
+	}
+	return out
+}
+
+// noPrice answers every model as unpriced: the same shape KeepAlivePluginSpend sees when the
+// pricer has no rate for the model.
+type noPrice struct{}
+
+func (noPrice) Price(context.Context, string) (modelinfo.Price, bool) {
+	return modelinfo.Price{}, false
+}
+
+// TestSplitKeepAlivePingReachesLlmPlugin drives a split keep-alive (a sweep question standing in
+// for the ping, #1888 / cortex#2629) through the REAL emitter, the same way
+// TestKeepAlivePingReachesTheMetrics guards a plain ping: accrec.KeepAlivePluginSpend and
+// proxy.InferenceMetrics.observePlugin are each tested on their own elsewhere, but neither test
+// drives components.KeepAliveReport -> dashEmitter.KeepAlivePing -> llm.plugin.* as production
+// does (round-1 review).
+func TestSplitKeepAlivePingReachesLlmPlugin(t *testing.T) {
+	reader := sdk.NewManualReader()
+	provider := sdk.NewMeterProvider(sdk.WithReader(reader))
+	inf, err := proxy.NewInferenceMetrics(provider.Meter("t"), onePrice{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sav, err := proxy.NewMetricsSink(provider.Meter("t"), onePrice{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	em := &dashEmitter{rec: pingRecorder(t), pings: proxy.NewPingStore(), prices: onePrice{}}
+	em.metrics.Store(&metricsSinks{savings: sav, inference: inf})
+
+	// onePrice's flat rates: Input 1e-6, Output 5e-6, CacheRead 1e-7. The sweep takes the fresh input
+	// and the output (as accrec's own split tests do); the ping keeps only the cache read.
+	const whole = 600*1e-6 + 48576*1e-7 + 300*5e-6
+	const sweepShare = 600*1e-6 + 300*5e-6
+	const pingShare = whole - sweepShare
+
+	em.KeepAlivePing(components.KeepAliveReport{
+		Tenant: "t1", Session: "s1", Thread: "main", Model: "aws/claude-sonnet-5", Provider: "anthropic",
+		Route: "/v1/messages", Pings: 1, CacheRead: 48576, FreshInput: 600, Output: 300, Status: 200, DurationMs: 120,
+		TS: time.Now().UnixMilli(), CostUSD: whole,
+		SweepAnswerUSD: 0.002, SweepAnswer: components.SweepAnswerTokens{FreshInput: 600, Output: 300},
+	})
+
+	rm := collectMetrics(t, reader)
+	names := namesOfMetrics(rm)
+	if !names["llm.plugin.cost.usd"] || !names["llm.plugin.tokens"] {
+		t.Fatalf("a split ping reached the emitter and booked no plugin metric: %v", names)
+	}
+	if got := sumFloatMetric(rm, "llm.keepalive.cost.usd"); math.Abs(got-pingShare) > 1e-9 {
+		t.Errorf("llm.keepalive.cost.usd = %v, want %v (the ping's own share)", got, pingShare)
+	}
+	if got := sumFloatMetric(rm, "llm.plugin.cost.usd"); math.Abs(got-sweepShare) > 1e-9 {
+		t.Errorf("llm.plugin.cost.usd = %v, want %v (the sweep's own share)", got, sweepShare)
+	}
+	if got := sumFloatMetric(rm, "llm.keepalive.cost.usd") + sumFloatMetric(rm, "llm.plugin.cost.usd"); math.Abs(got-whole) > 1e-9 {
+		t.Errorf("keepalive + plugin = %v, want the whole call %v", got, whole)
+	}
+	byOp := floatByAttr(rm, "llm.plugin.cost.usd", "operator")
+	if v, ok := byOp[accrec.SweepOperator]; !ok || math.Abs(v-sweepShare) > 1e-9 {
+		t.Errorf("operator attribute = %v, want %q with %v", byOp, accrec.SweepOperator, sweepShare)
+	}
+	if names["llm.inference.requests"] {
+		t.Error("a ping was counted as a request the user made")
+	}
+}
+
+// TestKeepAlivePingWithASweepButNoRateStaysWhole is the joined case a split keep-alive and an
+// unpriced model together make: KeepAlivePluginSpend returns ok=false (CallCostOf has no rate for
+// the model), so the row must keep the whole call on llm.keepalive.cost.usd and push nothing to
+// llm.plugin.* (R2 non-blocking, #1888 round-1 review).
+func TestKeepAlivePingWithASweepButNoRateStaysWhole(t *testing.T) {
+	reader := sdk.NewManualReader()
+	provider := sdk.NewMeterProvider(sdk.WithReader(reader))
+	inf, err := proxy.NewInferenceMetrics(provider.Meter("t"), noPrice{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	em := &dashEmitter{rec: pingRecorder(t), pings: proxy.NewPingStore(), prices: noPrice{}}
+	em.metrics.Store(&metricsSinks{inference: inf})
+
+	const whole = 0.005
+	em.KeepAlivePing(components.KeepAliveReport{
+		Tenant: "t1", Session: "s1", Thread: "main", Model: "no-rate-model", Provider: "anthropic",
+		Route: "/v1/messages", Pings: 1, CacheRead: 48576, FreshInput: 600, Output: 300, Status: 200, DurationMs: 120,
+		TS: time.Now().UnixMilli(), CostUSD: whole,
+		SweepAnswerUSD: 0.002, SweepAnswer: components.SweepAnswerTokens{FreshInput: 600, Output: 300},
+	})
+
+	rm := collectMetrics(t, reader)
+	names := namesOfMetrics(rm)
+	if names["llm.plugin.cost.usd"] || names["llm.plugin.tokens"] {
+		t.Fatalf("an unpriced model's sweep still reached llm.plugin.*: %v", names)
+	}
+	if got := sumFloatMetric(rm, "llm.keepalive.cost.usd"); math.Abs(got-whole) > 1e-9 {
+		t.Errorf("llm.keepalive.cost.usd = %v, want %v (the whole call, unpriced sweep share)", got, whole)
 	}
 }
 
