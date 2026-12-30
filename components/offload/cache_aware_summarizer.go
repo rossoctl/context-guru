@@ -696,9 +696,11 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// a graduating turn is exactly the turn whose SummaryReserveUsed (tryReuse's own reserve
 	// gating) needs this group present: cgevents.SummaryFactsFor drops the whole cg.summary.*
 	// group when GateBasis == "", and gate_basis/gate_tokens are required whenever the group is
-	// present at all (accountant's own emitter has no optional form for them). Side_request and
-	// the three empty-span declines above still return before this line, so they book neither —
-	// client_compaction (below) does not return, so it DOES reach this booking.
+	// present at all (accountant's own emitter has no optional form for them). Only the three
+	// empty-span declines above (wire_groups_stale, summary_span_empty,
+	// summary_span_empty_after_expand_trim) return before this line and book neither — a reuse, a
+	// graduated reserve, side_request and client_compaction (all below) reach this line and DO
+	// book both.
 	//
 	// Fires always reads c.PrevBilledInputThread, the request's OWN thread (see Fires' and
 	// FracResolvable's own doc comments, #1183), never the session's last figure, so basis is

@@ -374,11 +374,12 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 // SummaryGateBasis/SummaryGateTokens/SummaryReserveWritten/SummaryReserveUsed/SummaryReserveAgeS
 // field comments, context-guru#1910). Returns nil when the summarizer did not run this request
 // (not in cg.components) OR when the turn never reached the point where the component books
-// GateBasis/GateTokens at all — a decline before it (side_request, an empty span). A reuse, a
-// graduated reserve and a client_compaction turn all reach that point and set the group, even on
-// a turn that never runs Trigger.Fires itself; GateBasis/GateTokens are required whenever the
-// group is present at all (docs/events/events.md §6.9.1), and this component has nothing honest
-// to report for them on the turns that return earlier.
+// GateBasis/GateTokens at all — only an empty-span decline (wire_groups_stale,
+// summary_span_empty, summary_span_empty_after_expand_trim) returns before that point. A reuse,
+// a graduated reserve, a side_request turn and a client_compaction turn all reach that point and
+// set the group, even on a turn that never runs Trigger.Fires itself; GateBasis/GateTokens are
+// required whenever the group is present at all (docs/events/events.md §6.9.1), and this
+// component has nothing honest to report for them on the turns that return earlier.
 //
 // Refresh is deliberately left "": it comes from the keep-alive substitute decision
 // (keepalive/keeper.go's fireSummarySubstitute), not this request-time Report, and where it
