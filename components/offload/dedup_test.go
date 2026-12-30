@@ -320,3 +320,37 @@ func TestDedupStillCollapsesTheSameCommandWithTheSameOutput(t *testing.T) {
 		t.Fatalf("the same command with the same output must collapse to the pointer; got %q", got[3])
 	}
 }
+
+// Review of #1902: dedup remembered only the first copy of an output, so A → X, B → X,
+// B → X kept the 2nd B in full, though the same command gave the same output. The 1st B
+// stays in full (another command made X first); the 2nd B points at the 1st B.
+func TestDedupCollapsesTheSecondCopyOfACommandThatWasNotFirst(t *testing.T) {
+	failure := "Exit code 1\n" + strings.Repeat("Disk full: the volume has 0 MB free\n", 20)
+	var msgs []bschemas.ChatMessage
+	msgs = callMsgs(msgs, "Bash", map[string]string{"command": "cp -a /tmp/out /tmp/restore"}, failure)
+	msgs = callMsgs(msgs, "Bash", map[string]string{"command": "echo hello"}, failure)
+	msgs = callMsgs(msgs, "Bash", map[string]string{"command": "echo hello"}, failure)
+
+	got, _ := runDedup(t, dedupFor(t), msgs)
+
+	if got[3] != failure {
+		t.Fatalf("the 1st `echo hello` copy follows another command, so it must stay verbatim; got %q", got[3])
+	}
+	if !strings.Contains(got[5], "[repeat of earlier `echo hello`; expand <<cg:") {
+		t.Fatalf("the 2nd `echo hello` copy must point at the 1st one; got %q", got[5])
+	}
+}
+
+// An unpaired copy (no known command) keeps the old behavior: it collapses to the first copy.
+func TestDedupStillCollapsesAnUnpairedCopy(t *testing.T) {
+	dump := strings.Repeat("verbose tool output line\n", 30)
+	var msgs []bschemas.ChatMessage
+	msgs = callMsgs(msgs, "Bash", map[string]string{"command": "cat a.txt"}, dump)
+	msgs = append(msgs, tool(dump))
+
+	got, _ := runDedup(t, dedupFor(t), msgs)
+
+	if !strings.Contains(got[2], "[repeat of earlier `cat a.txt`; expand <<cg:") {
+		t.Fatalf("an unpaired copy must still collapse to the first copy; got %q", got[2])
+	}
+}
