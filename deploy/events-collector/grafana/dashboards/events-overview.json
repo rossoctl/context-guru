@@ -48,6 +48,24 @@
           "text": "All",
           "value": "$__all"
         }
+      },
+      {
+        "name": "download_url",
+        "label": "Download URL",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "events-clickhouse"
+        },
+        "query": {
+          "rawSql": "SELECT getMacro('events_download_url')",
+          "format": 1
+        },
+        "hide": 2,
+        "refresh": 1,
+        "sort": 0,
+        "includeAll": false,
+        "multi": false
       }
     ]
   },
@@ -241,7 +259,7 @@
                 "value": [
                   {
                     "title": "Download this event (otel_logs, 7-day TTL)",
-                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "url": "${download_url}/events/download?id=${__value.raw}",
                     "targetBlank": true
                   }
                 ]
@@ -306,7 +324,7 @@
                 "value": [
                   {
                     "title": "Download this event (otel_logs, 7-day TTL)",
-                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "url": "${download_url}/events/download?id=${__value.raw}",
                     "targetBlank": true
                   }
                 ]
@@ -359,7 +377,7 @@
                 "value": [
                   {
                     "title": "Download this event (otel_logs, 7-day TTL)",
-                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "url": "${download_url}/events/download?id=${__value.raw}",
                     "targetBlank": true
                   }
                 ]
@@ -412,7 +430,7 @@
                 "value": [
                   {
                     "title": "Download this event (otel_logs, 7-day TTL)",
-                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "url": "${download_url}/events/download?id=${__value.raw}",
                     "targetBlank": true
                   }
                 ]
@@ -465,7 +483,7 @@
                 "value": [
                   {
                     "title": "Download this event (otel_logs, 7-day TTL)",
-                    "url": "http://localhost:8124/events/download?id=${__value.raw}",
+                    "url": "${download_url}/events/download?id=${__value.raw}",
                     "targetBlank": true
                   }
                 ]

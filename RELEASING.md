@@ -387,6 +387,7 @@ The bump PR gets the 2 reviews like any other PR. Its squash message lists the c
 - **The release owner approves the notes** before the tag.
 - **Keep the draft in a file that survives a restart,** not in `/tmp`. The release page carries the approved text, then the generated changelog.
 - **A correction to a published release needs the owner's yes.** Mark the corrected line, with the date. Example: the v0.6.6 notes gave Opus 70/80; the true figure was 66/80.
+- **A release that changes `deploy/events-collector/clickhouse/*.sql` lists each schema change**, by file, and says to run `./upgrade-sql.sh` against any live database before anyone bumps the pinned tag that reads from it (context-guru#1887, "Kubernetes base (Cortex)" in that folder's README.md). A ConfigMap or a fresh install only runs `CREATE ... IF NOT EXISTS`; it never alters an existing table or view.
 
 ## 8. Tag and publish
 

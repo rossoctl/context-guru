@@ -32,7 +32,7 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 
 | File | What it does |
 |---|---|
-| `otel-collector.yml` | Receives exports. Enforces E3 (run-id required, attribute allowlist). Checks no token (authentication is off). Sends to ClickHouse. |
+| `otel-collector.yml` | Receives exports. Enforces E3 (run-id required, attribute allowlist). Checks no token (authentication is off). Sends to ClickHouse (`CLICKHOUSE_HOST`, default `clickhouse` -- Cortex sets its own ClickHouse Service name instead; context-guru#1887). |
 | `clickhouse/001_otel_logs.sql` | The Collector's own landing table. TTL 7 days. |
 | `clickhouse/002-005_*_events.sql` | The 5 typed tables + their materialized views (request/ping/signal/call/stats). `ping_events` has 2 MVs: `accountant.ping`, and `accountant.call` with reason `keepalive`. |
 | `clickhouse/006_curated_views.sql` | The views a researcher actually queries (`requests`, `threads`, `calls`, `savings`, etc). |
@@ -40,6 +40,8 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `clickhouse/check_allowlist.py` | Checks `otel-collector.yml`'s E3 allowlist against every key `002-005_*.sql` reads (see Tests, below). |
 | `clickhouse-config/system-logs.xml`, `clickhouse-config/no-query-profiler.xml` | ClickHouse server config (`config.d`, `users.d`) that limits ClickHouse's own system logs. Not DDL. See "ClickHouse system logs". |
 | `clickhouse-config/small-pod.xml`, `clickhouse-config/small-pod-profile.xml` | ClickHouse server config (`config.d`, `users.d`) that sizes ClickHouse for a small pod instead of the image's node-sized defaults. Not DDL. See "Sizing for a small pod". |
+| `clickhouse-config/download-url.xml` | ClickHouse server config (`config.d`): the `events_download_url` macro the dashboard's download link reads. Per host; not in `kustomization.yaml`. See "Dashboard and event download" and "Kubernetes base (Cortex)". |
+| `kustomization.yaml` | The kustomize base every other host (Cortex) reads by a remote `?ref=<tag>` URL. See "Kubernetes base (Cortex)". |
 | `compose.yaml` | The whole stack on one machine, for development. |
 | `install.sh` | Installs the stack on a server (also `status`, `account`, `nginx`, `remove`). |
 | `deploy.sh` | Runs `install.sh` on the server from your laptop, over ssh. |
@@ -50,7 +52,7 @@ which gives each proxy its own receiver port. The events schema itself (`produce
 | `grafana/provisioning/` | Grafana's datasource (ClickHouse) and dashboard-provider config, auto-loaded on startup. |
 | `test-calls.sh` | SQL test of `call_events`, `ping_events`, `calls` and `savings` in a throwaway ClickHouse container (see Tests). |
 | `download-event.py`, `download-event_test.py` | Small stdlib-only HTTP server: the dashboard's "download this event" link, and its functional tests. See "Dashboard and event download". |
-| `ci-dashboard-sql-test.sh`, `ci-upgrade-test.sh` | Run by `.github/workflows/events-collector.yaml` on every PR that touches this folder: every dashboard query against a live ClickHouse, and `upgrade-sql.sh`'s result against a fresh install. See "Tests". |
+| `ci-dashboard-sql-test.sh`, `ci-upgrade-test.sh`, `ci-kustomize-test.sh` | Run by `.github/workflows/events-collector.yaml` on every PR that touches this folder: every dashboard query against a live ClickHouse (including the templating-variable queries, as `events_grafana`), `upgrade-sql.sh`'s result against a fresh install, and the kustomize base. See "Tests". |
 
 ## What is stored
 
@@ -134,9 +136,13 @@ A later change of a definition makes `_1`, and so on. To list all the renamed ta
 
 ### OpenShift
 
-The OpenShift manifests are not in this repo. To add these files to an existing
-`events-clickhouse` Deployment (the same steps apply to `small-pod.xml`/`small-pod-profile.xml`,
-see "Sizing for a small pod", below):
+The OpenShift manifests are not in this repo. A cluster that already builds its
+`events-clickhouse-config` ConfigMap from this repo's own kustomize base (see "Kubernetes base
+(Cortex)", below) gets these four files automatically on the next `?ref=` bump -- the steps below
+are for a Deployment that does not yet use that base, or for a one-off manual check.
+
+To add these files to an existing `events-clickhouse` Deployment (the same steps apply to
+`small-pod.xml`/`small-pod-profile.xml`, see "Sizing for a small pod", below):
 
 1. Create a ConfigMap from all four files:
 
@@ -252,6 +258,63 @@ needed:
 
 (Both point at the SAME URL. See `docs/events/implementation-plan.md` Phase 2/3 for each host's
 own config wiring.)
+
+## Kubernetes base (Cortex)
+
+`kustomization.yaml`, in this folder, is a kustomize base: it holds only `configMapGenerator`s for
+the files every host shares (the ClickHouse schema, the collector config and the dashboards),
+with no `resources:` of its own. This is context-guru#1887: before this base existed, Cortex's own
+cluster deployment kept a hand-made SECOND copy of these files, and nothing kept the two in sync
+-- a schema change here had to be copied there by hand, in the right order, or a dependent view
+broke.
+
+A consumer such as Cortex's own `deploy/central/components/events/kustomization.yaml` (a `kind:
+Component`) lists this base under its own `resources:`, by a remote, tag-pinned URL:
+
+```yaml
+resources:
+  - https://github.com/rossoctl/context-guru//deploy/events-collector?ref=v0.7.27
+```
+
+The double slash (`//`) is kustomize's own remote-base syntax: everything before it is the repo,
+everything after it is the path inside that repo to the `kustomization.yaml` to use.
+
+**The 5 ConfigMaps this base generates** (`kubectl kustomize deploy/events-collector` to see the
+rendered result): `events-clickhouse-ddl` (the 8 `clickhouse/*.sql` files), `events-clickhouse-config`
+(`system-logs.xml`, `no-query-profiler.xml`, `small-pod.xml`, `small-pod-profile.xml` --
+NOT `download-url.xml`: that file's value is a localhost URL, meaningless off this VM, so Cortex
+carries its own macro XML and merges it into its own copy of this ConfigMap with `behavior: merge`
+instead), `events-otel-collector-config` (`otel-collector.yml`, as `config.yml`),
+`events-download-script` (`download-event.py`) and `events-grafana-dashboards` (the 3 dashboard
+JSON files). The ConfigMap names match what Cortex's own kustomization already named them before
+this base existed, so adopting the base is a drop-in `resources:` change, not a rename.
+
+**Bump the pinned tag.** Cortex pins a release tag (`?ref=v0.7.27` above), the same way it pins
+the Go module version -- one database serves both hosts, so the schema must follow the newest
+sender:
+
+1. Raise `?ref=` in Cortex's `kustomization.yaml` to the new tag, as a normal PR, reviewed and
+   merged the same way as any Cortex change.
+2. Apply it (`oc apply -k` or your own pipeline). The DDL files' own `CREATE ... IF NOT EXISTS`
+   make this safe on an already-running cluster: a re-apply only adds what's missing.
+3. Run `./upgrade-sql.sh` (see "Upgrade a running server", below) against the LIVE cluster
+   database. A ConfigMap only builds a new, empty database from `CREATE ... IF NOT EXISTS` --
+   it does not alter an existing table or materialized view, so a schema change needs this step
+   on every bump that touches `clickhouse/`, the same as on a VM upgrade.
+
+Each release note that changes `clickhouse/*.sql` lists the schema changes, so this step is never
+missed -- see `RELEASING.md`, "Write the release notes".
+
+**What stays Cortex's own.** Everything this repo has no concept of: Deployments, Services,
+Routes, the PVC, the NetworkPolicy, the ClickHouse backup CronJob, the Grafana datasource/
+dashboard-provider ConfigMaps (its own cluster URLs), and `restrict-default.xml`/its own macro
+XML (cluster-specific ClickHouse config). None of that belongs in a generic base; Cortex's own
+`kustomization.yaml` keeps it as `resources:`/`patches:` layered on top of this one.
+
+**Network access.** A remote kustomize base needs GitHub access at build/apply time (`kubectl
+kustomize` or `oc apply -k` fetches it over HTTPS). Cortex applies from an operator's laptop
+(GitHub access) and runs its own CI checks (`kubeconform`) on GitHub runners -- both already have
+it, so nothing here needs to vendor the base locally.
 
 ## Upgrade a running server
 
@@ -470,21 +533,24 @@ credential: `download-event.py` holds one,
 server-side, and the browser only ever sees `/events/download?id=<event_id>`, answered with
 `Content-Disposition: attachment` so the browser downloads rather than renders it.
 
-The download link is an ABSOLUTE url, `http://localhost:8124/events/download?id=<event_id>` --
-`download-event.py`'s own default port, hardcoded into the committed dashboard JSON. It is
-deliberately NOT root-relative: a root-relative link resolves against the dashboard's own origin
-(Grafana's), a different port from `download-event.py`'s, and 404s there -- confirmed live, this
-was the shape of the bug in an earlier version of this dashboard. In production, reach BOTH ports
-with one ssh tunnel command, alongside the `$GRAFANA_PORT` tunnel for the dashboard itself:
+The download link is an ABSOLUTE url, `${download_url}/events/download?id=<event_id>`, where
+`${download_url}` is a hidden Grafana variable (`grafana/gen_dashboards.py`'s
+`download_url_var()`) that reads the ClickHouse server macro `events_download_url` with
+`SELECT getMacro('events_download_url')` -- context-guru#1887. It is deliberately NOT
+root-relative: a root-relative link resolves against the dashboard's own origin (Grafana's), a
+different port/host than `download-event.py`'s, and 404s there -- confirmed live, this was the
+shape of the bug in an earlier version of this dashboard. Each host sets the macro's value in its
+own ClickHouse `config.d`: here, `clickhouse-config/download-url.xml`, rendered by `install.sh`
+(`render_download_url_macro`) with the real `EVENTS_DOWNLOAD_PORT`; Cortex carries its own macro
+XML with its own cluster Route URL. Making the macro's value match `EVENTS_DOWNLOAD_PORT`
+automatically is what lets `install.sh` write a working link even when an operator changes that
+port -- no separate templating step, and no longer a limitation (see "Kubernetes base (Cortex)"
+for Cortex's own copy of this macro). In production, reach BOTH ports with one ssh tunnel command,
+alongside the `$GRAFANA_PORT` tunnel for the dashboard itself:
 
 ```
-ssh -L 3002:localhost:$GRAFANA_PORT -L 8124:localhost:$EVENTS_DOWNLOAD_PORT alice@events-host
+ssh -L 3002:localhost:$GRAFANA_PORT -L $EVENTS_DOWNLOAD_PORT:localhost:$EVENTS_DOWNLOAD_PORT alice@events-host
 ```
-
-**Known limitation:** if you change `EVENTS_DOWNLOAD_PORT` away from its default (8124) in
-`install.sh`, the committed dashboard's download link still points at `localhost:8124` -- it is
-not templated per-deployment. Keep `EVENTS_DOWNLOAD_PORT` at its default, or tunnel the real port
-to local `8124` to match the link, until a later change makes this configurable.
 
 **Who the download link trusts.** `download-event.py` checks no caller identity at all -- the
 `event_id` in the URL is the only thing it checks. This is deliberate, not an oversight: an
@@ -522,6 +588,8 @@ belt-and-braces against the same class of bug either guard alone would catch.
 | Upgrade applies | Apply the old `clickhouse/*.sql` to an empty ClickHouse, then pipe `./upgrade-sql.sh` into it twice | The migrations and `MODIFY QUERY` apply, and a second run changes nothing. |
 | Upgraded schema matches a fresh install (CI) | `./ci-upgrade-test.sh OLD_CLICKHOUSE_DIR` (`.github/workflows/events-collector.yaml`, every PR that touches this folder) | `upgrade-sql.sh` brings the base branch's real schema to the SAME state (every table/view's `SHOW CREATE TABLE`) as a fresh install of this PR's schema -- not just that it runs without an error. context-guru#1854 item 8. |
 | DDL applies | `docker compose -f compose.yaml up -d`, then check `clickhouse-client --query 'SHOW TABLES'` | The schema in `clickhouse/*.sql` applies cleanly end to end. |
+| Dashboard variable queries run as the dashboard's own account (CI) | part of `./ci-dashboard-sql-test.sh` | `gen_dashboards.py --emit-variable-sql`'s queries (`producer_id`, `download_url`) run under the real `events_grafana` account and its settings profile (`readonly = 2`), not the superuser -- context-guru#1887. Proves `getMacro('events_download_url')` actually works for that account, not only that the SQL is valid. |
+| Kustomize base renders, every shared file is listed (CI) | `./ci-kustomize-test.sh` (`.github/workflows/events-collector.yaml`, every PR that touches this folder) | `kubectl kustomize deploy/events-collector` renders, and every top-level `clickhouse/*.sql`, `clickhouse-config/*.xml` (besides `download-url.xml`) and dashboard JSON file is listed in `kustomization.yaml` -- a new file cannot be forgotten. See "Kubernetes base (Cortex)". |
 | Call tables and views | `./test-calls.sh` (needs docker or podman) | `call_events`, the 2 MVs into `ping_events`, `calls`, `savings`, `ping_windows` and `gaps` give the expected numbers for an inline call, a late call, keep-alive calls, a legacy ping, a committed substitute and spend entries with and without `call.id`; each dollar counts once, also after both backfills. |
 | Allowlist/view agreement | `python3 clickhouse/check_allowlist.py` | Every `LogAttributes[...]` key the SQL reads matches `otel-collector.yml`'s E3 allowlist regex -- the two layers cannot silently drift apart. |
 | Dashboard JSON is current | `python3 grafana/gen_dashboards.py --check` | The committed dashboard matches what the generator makes from its own source. |
