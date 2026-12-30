@@ -736,6 +736,15 @@ this row, so the tokens are fresh removals only while the dollars beside them ar
 The basis matters beyond reporting: the same figure feeds the ratio tracker the economic gate spends
 against, so an optimistic saving argued for making more calls.
 
+**A `strategy: deterministic` run sends no provider call, and `calls` must not count it as one**
+(#1901). `deterministic` is model-free — `rawStrategyOrder` returns only that strategy for the
+mode, and its projection never touches the model — so when it is the only strategy that runs,
+`extract_llm` writes no `ModelCall` row, does not increment `calls` or `avg_latency_ms`, and does
+not feed the ratio tracker: that tracker prices a provider call, and this run made none. The
+splice and the saving are still real, so `gross_saved_tokens`, `gross_value_usd` and `net_value_usd`
+book it exactly as they would a model-made one — only the call ledger and the ratio tracker treat
+it as free, which it was.
+
 Plus, at the top level of `/stats`: **`llm_truncated`** — replies that stopped at the model's
 output cap. That is the worst outcome available, full price for zero result, and it used to be
 invisible because a truncated program parses as nothing, exactly like a model that declined to

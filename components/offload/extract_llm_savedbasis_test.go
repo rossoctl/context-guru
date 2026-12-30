@@ -4,8 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/store"
@@ -26,8 +28,9 @@ type summarizingModel struct {
 	summary string
 }
 
-func (m *summarizingModel) Complete(_ context.Context, _ string) (string, error) {
+func (m *summarizingModel) Complete(ctx context.Context, _ string) (string, error) {
 	m.calls++
+	cheapmodel.NoteResultForTest(ctx, time.Now(), cheapmodel.CallResult{Status: 200})
 	// 40 of the body's 400 lines: enough to clear the acceptance check's keep-ratio floor (a
 	// result below ~5% of the body is refused as insane, which is what a one-line OUTPUT hit),
 	// small enough that the compaction is large and the fixture's numbers are unambiguous.

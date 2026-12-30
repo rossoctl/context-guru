@@ -1256,8 +1256,9 @@ func (e *ExtractLLM) Offload(req *bschemas.BifrostChatRequest, rep *components.R
 			// goroutine that made the call. There is no `before` beside it: phase 3 derives the
 			// denominator from cands[k].content, which is the same number. See the assignment.
 			saved int
-			// called marks a slot that actually issued a model call. A single-flight FOLLOWER
-			// returns before filling its slot, so the accounting in phase 3 must skip it.
+			// ran marks a slot whose single-flight LEADER actually executed RunExtractionDetail. A
+			// single-flight FOLLOWER returns before filling its slot, so the accounting in phase 3
+			// must skip it.
 			//
 			// An explicit flag rather than a proxy. `out[k].before > 0` was indirect — `before` was
 			// then a field of this struct and is in scope in the follower branch, so filling it
@@ -1269,7 +1270,21 @@ func (e *ExtractLLM) Offload(req *bschemas.BifrostChatRequest, rep *components.R
 			// inside it could not be caught from them. Given how much of this change's value came
 			// from tests that catch exactly that class, coupling accounting to a labelling field
 			// was the wrong trade.
-			called bool
+			//
+			// This used to be the only flag the leader set ("called"). #1901 split it: a leader can
+			// run the `deterministic` strategy end to end and splice a result while sending NO
+			// provider call at all (Mode "deterministic", or an AllowedStrategies list that keeps
+			// only it). `ran` alone still gates the splice-time booking of the saving (Accepted,
+			// SavedTokens, RecordExtractionSaving, RecordExtractionValue) — a deterministic
+			// projection is a real reduction and is counted as one. `billed` below is the new,
+			// narrower flag: it alone gates everything that describes a provider call actually sent.
+			ran bool
+			// billed marks a slot whose leader sent an actual provider call, detected from
+			// callSink.Start() once RunExtractionDetail returns: zero means no call was sent
+			// (#1901). It gates metrics.RecordExtractionCall, the calls[k] ledger row, and
+			// e.ratios.observe — the ratio tracker prices a provider call, and a deterministic run
+			// made none, so it must not be allowed to teach the tracker that one was free.
+			billed bool
 		}
 		out := make([]outT, len(cands))
 		// One deferred debug record per call, invoked after phase 3 so `accepted` describes the
@@ -1349,11 +1364,29 @@ func (e *ExtractLLM) Offload(req *bschemas.BifrostChatRequest, rep *components.R
 				out[k] = outT{projected: res, summary: sum}
 				return
 			}
+			out[k].ran = true
+			// NO PROVIDER CALL SENT (#1901): the leader ran RunExtractionDetail end to end, but
+			// callSink saw nothing to time-stamp. This is the `deterministic` strategy's own
+			// shape — DeterministicProject never touches `model` — and callSink.Start() covers
+			// every other path that can return before sending one (an early return inside
+			// runStarlark or runRLMBatched) in the same one check, rather than naming each path
+			// here. Book this exactly like a single-flight follower's result as far as the call
+			// ledger and the ratio tracker are concerned: no latency sample, no ModelCall row
+			// (calls[k] stays its zero value, so the Component filter below drops it), and no
+			// e.ratios observation, because that tracker prices a provider call and this run
+			// made none. The projection itself is still real work, so phase 3 still splices it
+			// and books the saving on out[k].ran below.
+			if callSink.Start().IsZero() {
+				if res != "" && res != cands[k].content {
+					out[k].projected, out[k].summary = res, sum
+				}
+				return
+			}
 			latency := float64(time.Since(start).Milliseconds())
 			metrics.RecordExtractionCall(rep.Component, latency)
 			_, inTok, outTok := callSink.Totals()
 			cw, cr := callSink.CacheTotals()
-			out[k].called = true
+			out[k].billed = true
 			calls[k] = components.ModelCall{
 				Component: rep.Component, Model: callModel,
 				Strategy: strategy, Aggressiveness: string(e.aggro),
@@ -1616,8 +1649,11 @@ func (e *ExtractLLM) Offload(req *bschemas.BifrostChatRequest, rep *components.R
 			// one trial call per window while saturation lasts, not maxExploreCalls per session.
 			// The "observe nothing while refusing" rule stays: it is correct.
 			//
-			// Only for a slot that actually MADE A CALL — see outT.called for why the condition is
-			// an explicit flag rather than a proxy.
+			// Only for a slot whose leader actually RAN — see outT.ran for why the condition is
+			// an explicit flag rather than a proxy. This books the saving even when the leader's
+			// only strategy was `deterministic` and sent no provider call (#1901): the splice is a
+			// real reduction either way, and the component's own saving metrics are not the ratio
+			// tracker. e.ratios.observe is gated separately, by out[k].billed, a few lines below.
 			//
 			// LOAD-BEARING AS OF #195, and it was a defence before that — the change is worth
 			// stating because the paragraph a reader consults before relaxing this guard used to
@@ -1642,10 +1678,16 @@ func (e *ExtractLLM) Offload(req *bschemas.BifrostChatRequest, rep *components.R
 			// The follower's saving stays UNBOOKED — its leader books the shared result once, and
 			// attributing it twice would over-count. Booking per spliced message rather than per
 			// call is the real fix and is larger than this change.
-			if out[k].called {
+			if out[k].ran {
 				calls[k].Accepted = true
 				calls[k].SavedTokens = out[k].saved
-				e.ratios.observe(out[k].saved, before)
+				// THE RATIO TRACKER PRICES A PROVIDER CALL, so it is fed only when one was sent
+				// (#1901). A deterministic-only run still gets credit on every line below this
+				// one — RecordExtractionSaving, RecordExtractionValue, Accepted, SavedTokens — but
+				// must not teach the economic gate that a call this cheap is the going rate.
+				if out[k].billed {
+					e.ratios.observe(out[k].saved, before)
+				}
 				metrics.RecordExtractionSaving(rep.Component, out[k].saved)
 				// What the removal was WORTH, at this turn's regime. On a cold sweep that is the
 				// cache-write rate; the replays above are credited at the read rate.
