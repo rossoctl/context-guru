@@ -326,7 +326,7 @@ Labels in this section:
 |---|---|---|
 | `model` | As in 5.1 | The model whose cache the ping kept warm. |
 | `outcome` | `ok`, `failed`, `timeout`, `skipped` | `ok`: the ping succeeded. `failed`: the provider returned an error. `timeout`: no answer in time; the ping ran to the keeper's 60 s timeout (#754). `skipped`: the proxy chose not to ping, for example because a sibling thread kept the cache warm. |
-| `operator` | `context-guru.extract_llm_sweep` today | On the `llm_plugin_*` series only (below): which context operator the spend belongs to. A central collector's attribute filter must keep it. |
+| `operator` | For example `context-guru.extract_llm_sweep`, `context-guru.summarize` | On the `llm_plugin_*` series only (below): which context operator the spend belongs to. A central collector's attribute filter must keep it. |
 
 
 | Metric | Type | Unit | Labels | Meaning |
@@ -336,7 +336,7 @@ Labels in this section:
 | `llm_keepalive_estimated_cost_usd_total` | counter | none | `model` | Part of the ping cost that is a projection, not a billed figure: the `timeout` pings. Sub-set of the line above. |
 | `llm_keepalive_rescue_usd_total` | counter | none | `model` | Saving from rescues (`rescue` effect). |
 | `llm_keepalive_shared_warm_tokens_total` | counter | 1 | `model` | Tokens not credited because a sibling thread kept them warm (#853). |
-| `llm_plugin_tokens_total` | counter | 1 | `model`, `tier`, `operator` | Provider-billed tokens of a host's own context-operator spend, by tier. Today only the sweep's own answer on a split keep-alive, `operator="context-guru.extract_llm_sweep"`. |
+| `llm_plugin_tokens_total` | counter | 1 | `model`, `tier`, `operator` | Provider-billed tokens of a host's own context-operator spend, by tier: a sweep's own answer on a split keep-alive, and every other context operator's own model call (a late/detached call, a component's own summary or extraction), each tagged with its own operator. |
 | `llm_plugin_cost_usd_total` | counter | none | `model`, `operator` | What a host's own context-operator spend cost. |
 | `llm_plugin_estimated_cost_usd_total` | counter | none | `model`, `operator` | Part of the plugin cost that is priced from a fallback rate (the same rule as `llm_inference_estimated_cost_usd_total`, #1248 -- not the timeout-projection rule `llm_keepalive_estimated_cost_usd_total` follows). |
 
@@ -349,9 +349,10 @@ Net keep-alive value is `rescue_usd - cost_usd`.
 **A split keep-alive (#1888, cortex#2629) carries a sweep question** (`extract_llm_sweep`) in place of a plain ping: the proxy's ledger (`accrec.KeepAliveEntriesAs`) already splits that one provider call into the reduced ping's own spend and the sweep's own spend, both priced at the whole call's prompt tier (#1844). The metrics now split the same way:
 - `llm_keepalive_cost_usd_total` and `llm_keepalive_estimated_cost_usd_total` carry only the reduced ping's own share.
 - `llm_plugin_cost_usd_total`, `llm_plugin_estimated_cost_usd_total` and `llm_plugin_tokens_total` carry the sweep's own share, tagged `operator="context-guru.extract_llm_sweep"`.
-- The two keep-alive counters plus `llm_plugin_cost_usd_total` for the same ping add up to the whole provider call.
+- The two keep-alive counters plus `llm_plugin_cost_usd_total` for the same ping add up to the whole provider call, when both prices come from the one rate table (a later rate change between the request's own price and the ping's own re-price can leave a small remainder, see `accrec.KeepAlivePluginSplit.PingCostUSD`).
 - A plain keep-alive (no sweep) pushes exactly what it pushed before this change: the whole call on `llm_keepalive_cost_usd_total`, nothing on `llm_plugin_*`.
-- Only the sweep pushes to `llm_plugin_*` today. A host's other context-operator spend (compaction calls, summaries) does not push there yet.
+
+**Every other context operator's own model call also pushes to `llm_plugin_*` (#1894, cortex#2635).** Beyond a keep-alive's sweep share above, the proxy's ledger books a spend operation for every call a context operator makes on its own: an inline call (`accrec.CallOps`) and a late/detached call (`accrec.LateSpendOps`), for example a component's own summary or extraction. `accrec.CallOperatorSpends` sums these, by operator and by model, from the same request's priced `accountant.Result`, and the proxy pushes each sum through the same instruments the sweep share uses, tagged with its own operator and its own model (which can differ from the request's own model). The agent's own call never reaches `llm_plugin_*`: it is priced from the response's own billed usage, directly into `llm_inference_*`, never from a ledger operation. A call marked `BilledElsewhere` (for example a keep-alive substitute, already booked on the ping row it replaced) never becomes a spend operation, so it is never counted here either, and never twice.
 
 The OTel instrument names are `llm.plugin.tokens`, `llm.plugin.cost.usd` and `llm.plugin.estimated_cost.usd`, this repo's own dotted style for a USD counter (as `llm.inference.cost.usd` and `llm.keepalive.cost.usd` already are). Cortex's counterpart (cortex#2629) names its two cost instruments `llm.plugin.cost_usd` and `llm.plugin.estimated_cost_usd` instead, its own style; the Prometheus conversion (above) maps both to the same series, `llm_plugin_cost_usd_total` and `llm_plugin_estimated_cost_usd_total`, so the two hosts still push one series each.
 

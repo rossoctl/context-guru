@@ -213,6 +213,7 @@ func (c *capture) accCompute(usage Usage, usageOK bool) (accountant.Result, bool
 			// The metrics are booked before the rescue counter and the ping-facts drop, as they always were.
 			AfterCompute: func(res accountant.Result) {
 				c.observeMetrics(res, usage.accrec().Accountant(), int(usage.Output))
+				c.observeOperatorSpend(res)
 			},
 			Session: c.accMeta.Session, Thread: c.accThread, KaPings: c.kaPings, PingWindow: c.accPingWindow, Pings: c.pings,
 		})

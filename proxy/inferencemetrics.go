@@ -9,6 +9,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
@@ -48,6 +51,9 @@ type InferenceMetrics struct {
 	failOpen     metric.Int64Counter
 	// components bounds the `component` label to the shipped list. Nil keeps every name (a test).
 	components map[string]bool
+	// operators bounds the "operator" label on llm.plugin.* to the shipped list, the same way
+	// components bounds "component". Nil keeps every name (a test).
+	operators map[string]bool
 }
 
 // compactRoute is the route of POST /compact. It reaches finish, but it never calls a provider.
@@ -71,6 +77,19 @@ func NewInferenceMetrics(m metric.Meter, prices modelinfo.Pricer, components ...
 		for _, c := range components {
 			im.components[c] = true
 		}
+		// operators bounds the "operator" label on llm.plugin.* the same way im.components bounds
+		// "component": a registered component's own operator name (accwire.Operator), every operator
+		// outside the registry (accwire.OperatorsOutsideRegistry), and the sweep's own operator
+		// (accrec.SweepOperator, #1888). Nil (no components given, a test) keeps every name, as
+		// im.components does.
+		im.operators = make(map[string]bool, len(components)+len(accwire.OperatorsOutsideRegistry())+1)
+		for _, c := range components {
+			im.operators[accwire.Operator(c)] = true
+		}
+		for _, op := range accwire.OperatorsOutsideRegistry() {
+			im.operators[op] = true
+		}
+		im.operators[accrec.SweepOperator] = true
 	}
 	var err error
 	i64 := func(dst *metric.Int64Counter, name, desc string) {
@@ -222,6 +241,17 @@ func (im *InferenceMetrics) component(name string) string {
 	return "other"
 }
 
+// operator bounds the "operator" label on llm.plugin.* the same way component bounds "component"
+// (round-1 review, non-blocking): a value outside the shipped list (a registered component's own
+// operator name, every operator outside the registry, or the sweep's own operator) reads "other",
+// so an unbounded operator name never opens a new series.
+func (im *InferenceMetrics) operator(name string) string {
+	if im.operators == nil || im.operators[name] {
+		return name
+	}
+	return "other"
+}
+
 // observePing books one keep-alive ping row as ok, failed or timeout. A ping that ran to the
 // keeper's timeout writes a row marked dash.StopTimeoutEstimated (#754), so it is reported as
 // timeout, and its cost is the keeper's projection, not a measured figure. A skipped ping leaves no
@@ -254,29 +284,45 @@ func (im *InferenceMetrics) observePing(ctx context.Context, e *dash.Event, mode
 		}
 	}
 	if e.PluginOperator != "" {
-		im.observePlugin(ctx, e, model)
+		im.observePlugin(ctx, model, e.PluginOperator, e.PluginUsage, e.PluginCostUSD, e.PluginEstimatedCostUSD)
 	}
 }
 
-// observePlugin books a host's own context-operator spend that a keep-alive carried (today only a split
-// keep-alive's sweep share, e.PluginOperator == accrec.SweepOperator, #1888 / cortex#2629). Attributes
-// match the Cortex counterpart's (cortex#2629) exactly, so the two hosts push the same series: "model",
-// "tier" on the token counter, plus "operator" on every instrument. No unit: a Prometheus remote-write
-// series name must stay the same in both hosts, and a unit would change it.
-func (im *InferenceMetrics) observePlugin(ctx context.Context, e *dash.Event, model string) {
-	op := attribute.String("operator", e.PluginOperator)
+// observePlugin books one host-own context-operator spend to llm.plugin.*: today a split keep-alive's
+// sweep share (observePing, e.PluginOperator == accrec.SweepOperator, #1888 / cortex#2629) and every
+// other context operator's own model call (ObserveOperatorSpend, accrec.CallOperatorSpends, #1894 /
+// cortex#2635) share this one path, so neither needs its own metric. Attributes match the Cortex
+// counterpart's (cortex#2629) exactly, so the two hosts push the same series: "model", "tier" on the
+// token counter, plus "operator" on every instrument. No unit: a Prometheus remote-write series name
+// must stay the same in both hosts, and a unit would change it.
+func (im *InferenceMetrics) observePlugin(ctx context.Context, model, operator string, usage accountant.CallUsage, costUSD, estimatedCostUSD float64) {
+	op := attribute.String("operator", im.operator(operator))
 	tier := func(name string) metric.AddOption {
 		return metric.WithAttributes(attribute.String("model", model), attribute.String("tier", name), op)
 	}
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.Input), tier("input"))
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.CacheRead), tier("cache_read"))
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.CacheWrite-e.PluginUsage.CacheWrite1h), tier("cache_write_5m"))
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.CacheWrite1h), tier("cache_write_1h"))
-	im.pluginTokens.Add(ctx, int64(e.PluginUsage.Output), tier("output"))
-	if e.PluginCostUSD > 0 {
+	im.pluginTokens.Add(ctx, int64(usage.Input), tier("input"))
+	im.pluginTokens.Add(ctx, int64(usage.CacheRead), tier("cache_read"))
+	im.pluginTokens.Add(ctx, int64(usage.CacheWrite-usage.CacheWrite1h), tier("cache_write_5m"))
+	im.pluginTokens.Add(ctx, int64(usage.CacheWrite1h), tier("cache_write_1h"))
+	im.pluginTokens.Add(ctx, int64(usage.Output), tier("output"))
+	if costUSD > 0 {
 		attrs := metric.WithAttributes(attribute.String("model", model), op)
-		im.pluginCost.Add(ctx, e.PluginCostUSD, attrs)
-		im.pluginEstimatedCost.Add(ctx, e.PluginEstimatedCostUSD, attrs)
+		im.pluginCost.Add(ctx, costUSD, attrs)
+		im.pluginEstimatedCost.Add(ctx, estimatedCostUSD, attrs)
+	}
+}
+
+// ObserveOperatorSpend books every context operator's own model-call spend a request's ledger priced
+// (accrec.CallOperatorSpends), beyond a keep-alive's sweep share, which observePing already books
+// (#1888): the two never overlap, since a keep-alive's calls never reach a request's own ops (#1894,
+// cortex#2635). A panic costs the metric only: the caller recovers it, as every other Observe* does.
+func (im *InferenceMetrics) ObserveOperatorSpend(spends []accrec.OperatorSpend) {
+	if im == nil {
+		return
+	}
+	ctx := context.Background()
+	for _, s := range spends {
+		im.observePlugin(ctx, label(s.Model), s.Operator, s.Usage, s.CostUSD, s.EstimatedCostUSD)
 	}
 }
 

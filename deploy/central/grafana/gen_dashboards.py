@@ -305,10 +305,12 @@ def cache():
     P.append(series(10, "Plugin spend by operator (USD per hour)",
                     [(f'{rate("llm_plugin_cost_usd_total", "operator")} * 3600', "{{operator}}")],
                     0, 32, 24, 8, unit=USD, stack=True, bars=True,
-                    desc="A host's own context-operator spend that a keep-alive carried (context-guru#1888 / cortex#2629): "
-                         "today only a sweep question standing in for a ping, operator \"context-guru.extract_llm_sweep\" "
-                         "(Cortex's own prefix on its own proxy series). Not part of the keep-alive panel above: the "
-                         "ping's own share stays there, this is the sweep's own share."))
+                    desc="Every context operator's own model-call spend: a keep-alive's sweep question standing in for "
+                         "a ping (context-guru#1888 / cortex#2629, operator \"context-guru.extract_llm_sweep\"), and every "
+                         "other operator's own call the proxy's ledger books -- a late/detached call, a component's own "
+                         "summary or extraction -- labeled by its own operator name (context-guru#1894 / cortex#2635). "
+                         "Not part of the keep-alive panel above: the ping's own share stays there; this panel is the "
+                         "operators' own shares."))
     return dash("central-cache", "Cache and keep-alive", "Does the cache pay, and do pings pay?", P, ["cache"])
 
 
