@@ -18,6 +18,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/testutil"
@@ -259,6 +260,21 @@ func TestNoDashboardStillBuildsTheTracker(t *testing.T) {
 	hd, _, _ := accHandler(t, up.URL)
 	if hd.savings == nil {
 		t.Error("a handler with a dashboard must build the tracker")
+	}
+}
+
+// TestAccCaptureMarksAHostedLeanCaptureHosted is the regression test for round-1 review of #1917:
+// accCapture (the lean capture a hosted proxy with no recorder runs the accountant on, #1451) must
+// set hosted the same way newCapture does, or a hosted server with the dashboard off sends its OWN
+// zone as time.tz_offset_min (accrec.TZOffsetMin(c.start, !c.hosted) would see local=true).
+func TestAccCaptureMarksAHostedLeanCaptureHosted(t *testing.T) {
+	h := &Handler{opts: Options{Tenants: &TenantSource{}, Prices: fixedPricer{}}, savings: newSavingsTracker()}
+	c := h.accCapture(nil, time.Now(), "anthropic", "/v1/messages", &Tenancy{}, agent.Client{}, "proj")
+	if c == nil {
+		t.Fatal("accCapture returned nil")
+	}
+	if !c.hosted {
+		t.Fatal("a hosted deployment's lean capture must carry hosted=true, the same rule as newCapture")
 	}
 }
 
