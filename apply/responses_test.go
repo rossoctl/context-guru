@@ -114,6 +114,33 @@ func TestResponsesSessionIDForMatchesBodyOpts(t *testing.T) {
 	}
 }
 
+// TestResponsesLeavesColdCacheUnknownAcrossALongIdleGap (context-guru#1912, PR A): the Responses
+// route never sets Trace.ColdCache/.ColdCacheKnown (apply/responses.go's own comment next to the
+// Ctx it builds) — OpenAI's retention there is a guaranteed minimum, never proof of expiry, so
+// even a long idle gap must read unknown, never cold or hot.
+func TestResponsesLeavesColdCacheUnknownAcrossALongIdleGap(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.6","instructions":"stable","input":[{"role":"user","content":"task"}]}`)
+	st, tr := store.NewMemory(store.Options{}), modes.NewTracker(0)
+	base := time.Unix(1_700_000_000, 0)
+	run := func(at time.Duration) apply.Result {
+		return apply.BodyOpts(context.Background(), nil, st, apply.Opts{
+			Provider: bschemas.OpenAI, API: "responses", Tracker: tr, Tenant: "t",
+			Body: body, Now: base.Add(at),
+		})
+	}
+	run(0)
+	res := run(time.Hour) // long past any Anthropic-shaped TTL; OpenAI's here is only a minimum
+	if res.Trace.ColdCacheKnown {
+		t.Fatalf("ColdCacheKnown = true, want false: the Responses route never runs the cold check")
+	}
+	if res.Trace.ColdCache {
+		t.Fatalf("ColdCache = true, want false")
+	}
+	if got := apply.HostCachePhase(res.Trace.ColdCache, res.Trace.ColdCacheKnown); got != "unknown" {
+		t.Fatalf("HostCachePhase = %q, want %q", got, "unknown")
+	}
+}
+
 func TestResponsesEnvelopeToolTransforms(t *testing.T) {
 	cfg := pipe(t, "pipeline: [toolschema, toolfilter]\ncomponents:\n  toolfilter: {remove: [unused, Keep]}\n")
 	p, _ := cfg.Build(nil)
