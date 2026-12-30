@@ -82,10 +82,15 @@ func KeepAliveEntriesAs(r components.KeepAliveReport, host, threadID string) (pi
 	}
 	rest := Usage{FreshInput: r.FreshInput - a.FreshInput, CacheRead: r.CacheRead - a.CacheRead,
 		CacheWrite: r.CacheWrite - a.CacheWrite, CacheWrite1h: r.CacheWrite1h - a.CacheWrite1h}
+	// wholePromptTokens is the WHOLE provider call's prompt size (CacheWrite already counts CacheWrite1h once, as
+	// components.SweepAnswerTokens' comment says), the rate tier both split parts must be priced at so they add up
+	// to the call priced once (cortex#2622 review comment).
+	wholePromptTokens := r.FreshInput + r.CacheRead + r.CacheWrite
 	ping = pingOf(r, host, threadID, rest, int(r.Output-a.Output))
+	ping.PromptTokens = wholePromptTokens
 	sweep = &accountant.Operation{
 		ID: "sweep-answer", Kind: accountant.KindSpend, Operator: SweepOperator,
-		Call: &accountant.ModelCall{Host: host, Model: r.Model, Usage: accountant.CallUsage{
+		Call: &accountant.ModelCall{Host: host, Model: r.Model, PromptTokens: wholePromptTokens, Usage: accountant.CallUsage{
 			Usage:  Usage{FreshInput: a.FreshInput, CacheRead: a.CacheRead, CacheWrite: a.CacheWrite, CacheWrite1h: a.CacheWrite1h}.Accountant(),
 			Output: int(a.Output)}},
 	}
