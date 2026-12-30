@@ -66,6 +66,15 @@ func (d *Dedup) Offload(req *schemas.BifrostChatRequest, rep *components.Report,
 			rep.Gate("no_earlier_identical_output")
 			continue
 		}
+		// The same output from another command is news, not a repeat: often the environment
+		// now answers every command with one error. Collapsing it told the model "repeat of
+		// earlier `cp …`" after `echo hello`; it never saw the "Disk full" error again and ran
+		// test commands 1,044 times (E23 reshard-c4-data). Both commands are in the prefix,
+		// so the decision does not change as the transcript grows.
+		if now, then := pairs[i].Command(), pairs[first].Command(); now != "" && then != "" && now != then {
+			rep.Gate("same_output_other_command")
+			continue
+		}
 		// Later duplicate: collapse to a pointer (stash+marker in full mode). The note
 		// names the earlier CALL where one is recoverable, never the earlier position.
 		note := dedupNote(pairs[first])

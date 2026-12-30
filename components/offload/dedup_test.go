@@ -281,3 +281,42 @@ func TestDedupKeepsAnExpandedOutputAfterARestart(t *testing.T) {
 		t.Fatalf("the mark must survive a restart, even with metadata-only session state: %v", g)
 	}
 }
+
+// E23 run 5 reshard-c4-data: the agent's disk filled up, and from then on every command
+// returned the same "Disk full" error. Dedup collapsed each new copy into "[repeat of
+// earlier `cp -a …`]", also when the model had run `echo hello`. So the model never saw the
+// error again, decided the Bash tool was stuck, and ran test commands 1,044 times (1,073
+// calls, +$19.23). The same output from a DIFFERENT command is news, not a repeat: keep it.
+func TestDedupKeepsTheSameOutputFromAnotherCommand(t *testing.T) {
+	failure := "Exit code 1\n" + strings.Repeat("Disk full: the volume has 0 MB free\n", 20)
+	var msgs []bschemas.ChatMessage
+	msgs = callMsgs(msgs, "Bash", map[string]string{"command": "cp -a /tmp/out /tmp/restore"}, failure)
+	msgs = callMsgs(msgs, "Bash", map[string]string{"command": "echo hello"}, failure)
+	msgs = callMsgs(msgs, "Bash", map[string]string{"command": "true"}, failure)
+
+	got, rep := runDedup(t, dedupFor(t), msgs)
+
+	for _, i := range []int{3, 5} { // assistant, tool, assistant, tool, assistant, tool
+		if got[i] != failure {
+			t.Fatalf("message %d is the same output from another command, so it must stay verbatim; got %q", i, got[i])
+		}
+	}
+	if n := rep.Gates["same_output_other_command"]; n != 2 {
+		t.Fatalf("same_output_other_command gate = %d, want 2", n)
+	}
+}
+
+// The rule must not stop dedup where it is right: the same command with the same output
+// still collapses to the pointer that names the command.
+func TestDedupStillCollapsesTheSameCommandWithTheSameOutput(t *testing.T) {
+	failure := "Exit code 1\n" + strings.Repeat("Disk full: the volume has 0 MB free\n", 20)
+	var msgs []bschemas.ChatMessage
+	msgs = callMsgs(msgs, "Bash", map[string]string{"command": "cp -a /tmp/out /tmp/restore"}, failure)
+	msgs = callMsgs(msgs, "Bash", map[string]string{"command": "cp -a /tmp/out /tmp/restore"}, failure)
+
+	got, _ := runDedup(t, dedupFor(t), msgs)
+
+	if !strings.Contains(got[3], "[repeat of earlier `cp -a /tmp/out /tmp/restore`; expand <<cg:") {
+		t.Fatalf("the same command with the same output must collapse to the pointer; got %q", got[3])
+	}
+}

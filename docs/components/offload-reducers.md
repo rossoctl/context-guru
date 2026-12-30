@@ -17,6 +17,11 @@ is lossy but reversible — every cut is stashed behind a `<<cg:HASH>>` marker a
 `dedup` replaces a tool output byte-identical to an earlier one in the same request with a short
 pointer + `<<cg:HASH>>` marker. Exact match only (near-duplicate is deferred).
 
+It collapses a repeat only when the same command made both copies. When another command gives the
+same output, dedup keeps it in full. The same answer to a new command is news: often the
+environment now gives one error for every command, such as a full disk. If dedup hides that error,
+the agent cannot see why its commands fail.
+
 ### Before → After
 
 ```
