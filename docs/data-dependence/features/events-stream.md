@@ -232,4 +232,4 @@ the dashboard off, or when the dashboard-on attribution never ran (a fail-open p
 is absent, never a guess. No message text, tool output or free string; only one of the four fixed
 labels above. To turn it off, turn off the dashboard-on path's own attribution, or turn off the
 events stream (`events.enabled: false`). Enum values chosen by David Boaz on #1912 (2026-12-30).
-**Awaiting its own sign-off — decided-by not yet recorded.**
+Decided by: David Boaz, rossoctl/context-guru#1922 (2026-12-30).
