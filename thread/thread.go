@@ -26,6 +26,10 @@
 // comes first, and choosing by turn count would re-key a live thread. One case is still open: after
 // a proxy restart mid-session, a header-less SUBAGENT that speaks before the main agent declares
 // tools too and takes "".
+//
+// A main agent that lost "" gets it back (#1906), for a client that marks every subagent request with
+// an agent id (ClientFacts.MarksSubagents): a request with tools and no agent id that matches no thread
+// but continues the conversation of the thread that holds "" takes "", and that thread moves to a "p:" id.
 package thread
 
 import (
@@ -222,6 +226,23 @@ func ValidHeaderID(v string) bool {
 // Each call records the request as its thread's newest turn, so call it once per request. A host
 // calls ResolveSession, which adds the empty-session rule and fails open.
 func (t *Tracker) Resolve(scope, agentID string, body []byte, agentCompaction bool) Result {
+	return t.ResolveFacts(scope, agentID, body, agentCompaction, ClientFacts{})
+}
+
+// ClientFacts are facts about the client of one request that the thread rules use. The host takes
+// them from its agent.Client (this package never reads a header and never names a client). The zero
+// value is "no signal", which gives the rules that held before the fact existed.
+type ClientFacts struct {
+	// MarksSubagents is true when the client sends an agent id on EVERY subagent request
+	// (agent.Client.MarksSubagents). A request of such a client that carries no agent id is the main
+	// agent. For any other client the field is false, and a header-less request with tools can be a
+	// fork of the main agent.
+	MarksSubagents bool
+}
+
+// ResolveFacts is Resolve with the client facts of the request. Resolve is ResolveFacts with the zero
+// ClientFacts.
+func (t *Tracker) ResolveFacts(scope, agentID string, body []byte, agentCompaction bool, facts ClientFacts) Result {
 	if t == nil || scope == "" {
 		return Result{ID: Primary, Source: SourceSession}
 	}
@@ -305,7 +326,7 @@ func (t *Tracker) Resolve(scope, agentID string, body []byte, agentCompaction bo
 	case compacted != nil:
 		res = Result{ID: compacted.id, Source: SourcePrefix}
 	default:
-		id, after := s.newID(sums, hasTools, model)
+		id, after := s.newID(sums, mass, hasTools, model, agentID == "" && facts.MarksSubagents)
 		res = Result{ID: id, Source: SourcePrefix, AfterCompaction: after}
 	}
 	if !ok {
@@ -347,12 +368,21 @@ func (t *Tracker) Resolve(scope, agentID string, body []byte, agentCompaction bo
 // main agent's; anything else is named after its own fingerprint, which differs from every other
 // thread's (a fork has its parent's prefix but not its parent's full message list).
 //
+// marksMain is true when the client marks every subagent request with an agent id and this request
+// has none: it is the main agent (see ClientFacts.MarksSubagents).
+//
 // The primary goes to the main agent, told by METADATA, not order: the main agent declares tools
 // (Claude Code's 23, Codex's exec_command), while an auxiliary request (Claude Code's security
 // monitor, a title) declares none. So a tool-less thread holds the primary id only until the first
 // thread with tools arrives; it then gets its own id. A client that never declares tools keeps
 // its first thread as the primary, exactly as before.
-func (s *sessionState) newID(sums []uint64, hasTools bool, model string) (string, bool) {
+//
+// A thread with tools also takes the primary from a holder with tools, in one case only: marksMain
+// is true, and the request continues the holder's conversation (mostShared names the holder). This
+// is how the main agent gets "" back after it lost it to a p: id (#1906). The old holder moves to a
+// fingerprint id, as above. A client that does not mark its subagents never gets this case, because
+// without the mark a fork with tools cannot be told from the main agent.
+func (s *sessionState) newID(sums []uint64, mass []int, hasTools bool, model string, marksMain bool) (string, bool) {
 	holder := s.find(Primary)
 	switch {
 	case holder == nil && !s.hasPrefixThread():
@@ -384,6 +414,12 @@ func (s *sessionState) newID(sums []uint64, hasTools bool, model string) (string
 		// auto-mode classifier above) can be marked compacting by mistake. It keeps its id, but its
 		// next request is not reported as the request after a compaction.
 		return succ.id, succ.tools || succ.id == Primary
+	}
+	// The hand-over to a main agent that lost "" (#1906). It runs after the compaction lookup, so a
+	// post-compaction request keeps taking its own compacting thread's id.
+	if holder != nil && hasTools && holder.tools && marksMain && s.mostShared(sums, mass) == holder {
+		holder.id = fingerprintID(holder.sum)
+		return Primary, false
 	}
 	// The same fingerprint as a thread that has since moved on is a resent request from that
 	// thread's past; the caller then joins it, which is right, since the prefix is the same.

@@ -24,7 +24,7 @@ func (h *Handler) threadFor(r *http.Request, cl agent.Client, tenantID, session 
 	if !ok && session != "" {
 		lg.Debug("cg.thread_header_invalid", "session", session, "header", cl.AgentIDHeader, "client", cl.Name)
 	}
-	res, err := h.threads.ResolveSession(tenantID, session, agentID, body, agentCompaction)
+	res, err := h.threads.ResolveSessionFacts(tenantID, session, agentID, body, agentCompaction, thread.ClientFacts{MarksSubagents: cl.MarksSubagents()})
 	if err != nil {
 		lg.Error("context-guru: recovered from panic in thread identification; using the session", "panic", err)
 	}

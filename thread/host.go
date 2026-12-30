@@ -41,6 +41,14 @@ func HeaderAgentID(v string) (id string, ok bool) {
 // agentID is HeaderAgentID's result. body and agentCompaction are as for Resolve: pass the
 // request as the agent sent it, and agent.IsClientCompaction of that same Client and body (the mark, then the prompt match).
 func (t *Tracker) ResolveSession(tenant, session, agentID string, body []byte, agentCompaction bool) (res Result, err error) {
+	return t.ResolveSessionFacts(tenant, session, agentID, body, agentCompaction, ClientFacts{})
+}
+
+// ResolveSessionFacts is ResolveSession with the client facts of the request (ClientFacts). A host
+// that holds an agent.Client passes ClientFacts{MarksSubagents: cl.MarksSubagents()}. ResolveSession
+// is the same call with the zero ClientFacts, so a host that does not pass them keeps the rules
+// that held before the facts existed.
+func (t *Tracker) ResolveSessionFacts(tenant, session, agentID string, body []byte, agentCompaction bool, facts ClientFacts) (res Result, err error) {
 	if session == "" {
 		return Result{ID: Primary, Source: SourceSession}, nil
 	}
@@ -49,7 +57,7 @@ func (t *Tracker) ResolveSession(tenant, session, agentID string, body []byte, a
 			res, err = Result{ID: Primary, Source: SourceSession}, fmt.Errorf("thread: recovered from panic: %v", rec)
 		}
 	}()
-	return t.Resolve(tenant+"\x00"+session, agentID, body, agentCompaction), nil
+	return t.ResolveFacts(tenant+"\x00"+session, agentID, body, agentCompaction, facts), nil
 }
 
 // SplitScope is ResolveSession's own join, in reverse: given a scope WithOnEvict reported for a
