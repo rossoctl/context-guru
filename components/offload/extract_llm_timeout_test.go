@@ -9,6 +9,7 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/store"
 )
@@ -16,11 +17,19 @@ import (
 // slowModel blocks until its context is cancelled, i.e. it always exhausts whatever
 // per-call deadline extract_llm imposes. That is the behaviour of a real compaction
 // model queued behind a saturated GPU.
+//
+// It marks the call on ctx's cheapmodel sink the way cheapmodel/send.go's own
+// BeginCall/End pair does, start before the wait and End(Err) after: a real send sends
+// the call BEFORE it can time out, so callSink.Start() is non-zero on a real timeout.
+// Without this, extract_llm's #1901 "was a provider call sent" check (callSink.Start())
+// would read a timed-out call as if none had been sent at all.
 type slowModel struct{ calls int64 }
 
 func (m *slowModel) Complete(ctx context.Context, _ string) (string, error) {
 	atomic.AddInt64(&m.calls, 1)
+	call := cheapmodel.BeginCall(ctx, "test-model")
 	<-ctx.Done()
+	call.End(cheapmodel.CallOutcome{Err: ctx.Err()})
 	return "", ctx.Err()
 }
 

@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/logging"
 	"github.com/rossoctl/context-guru/store"
@@ -17,10 +19,16 @@ import (
 // shrinkingModel returns a Starlark program that drops every line but the first, so the
 // extraction is ACCEPTED and the record under test carries a real saving rather than a
 // rejection. Nothing here is about the program's cleverness: the test needs the accept branch.
+//
+// It marks the call on ctx's cheapmodel sink, the way a real cheapmodel send does
+// (cheapmodel/send.go: BeginCall/End), so extract_llm's #1901 "was a provider call sent"
+// check (callSink.Start()) reads this as the real model call it represents, not as the
+// `deterministic` strategy's no-call case.
 type shrinkingModel struct{ calls int }
 
-func (m *shrinkingModel) Complete(_ context.Context, _ string) (string, error) {
+func (m *shrinkingModel) Complete(ctx context.Context, _ string) (string, error) {
 	m.calls++
+	cheapmodel.NoteResultForTest(ctx, time.Now(), cheapmodel.CallResult{Status: 200})
 	return "```python\ndef transform(text):\n    return text.split(\"\\n\")[0]\n```", nil
 }
 

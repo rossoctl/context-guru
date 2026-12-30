@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 )
 
@@ -111,9 +112,13 @@ type parkingModel struct {
 	calls   int64
 }
 
-func (m *parkingModel) Complete(_ context.Context, _ string) (string, error) {
+func (m *parkingModel) Complete(ctx context.Context, _ string) (string, error) {
 	atomic.AddInt64(&m.calls, 1)
 	<-m.release
+	// Marked on ctx's cheapmodel sink the way a real cheapmodel send does, so extract_llm's
+	// #1901 "was a provider call sent" check (callSink.Start()) reads this as the real call
+	// it represents, whatever reply it returns.
+	cheapmodel.NoteResultForTest(ctx, time.Now(), cheapmodel.CallResult{Status: 200})
 	return m.reply, nil
 }
 
