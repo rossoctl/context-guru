@@ -11,6 +11,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
@@ -50,6 +51,9 @@ type InferenceMetrics struct {
 	failOpen     metric.Int64Counter
 	// components bounds the `component` label to the shipped list. Nil keeps every name (a test).
 	components map[string]bool
+	// operators bounds the "operator" label on llm.plugin.* to the shipped list, the same way
+	// components bounds "component". Nil keeps every name (a test).
+	operators map[string]bool
 }
 
 // compactRoute is the route of POST /compact. It reaches finish, but it never calls a provider.
@@ -73,6 +77,19 @@ func NewInferenceMetrics(m metric.Meter, prices modelinfo.Pricer, components ...
 		for _, c := range components {
 			im.components[c] = true
 		}
+		// operators bounds the "operator" label on llm.plugin.* the same way im.components bounds
+		// "component": a registered component's own operator name (accwire.Operator), every operator
+		// outside the registry (accwire.OperatorsOutsideRegistry), and the sweep's own operator
+		// (accrec.SweepOperator, #1888). Nil (no components given, a test) keeps every name, as
+		// im.components does.
+		im.operators = make(map[string]bool, len(components)+len(accwire.OperatorsOutsideRegistry())+1)
+		for _, c := range components {
+			im.operators[accwire.Operator(c)] = true
+		}
+		for _, op := range accwire.OperatorsOutsideRegistry() {
+			im.operators[op] = true
+		}
+		im.operators[accrec.SweepOperator] = true
 	}
 	var err error
 	i64 := func(dst *metric.Int64Counter, name, desc string) {
@@ -224,6 +241,17 @@ func (im *InferenceMetrics) component(name string) string {
 	return "other"
 }
 
+// operator bounds the "operator" label on llm.plugin.* the same way component bounds "component"
+// (round-1 review, non-blocking): a value outside the shipped list (a registered component's own
+// operator name, every operator outside the registry, or the sweep's own operator) reads "other",
+// so an unbounded operator name never opens a new series.
+func (im *InferenceMetrics) operator(name string) string {
+	if im.operators == nil || im.operators[name] {
+		return name
+	}
+	return "other"
+}
+
 // observePing books one keep-alive ping row as ok, failed or timeout. A ping that ran to the
 // keeper's timeout writes a row marked dash.StopTimeoutEstimated (#754), so it is reported as
 // timeout, and its cost is the keeper's projection, not a measured figure. A skipped ping leaves no
@@ -268,7 +296,7 @@ func (im *InferenceMetrics) observePing(ctx context.Context, e *dash.Event, mode
 // token counter, plus "operator" on every instrument. No unit: a Prometheus remote-write series name
 // must stay the same in both hosts, and a unit would change it.
 func (im *InferenceMetrics) observePlugin(ctx context.Context, model, operator string, usage accountant.CallUsage, costUSD, estimatedCostUSD float64) {
-	op := attribute.String("operator", operator)
+	op := attribute.String("operator", im.operator(operator))
 	tier := func(name string) metric.AddOption {
 		return metric.WithAttributes(attribute.String("model", model), attribute.String("tier", name), op)
 	}

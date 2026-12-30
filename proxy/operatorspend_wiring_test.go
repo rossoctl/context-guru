@@ -7,27 +7,33 @@ import (
 	sdk "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/thread"
 )
 
-// TestAccCallSpendReachesLlmPluginThroughTheRealWiring drives a request's own ledger path
-// (accEndNow, accCallSpend, accCompute's BeforeCompute/AfterCompute, observeOperatorSpend) exactly as
-// the proxy runs it on every request (context-guru#1894, cortex#2635), the same setup
-// TestEveryRunCallIsOneSpendAndOneCallEvent uses for the call-event side of the same ops: c.runCalls
-// carries one inline operator call and one late (detached) operator call, as components.ModelCall, the
-// shape noteTrace builds from a real run. Neither call is the agent's own: both must reach
-// llm.plugin.*, tagged by their own operator, and neither may reach llm.inference.* (that family is
-// Observe's, never called here).
+// TestAccCallSpendReachesLlmPluginThroughTheRealWiring drives a request's own ledger path exactly as
+// the proxy runs it on every request (context-guru#1894, cortex#2635): accCompute alone, never a
+// manual accCallSpend or observeOperatorSpend call, so the test fails if the AfterCompute hook
+// (proxy/accountant_wire.go) is ever removed, and fails if a push is ever duplicated (round-1 review:
+// the previous version called both by hand ON TOP of accCompute's own BeforeCompute/AfterCompute, so
+// it booked every value twice and could not catch either regression). c.runCalls carries one inline
+// operator call and one late (detached) operator call, as components.ModelCall, the shape noteTrace
+// builds from a real run (the same capture setup TestEveryRunCallIsOneSpendAndOneCallEvent uses,
+// proxy/callevents_test.go, but driven through accCompute instead of noteTrace). Neither call is the
+// agent's own: both must reach llm.plugin.*, at exactly the cost CallCostOf prices them at, tagged by
+// their own operator, and neither may reach llm.inference.* (that family is Observe's, never called
+// here).
 func TestAccCallSpendReachesLlmPluginThroughTheRealWiring(t *testing.T) {
 	r := sdk.NewManualReader()
 	im, err := NewInferenceMetrics(sdk.NewMeterProvider(sdk.WithReader(r)).Meter("test"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	start := time.Now()
 	c := &capture{
 		savings: newSavingsTracker(), pricer: fixedPricer{}, inference: im,
-		start: time.Now(), model: "claude-3",
+		start: start, model: "claude-3",
 		accMeta: accountant.RequestMeta{RequestID: "req-1", Session: "sess-1", Model: "claude-3",
 			Billing: accountant.Billing{Mode: accountant.BillingAPI}},
 	}
@@ -42,20 +48,26 @@ func TestAccCallSpendReachesLlmPluginThroughTheRealWiring(t *testing.T) {
 			Reason: components.ReasonDeferred, PromptTokens: 150, CompletionTokens: 5},
 	}
 
-	c.accCallSpend()
-	res, ok := c.accCompute(Usage{FreshInput: 7000, Output: 34}, true)
-	if !ok {
+	if _, ok := c.accCompute(Usage{FreshInput: 7000, Output: 34}, true); !ok {
 		t.Fatal("accCompute did not price the request")
 	}
-	c.observeOperatorSpend(res)
+
+	wantInline, _ := accrec.CallCostOf(fixedPricer{}, accountant.ModelCall{Model: "claude-3",
+		Usage: accountant.CallUsage{Usage: accountant.Usage{Input: 200}, Output: 5}}, start)
+	wantLate, _ := accrec.CallCostOf(fixedPricer{}, accountant.ModelCall{Model: "claude-3",
+		Usage: accountant.CallUsage{Usage: accountant.Usage{Input: 150}, Output: 5}}, start)
+	if wantInline == nil || wantLate == nil {
+		t.Fatal("CallCostOf gave no cost to compare against")
+	}
 
 	all := collectAll(t, r)
 	byOp := floatByLabel(all["llm.plugin.cost.usd"], "operator")
-	if byOp["context-guru.summarize"] <= 0 {
-		t.Errorf("inline operator spend did not reach llm.plugin.cost.usd: %+v", byOp)
+	const eps = 1e-12
+	if got, want := byOp["context-guru.summarize"], *wantInline; got < want-eps || got > want+eps {
+		t.Errorf("inline operator spend = %v, want exactly %v (CallCostOf)", got, want)
 	}
-	if byOp["context-guru.extract"] <= 0 {
-		t.Errorf("late operator spend did not reach llm.plugin.cost.usd: %+v", byOp)
+	if got, want := byOp["context-guru.extract"], *wantLate; got < want-eps || got > want+eps {
+		t.Errorf("late operator spend = %v, want exactly %v (CallCostOf)", got, want)
 	}
 	for _, name := range []string{"llm.inference.requests", "llm.inference.tokens", "llm.inference.cost.usd"} {
 		if _, has := all[name]; has {
@@ -89,12 +101,9 @@ func TestAccCallSpendSkipsABilledElsewhereCall(t *testing.T) {
 			Reason: components.ReasonSubstitute, PromptTokens: 150, CompletionTokens: 5, BilledElsewhere: true},
 	}
 
-	c.accCallSpend()
-	res, ok := c.accCompute(Usage{FreshInput: 7000, Output: 34}, true)
-	if !ok {
+	if _, ok := c.accCompute(Usage{FreshInput: 7000, Output: 34}, true); !ok {
 		t.Fatal("accCompute did not price the request")
 	}
-	c.observeOperatorSpend(res)
 
 	all := collectAll(t, r)
 	for _, name := range []string{"llm.plugin.tokens", "llm.plugin.cost.usd", "llm.plugin.estimated_cost.usd"} {

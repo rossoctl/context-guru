@@ -496,6 +496,34 @@ func TestObserveOperatorSpendNoSpendsBooksNothing(t *testing.T) {
 	}
 }
 
+// TestObserveOperatorSpendBoundsTheOperatorLabel mirrors im.component's own bound (round-1 review,
+// non-blocking): an operator name outside the shipped list reads "other", a registered component's
+// own operator name (accwire.Operator) reads as itself.
+func TestObserveOperatorSpendBoundsTheOperatorLabel(t *testing.T) {
+	r := sdk.NewManualReader()
+	im, err := NewInferenceMetrics(sdk.NewMeterProvider(sdk.WithReader(r)).Meter("test"), nil, "summarize")
+	if err != nil {
+		t.Fatal(err)
+	}
+	im.ObserveOperatorSpend([]accrec.OperatorSpend{
+		{Operator: "context-guru.summarize", Model: "claude-3", CostUSD: 0.01,
+			Usage: accountant.CallUsage{Usage: accountant.Usage{Input: 100}}},
+		{Operator: "context-guru.not-shipped", Model: "claude-3", CostUSD: 0.02,
+			Usage: accountant.CallUsage{Usage: accountant.Usage{Input: 100}}},
+	})
+	all := collectAll(t, r)
+	byOp := floatByLabel(all["llm.plugin.cost.usd"], "operator")
+	if got := byOp["context-guru.summarize"]; got < 0.0099 || got > 0.0101 {
+		t.Errorf("a shipped operator's cost = %v, want 0.01 under its own name", got)
+	}
+	if got := byOp["other"]; got < 0.0199 || got > 0.0201 {
+		t.Errorf("an unshipped operator's cost = %v, want 0.02 under \"other\"", got)
+	}
+	if _, has := byOp["context-guru.not-shipped"]; has {
+		t.Errorf("an unshipped operator name reached the series directly: %v", byOp)
+	}
+}
+
 func healthEvent(rows ...dash.CompRow) *dash.Event {
 	e := goodEvent()
 	e.Components = rows
