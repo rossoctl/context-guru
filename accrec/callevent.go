@@ -16,6 +16,10 @@ type LateCallIn struct {
 	// Session, Tenant and Project are the session, the raw tenant id and the raw project of the request that
 	// reports the call. The events module hashes the tenant and the project. (Project: from #1859.)
 	Session, Tenant, Project string
+	// UserKey is the parent request's raw person key (accrec.RawUserKey), "" when the host has none for
+	// this call (for example a late call with no parent request body at hand). The events module hashes
+	// it (context-guru#1908).
+	UserKey string
 	// At is the time the call started, when the call itself does not say (ModelCall.StartedAt). The zero time
 	// uses ParentAt.
 	At time.Time
@@ -128,7 +132,7 @@ func CallEvent(c components.ModelCall, in LateCallIn) events.Call {
 		Failure:         events.Failure(c.Failure),
 		Error:           ErrorClassOf(c.ProviderError),
 		LatencyMs:       latency,
-		Identity:        events.IdentityFacts{TenantHash: in.Tenant, ProjectHash: in.Project},
+		Identity:        events.IdentityFacts{TenantHash: in.Tenant, ProjectHash: in.Project, UserHash: in.UserKey},
 	})
 	call.Call.Detached = IsLateCall(c) // BuildLateCall sets it for a late call; an inline call is not detached
 	return call

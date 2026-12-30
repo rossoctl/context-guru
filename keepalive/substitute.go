@@ -266,7 +266,7 @@ func (k *Keeper) recordSummarySubstitute(j pingJob, res offload.KeepAliveSummary
 func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float64, startedAt time.Time, answerUSD float64, answerTok components.SweepAnswerTokens, hdr http.Header, summary bool, callID string) float64 {
 	e := j.e
 	k.mu.Lock()
-	provider, route, preset, agent := e.provider, e.route, e.preset, e.agentLabel()
+	provider, route, preset, agent, userKey := e.provider, e.route, e.preset, e.agentLabel(), e.userKey
 	appliedStrategy, endpoint, prefix := e.tag, e.endpoint, e.prefix
 	k.mu.Unlock()
 	if model == "" {
@@ -324,6 +324,7 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 			Output: u.Output, CostUSD: cost, Currency: currency, Status: 200, DurationMs: ms,
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset,
 			Strategy:          appliedStrategy,
+			UserKey:           userKey,
 			FreshInput:        u.FreshInput,
 			CacheWrite1h:      u.CacheWrite1h,
 			SweepAnswerUSD:    answerUSD,

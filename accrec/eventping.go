@@ -117,7 +117,7 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 		// a later rewrite's applied_call names (events.md §6.15.3, rossoctl/accountant#254).
 		CallID: r.CallID,
 		Host: events.PingHostFacts{
-			Identity: events.IdentityFacts{TenantHash: r.Tenant},
+			Identity: events.IdentityFacts{TenantHash: r.Tenant, UserHash: r.UserKey},
 			Fields:   PingFields(r),
 		},
 	}

@@ -147,6 +147,10 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Status: c.status, Failure: c.upFailure,
 		StopReason: stopReason, SSEBuffered: sseBuffered,
 	}, timing)
+	// user_hash (section 6.2, context-guru#1908): the raw key is accrec.RawUserKey (session.UserKey of
+	// c.agent.UserID(c.accClient), the SAME rule dashcapture.go own dashboard path already used,
+	// now the one implementation). The accountant module hashes it; it is never sent raw.
+	host.Identity.UserHash = accrec.RawUserKey(c.agent, c.accClient)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
 	host.StructureIn.ToolsTokens, host.StructureIn.SystemTokens, host.StructureIn.MessagesTokens, host.StructureIn.TokensBasis = accrec.BuildTokenCounts(c.accClient)
@@ -232,7 +236,7 @@ func (c *capture) emitCalls(tr apply.Trace) {
 		return
 	}
 	c.callsSent = true
-	sendRunCalls(c.events, tr, c.tenant, c.project, c.start, c.pricer)
+	sendRunCalls(c.events, tr, c.tenant, c.project, accrec.RawUserKey(c.agent, c.accClient), c.start, c.pricer)
 }
 
 // sendRunCalls sends one accountant.call event for each model call of the run on tr, built by accrec.RunCalls
@@ -241,13 +245,15 @@ func (c *capture) emitCalls(tr apply.Trace) {
 // class. A late call that a run replays was cleared from the store when it was read (takeDeferredUsage), so no
 // call is sent twice. A no-op when the stream is off (em nil) or the run has no session. Fails open: a panic loses
 // the events and nothing else.
-func sendRunCalls(em *events.Emitter, tr apply.Trace, tenant, project string, at time.Time, pricer modelinfo.Pricer) {
+//
+// userKey is the parent request's raw person key (accrec.RawUserKey), "" when the caller has none (context-guru#1908).
+func sendRunCalls(em *events.Emitter, tr apply.Trace, tenant, project, userKey string, at time.Time, pricer modelinfo.Pricer) {
 	if em == nil || tr.Run == nil || tr.Session == "" {
 		return
 	}
 	failOpenAccountant("call events", func() {
 		for _, call := range accrec.RunCalls(tr.Run, accrec.LateCallIn{
-			Session: tr.Session, Tenant: tenant, Project: project, ParentAt: at, Pricer: pricer,
+			Session: tr.Session, Tenant: tenant, Project: project, UserKey: userKey, ParentAt: at, Pricer: pricer,
 		}) {
 			em.Call(call)
 		}

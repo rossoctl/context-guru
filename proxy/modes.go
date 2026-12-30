@@ -6,6 +6,7 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/compactionpoint"
@@ -215,7 +216,7 @@ func (h *Handler) observe(r *reqInfo) {
 		// The off-path run makes real model calls (extraction, summaries), and the request path gets no trace of
 		// them (applyMode gives the zero trace in observe mode). So this job sends their call events: once, as
 		// the request path does in the other modes (#1844).
-		sendRunCalls(h.opts.Events, res.Trace, info.tn.ID, info.project, info.at, h.opts.Prices)
+		sendRunCalls(h.opts.Events, res.Trace, info.tn.ID, info.project, accrec.RawUserKey(info.client, info.body), info.at, h.opts.Prices)
 		// The pipeline already emitted mode-stamped reports through the emitter; the
 		// Aggregator routes anything stamped observe into the potential_* namespace. No
 		// separate recording call here, which is what keeps the two namespaces from

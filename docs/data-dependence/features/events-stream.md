@@ -220,3 +220,21 @@ final record at shutdown, instead of only at shutdown. The record's own fields a
 `everything` lines above are unchanged. There is no switch in this repo; turning the ticker off
 needs a code change in accountant itself. Decided by: David Boaz, rossoctl/context-guru#1899
 (2026-12-30).
+
+The `user_hash` fill (rossoctl/context-guru#1908, owner decision "option 2"): a further behavior
+change — a new identity fact now leaves the machine, where before this fix it never did. `user_hash`
+(§5/§6.2) is a keyed one-way hash (`id_hash("user", ...)`, the accountant module's own hashing, never
+this repo's) of the PERSON a request names, on all three of `accountant.request`, `accountant.ping`
+and `accountant.call`. The raw value is `session.UserKey` of the client's own `metadata.user_id`
+(`agent.Client.UserID`, wrapped once as `accrec.RawUserKey` so every call site shares it): the account
+id when the client states one (`a:<uuid>`), **else the device id (`d:<id>`)**, else the older flat
+form's account part (`l:...`), else absent. The spec itself names only the account part; the owner
+chose the device-id fallback because real (API-key-billed) Claude Code traffic sends an empty
+`account_uuid`, so the account-only rule would leave `user_hash` absent on almost every request
+(the issue's own finding: 0 of 8,476+ rows in a 24 h window carried it). The device-id fallback's
+own cost: one person on two machines now counts as two `user_hash` values, not one. The raw key
+never leaves memory; the accountant module hashes it before any record is built. To turn it off,
+turn off the events stream (`events.enabled: false`) — there is no narrower switch, the same as
+every other identity field this row already lists. **This row needs a human's confirmation**
+(CLAUDE.md "Metadata first"): a person-level hash is a new identity fact, not merely a new field on
+an existing one. Decided by: needs confirmation, rossoctl/context-guru#1908.

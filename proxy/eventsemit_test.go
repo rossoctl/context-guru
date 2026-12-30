@@ -1005,3 +1005,35 @@ func TestEmitEventResponseBlocksThinkingRealZeroWithoutThinkingBlock(t *testing.
 		t.Errorf("resp.bytes = %v (present %v), want a positive byte count", v, ok)
 	}
 }
+
+// TestEmitEventUserHashEndToEnd is context-guru#1908's own regression test: a Claude Code body
+// whose metadata.user_id carries an empty account_uuid (real API-key-billed traffic, the issue's
+// own finding) must still produce a user_hash on the request record, from the device-id fallback
+// (session.UserKey's option 2, the owner's decision on the issue).
+func TestEmitEventUserHashEndToEnd(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	body, err := json.Marshal(map[string]any{
+		"model":      "aws/claude-sonnet-5",
+		"max_tokens": 64,
+		"messages":   []any{map[string]any{"role": "user", "content": "hi"}},
+		"metadata":   map[string]any{"user_id": `{"account_uuid":"","device_id":"dev-42"}`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accPostBody(t, h, "sess-events-user-hash", body)
+
+	r := waitOneRecord(t, logger)
+	if _, ok := attr(r, "user_hash"); !ok {
+		t.Error(`record is missing "user_hash": an empty account_uuid must still fall back to the device id (context-guru#1908, option 2)`)
+	}
+}
