@@ -178,6 +178,9 @@ type Options struct {
 	// Preset labels captured rows with the configuration in effect, so the dashboard
 	// can filter and compare by preset.
 	Preset string
+	// Strategy is the single-tenant host's own `cache.strategy` name, as written. See
+	// Tenancy.Strategy; passed through on the static Tenancy the same way Preset already is.
+	Strategy string
 	// Dashboard, when non-nil, enables the persistent observability layer: each
 	// request is captured off the hot path into a durable store and the dashboard UI
 	// + API are mounted. nil = the proxy behaves exactly as before.
@@ -525,7 +528,7 @@ func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opt
 	// The single-tenant view of this handler's own configuration. In hosted mode it
 	// is never consulted (tenancyFor goes to Options.Tenants); it exists so the
 	// request path has one shape.
-	h.static.Store(&Tenancy{Preset: opts.Preset, Pipe: pipe, Store: st,
+	h.static.Store(&Tenancy{Preset: opts.Preset, Strategy: opts.Strategy, Pipe: pipe, Store: st,
 		Shadow: h.shadow, Mode: h.mode(), Cache: opts.Cache})
 	h.startAdaptOverride()
 	h.limiter = NewLimiter(opts.Limits)
@@ -2028,6 +2031,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 					OpenTasks:         open,
 					Subagent:          keepalive.IsSubagentThread(threadID),
 					StartedAt:         lastUpStart,
+					// tn.Strategy is this tenant's own `cache.strategy` name (tenancy.go), read
+					// here rather than cached earlier so a hosted tenant's reload is reflected
+					// the same turn, the same way tn.Preset already is (see cgPreset above).
+					Strategy: tn.Strategy,
 				})
 			},
 			Ledger: func() {

@@ -2,6 +2,7 @@ package cgevents_test
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/rossoctl/accountant/events"
@@ -10,6 +11,7 @@ import (
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
+	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/tooldefer"
 )
@@ -39,6 +41,48 @@ func TestKASkipReasonValuesIsCompleteAndShaped(t *testing.T) {
 			t.Errorf("KASkipReasonValues has %q more than once", v)
 		}
 		seen[v] = true
+	}
+}
+
+// TestKAStrategyValuesIsCompleteAndShaped is TestKASkipReasonValuesIsCompleteAndShaped's own
+// pattern, for the other enum FillKeeperFacts fills (context-guru#1909): every
+// config.StrategyNames() entry must have a reformatted value in KAStrategyValues, and every
+// value in the list -- the reformatted strategy names and "manual" -- must match the enum-value
+// shape (a config strategy name is written with digits and hyphens, which that shape rejects
+// outright). The reverse transform below (strip "strategy_", "_" back to "-") is independent of
+// cgevents' own kaStrategyEnumValue, a second check that the two sides agree, not a call into it
+// (this is a black-box _test package; the function is unexported).
+func TestKAStrategyValuesIsCompleteAndShaped(t *testing.T) {
+	names := config.StrategyNames()
+	if len(cgevents.KAStrategyValues) != len(names)+1 {
+		t.Fatalf("KAStrategyValues has %d values, want %d (one per config.StrategyNames() entry, plus \"manual\")",
+			len(cgevents.KAStrategyValues), len(names)+1)
+	}
+	wantName := map[string]bool{}
+	for _, n := range names {
+		wantName[n] = true
+	}
+	seen := map[string]bool{}
+	sawManual := false
+	for _, v := range cgevents.KAStrategyValues {
+		if !enumValuePattern.MatchString(v) {
+			t.Errorf("KAStrategyValues has %q, which does not match the enum-value shape %s", v, enumValuePattern)
+		}
+		if seen[v] {
+			t.Errorf("KAStrategyValues has %q more than once", v)
+		}
+		seen[v] = true
+		if v == "manual" {
+			sawManual = true
+			continue
+		}
+		raw := strings.ReplaceAll(strings.TrimPrefix(v, "strategy_"), "_", "-")
+		if !wantName[raw] {
+			t.Errorf("KAStrategyValues has %q, which does not reverse to a config.StrategyNames() entry (got %q)", v, raw)
+		}
+	}
+	if !sawManual {
+		t.Error(`KAStrategyValues is missing "manual", the one literal value this engine itself produces for a user-pressed ping`)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/waitcause"
 )
@@ -28,6 +29,15 @@ type KAInput struct {
 	// StartedAt is this request's own start time (the same instant keepalive.Record.StartedAt
 	// carries), the t0 that cg.ka.wake_due_ms is measured from.
 	StartedAt time.Time
+	// Strategy is the host's own engine config strategy name in force for this request
+	// (config.Cache.Strategy), exactly as the document wrote it -- an alias or the canonical
+	// name, or "" when the document sets none. FillKeeperFacts canonicalizes it
+	// (config.CanonicalStrategy) and reformats it to the enum-value shape (kaStrategyEnumValue),
+	// so a host never has to do either. It fills cg.ka.strategy only when held and only when the
+	// keeper itself names no manager/campaign tag (context-guru#1909): a tag still wins, because
+	// it is the strategy the keeper ACTUALLY resolved and acted on, where the config name is
+	// only what the account document asks for in general.
+	Strategy string
 }
 
 // FillKeeperFacts sets cg.ka.* on cg (normally the same *events.CGEngineFacts BuildEngineFacts
@@ -90,11 +100,18 @@ func FillKeeperFacts(cg *events.CGEngineFacts, keeper *keepalive.Keeper, in KAIn
 	h := held
 	ka.Held = &h
 	if held {
-		// Strategy only applies when held (events/keeper.go's own doc comment); Tag is "" for a
-		// hold with no named manager strategy or campaign, which the Emitter already reads as
-		// absent, not "other".
-		if entry.Tag != "" {
+		// Strategy only applies when held (events/keeper.go's own doc comment). entry.Tag is the
+		// keeper's own resolved manager-strategy or campaign tag, which wins whenever it is set,
+		// since it is the strategy the keeper ACTUALLY acted on for this hold. Tag is "" for a
+		// hold with neither (the common case, context-guru#1909): in.Strategy, the host's own
+		// engine config name, fills the gap instead, canonicalized so "5-min-ping" and "auto"
+		// read as the same value. Both empty leaves the field absent, which the Emitter already
+		// reads as absent, not "other".
+		switch {
+		case entry.Tag != "":
 			ka.Strategy = entry.Tag
+		case in.Strategy != "":
+			ka.Strategy = kaStrategyEnumValue(config.CanonicalStrategy(in.Strategy))
 		}
 		ttl := 300
 		if entry.TTL1h {
