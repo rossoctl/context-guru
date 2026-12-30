@@ -48,6 +48,10 @@ type Opts struct {
 	//		return res
 	//	}
 	//
+	// A host that holds the agent.Client calls ResolveSessionFacts instead, with
+	// thread.ClientFacts{MarksSubagents: client.MarksSubagents()}. Then a Claude Code main agent that lost
+	// the thread id "" gets it back (#1906). ResolveSession is the same call with no facts.
+	//
 	// Call ThreadOf (and so Resolve) once per request: each call records the request as its
 	// thread's newest turn. If Trace.ThreadResolved is false after the call, apply returned
 	// before it called ThreadOf (no message list, or no message it can use). Then call the same

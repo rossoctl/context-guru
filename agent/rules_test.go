@@ -149,3 +149,31 @@ func TestWantsEffortGuide(t *testing.T) {
 		t.Error("the zero Client gets the guide")
 	}
 }
+
+// Claude Code marks every subagent request with an agent id, so a request with none is the main agent
+// (thread.ClientFacts). Every other case is the fallback: false.
+func TestMarksSubagents(t *testing.T) {
+	cc := "claude-cli/2.1.300 (external, cli)"
+	for _, tc := range []struct {
+		name string
+		h    http.Header
+		want bool
+	}{
+		{"claude code main", http.Header{"User-Agent": {cc}}, true},
+		{"claude code subagent", http.Header{"User-Agent": {cc}, "X-Claude-Code-Agent-Id": {"sub1"}}, true},
+		{"no headers", nil, false},
+		{"codex", http.Header{"User-Agent": {"codex_cli_rs/0.1"}, "Session-Id": {"s"}}, false},
+		{"codex subagent", http.Header{"User-Agent": {"codex_cli_rs/0.1"}, "Thread-Id": {"t9"}, "X-Codex-Parent-Thread-Id": {"t0"}}, false},
+		{"opencode", http.Header{"User-Agent": {"opencode/2.4.1"}}, false},
+		{"pi", http.Header{"X-Context-Guru-Client": {"pi"}}, false},
+		{"bob", http.Header{"User-Agent": {"BobShell/1.0"}}, false},
+		{"unknown client", http.Header{"User-Agent": {"curl/8"}}, false},
+	} {
+		if got := Identify(tc.h).MarksSubagents(); got != tc.want {
+			t.Errorf("%s: MarksSubagents = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if (Client{}).MarksSubagents() {
+		t.Error("the zero Client marks its subagents")
+	}
+}

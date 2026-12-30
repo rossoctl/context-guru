@@ -494,3 +494,26 @@ func TestThreadForReadsCodexAndOpenCodeSubagents(t *testing.T) {
 		t.Fatalf("opencode root thread = %q", id)
 	}
 }
+
+// #1906: the proxy passes the client's fact to the tracker. A Claude Code main agent that matches no
+// thread but continues the holder's conversation takes "" back. Codex, with the same bodies, does not.
+func TestThreadForGivesAMarkedMainAgentThePrimaryBack(t *testing.T) {
+	lg := slog.New(slog.DiscardHandler)
+	long := func(tag string) string { return strings.Repeat(tag, 300) }
+	run := func(ua string) (second, third string) {
+		h := &Handler{threads: thread.New()}
+		r := httptest.NewRequest(http.MethodPost, "/x", nil)
+		r.Header.Set("User-Agent", ua)
+		cl := agent.Identify(r.Header)
+		tf := func(body []byte) thread.Result { return h.threadFor(r, cl, "t1", "s", body, false, lg) }
+		tf(threadBodyWithTools(long("A"), long("B"), long("C"), long("D"), long("E"), long("F")))
+		res := tf(threadBodyWithTools(long("A"), long("B"), long("C"), "x1", "x2", "x3", "x4"))
+		return res.ID, res.Inherits
+	}
+	if id, inh := run("claude-cli/2.1.300 (external, cli)"); id != thread.Primary || !strings.HasPrefix(inh, "p:") {
+		t.Fatalf("claude: id %q, Inherits %q; want the primary and a p: id", id, inh)
+	}
+	if id, inh := run("codex_cli_rs/0.162.1"); !strings.HasPrefix(id, "p:") || inh != thread.Primary {
+		t.Fatalf("codex: id %q, Inherits %q; want a p: id inheriting the primary", id, inh)
+	}
+}

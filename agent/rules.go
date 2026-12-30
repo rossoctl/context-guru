@@ -189,6 +189,21 @@ func (c Client) IsInjectedOnlyBlock(text string) bool {
 	return c.Name == ClientClaude && claudecode.IsReminderBlock(text)
 }
 
+// MarksSubagents reports whether the client sends an agent id on every subagent request, so that a
+// request with no agent id is the main agent. The thread tracker uses it to give the main agent
+// back the thread id "" after a re-key (thread.ClientFacts, #1906).
+//
+// Claude Code: true. The header x-claude-code-agent-id (AgentHeader) is present on every subagent
+// request and absent on the main thread. Source: seen on the wire with Claude Code 2.1.294
+// (agent/claudecode/claudecode.go). The same fact backs WantsEffortGuide.
+//
+// Fallback, for every other client and for no signal (a zero Client, a host with no headers, the
+// bifrost adapter): false. Codex, OpenCode, Pi and Bob send no such mark on every subagent request,
+// so a request with tools and no agent id can be a fork. The thread rules then stay as they were.
+func (c Client) MarksSubagents() bool {
+	return c.Name == ClientClaude
+}
+
 // WantsEffortGuide reports whether this request is one that gets the effort guide (package
 // effortoffer): a request of the MAIN session of a client whose model can start subagents with an
 // `effort` setting and make effort offers.
