@@ -35,7 +35,8 @@ func (Dedup) Name() string                 { return "dedup" }
 func (Dedup) Enabled(*components.Ctx) bool { return true }
 
 func (d *Dedup) Offload(req *schemas.BifrostChatRequest, rep *components.Report, c *components.Ctx) ([]string, error) {
-	seen := map[string]int{} // content hash -> first message index
+	seen := map[string]int{}  // content hash -> first message index
+	byCmd := map[string]int{} // content hash + command -> first message index of that command
 	// The call that produced each tool result, so the note can name the earlier command
 	// rather than the earlier position. Nil-safe: an unpaired result reads the zero value.
 	pairs := schema.ToolCalls(req)
@@ -60,11 +61,31 @@ func (d *Dedup) Offload(req *schemas.BifrostChatRequest, rep *components.Report,
 			continue
 		}
 		h := hashKey(content)
+		cmd := pairs[i].Command()
 		first, dup := seen[h]
 		if !dup {
 			seen[h] = i
+			if cmd != "" {
+				byCmd[h+"\x00"+cmd] = i
+			}
 			rep.Gate("no_earlier_identical_output")
 			continue
+		}
+		// The same output from another command is news, not a repeat: often the environment
+		// now answers every command with one error. Collapsing it told the model "repeat of
+		// earlier `cp …`" after `echo hello`; it never saw the "Disk full" error again and ran
+		// test commands 1,044 times (E23 reshard-c4-data). So a known command collapses only
+		// onto an earlier copy of the same command. An unknown command keeps the old rule.
+		// All the commands are in the prefix, so the decision does not change as the
+		// transcript grows.
+		if cmd != "" {
+			if f, ok := byCmd[h+"\x00"+cmd]; ok {
+				first = f
+			} else if pairs[first].Command() != "" {
+				byCmd[h+"\x00"+cmd] = i
+				rep.Gate("same_output_other_command")
+				continue
+			}
 		}
 		// Later duplicate: collapse to a pointer (stash+marker in full mode). The note
 		// names the earlier CALL where one is recoverable, never the earlier position.
