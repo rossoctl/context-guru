@@ -5,8 +5,8 @@
 #
 # Examples:
 #   scripts/cortex-with-cg.sh                  # newest context-guru tag, build only
-#   scripts/cortex-with-cg.sh v0.7.27           # build only
-#   scripts/cortex-with-cg.sh v0.7.27 --install # build, install, restart the proxy
+#   scripts/cortex-with-cg.sh v0.7.28           # build only
+#   scripts/cortex-with-cg.sh v0.7.28 --install # build, install, restart the proxy
 #
 # What it does:
 #   1. Clones Cortex to $CORTEX_DIR (default ~/git/cortex) if it is not there.
