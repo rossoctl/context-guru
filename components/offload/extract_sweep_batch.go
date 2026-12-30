@@ -255,7 +255,8 @@ func largestFirst(cands []sweepCand) []sweepCand {
 // batchFailReason names why a batch did not answer, from the gates its question raised. The order is the
 // order a question can fail in.
 func batchFailReason(r sweepResult) string {
-	for _, g := range []string{"sweep_batch_panic", "sweep_reply_truncated", "sweep_unparseable", "sweep_ask_failed",
+	for _, g := range []string{"sweep_batch_panic", "sweep_reply_truncated", "sweep_reply_other_tool",
+		"sweep_reply_empty", "sweep_unparseable", "sweep_ask_failed",
 		"sweep_prefix_cache_read_ZERO", "sweep_prefix_cache_read_below_turn", "sweep_prefix_cache_write",
 		"sweep_stale_prefix", "sweep_no_prefix", "sweep_no_asker"} {
 		if r.raised(g) {

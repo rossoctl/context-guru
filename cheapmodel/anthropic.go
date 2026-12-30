@@ -168,7 +168,23 @@ type PrefixUsage struct {
 	// components.PrefixUsage.ViaTool -- the field exists so the caller can COUNT which shape it got,
 	// because the text parser accepts both and therefore hides the difference.
 	ViaTool bool
+	// OtherTool is the name of the first tool call in the reply that is NOT adjudicate.ToolName, or
+	// "" when there was none. See components.PrefixUsage.OtherTool -- it exists so a caller whose
+	// reply reads as empty or as throwaway text can tell "the model called somebody else's tool"
+	// from "a genuine thinking-only reply with no text and no tool call" (context-guru#164). Both
+	// shapes land on the SAME counter today (sweep_unparseable) even though they need different
+	// fixes.
+	OtherTool string
+	// Blocks is the reply's content block types, in order, each qualified by name for a tool call
+	// (for example "thinking,text,tool_use:Bash"). It exists so an operator reading
+	// cg.sweep.unusable_reply can see the reply's SHAPE without a reply body ever being logged
+	// (context-guru#164). Bounded to maxPrefixUsageBlocks entries so the log line stays small.
+	Blocks string
 }
+
+// maxPrefixUsageBlocks bounds how many entries CompletePrefixed* records in PrefixUsage.Blocks, so a
+// pathological reply with hundreds of content blocks cannot blow up a log line.
+const maxPrefixUsageBlocks = 8
 
 // CompletePrefixed sends `ask` as a trailing user message appended to prefixBody — an ENTIRE
 // previously-sent Anthropic request — so the provider reads the prompt cache that body populated
@@ -299,6 +315,19 @@ func (a Anthropic) CompletePrefixed(ctx context.Context, prefixBody []byte, ask 
 	//
 	// Only OUR tool, by name: the prefix carries the AGENT's tools too, and returning a `Read` call's
 	// input would replace a usable prose answer with an argument list that cannot parse.
+	//
+	// u.Blocks and u.OtherTool are filled BEFORE either return below, so they are set on every reply
+	// shape -- including a reply this method accepts and returns normally -- not only on the
+	// unusable ones the caller files under a gate (context-guru#164).
+	descs := make([]string, 0, len(out.Content))
+	for _, c := range out.Content {
+		if c.Type == "tool_use" {
+			descs = append(descs, "tool_use:"+c.Name)
+		} else {
+			descs = append(descs, c.Type)
+		}
+	}
+	u.Blocks, u.OtherTool = prefixReplyShape(descs)
 	for _, c := range out.Content {
 		if c.Type == "tool_use" && c.Name == adjudicate.ToolName && len(c.Input) > 0 {
 			u.ViaTool = true
