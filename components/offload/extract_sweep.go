@@ -1082,13 +1082,31 @@ func (e *ExtractSweep) adjudicateWith(req *bschemas.BifrostChatRequest, c *compo
 		dump.Reply, dump.ViaTool, dump.Parsed = reply, usage.ViaTool, parsed
 	}
 	if !parsed {
-		// TRUNCATION IS NOT JUNK, and the two need opposite fixes -- raise the budget versus fix the
-		// prompt -- so one name for both hid a 70%-of-calls failure behind a label that reads as "the
-		// prompt is wrong".
-		if extract.ReplyWasTruncated(reply) {
+		// FOUR DISTINCT CAUSES hid behind one counter (context-guru#164). Each needs a different
+		// fix, so each gets its own gate and its own words in Rejection:
+		//   - truncated: raise the budget, not the prompt.
+		//   - the model called somebody else's tool: the ask appends to a prefix carrying the
+		//     agent's own tools, which it cannot strip, so with nothing better on offer the model
+		//     sometimes calls one of those instead of, or alongside, answering. Checked before the
+		//     text parse below, so this also covers a reply that carries usable TEXT plus a foreign
+		//     tool call (the dominant field shape in #164's comment, reply "<br>" plus a Bash call).
+		//   - a genuinely empty reply: no text and no tool call at all (a thinking-only turn).
+		//   - sweep_unparseable now means only what its name says: a TEXT reply, with no foreign
+		//     tool call, that did not parse.
+		switch {
+		case extract.ReplyWasTruncated(reply):
 			r.gate("sweep_reply_truncated")
-		} else {
+			r.rec.Rejection = "reply was cut off before it finished; every output kept verbatim"
+		case usage.OtherTool != "":
+			r.gate("sweep_reply_other_tool")
+			r.rec.Rejection = "the model called " + usage.OtherTool +
+				" instead of answering; every output kept verbatim"
+		case strings.TrimSpace(reply) == "":
+			r.gate("sweep_reply_empty")
+			r.rec.Rejection = "the reply had no text and no tool call; every output kept verbatim"
+		default:
 			r.gate("sweep_unparseable")
+			r.rec.Rejection = "reply did not parse; every output kept verbatim"
 		}
 		if sweepUnusableSamples.Add(1) <= maxSweepUnusableSamples {
 			head := reply
@@ -1096,9 +1114,8 @@ func (e *ExtractSweep) adjudicateWith(req *bschemas.BifrostChatRequest, c *compo
 				head = head[:500]
 			}
 			slog.Warn("cg.sweep.unusable_reply", "reply_len", len(reply),
-				"offered", len(items), "head", head)
+				"offered", len(items), "head", head, "blocks", usage.Blocks, "other_tool", usage.OtherTool)
 		}
-		r.rec.Rejection = "reply did not parse; every output kept verbatim"
 		return nil, r
 	}
 	if len(verdicts) == 0 {

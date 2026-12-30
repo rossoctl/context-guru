@@ -278,3 +278,55 @@ func TestOpenAIPrefixedChatPostsToItsPath(t *testing.T) {
 		}
 	}
 }
+
+// context-guru#164: a Responses reply with ONLY a foreign function_call (no message) reads as "",
+// but usage.OtherTool must name the call the model actually made.
+func TestOpenAIPrefixedResponsesForeignFunctionCallOnlyIsEmptyWithOtherToolSet(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"output":[{"type":"reasoning"},` +
+			`{"type":"function_call","name":"Bash","arguments":"{\"command\":\"ls\"}"}],` +
+			`"usage":{"input_tokens":1200,"output_tokens":55}}`))
+	}))
+	defer up.Close()
+	d, ref := dispatchtest.HTTP(up.URL, dispatchtest.BearerAuth("test-key"))
+	cli := OpenAI{D: d, Ref: ref, Model: "gpt-5.6"}
+	reply, usage, err := cli.CompletePrefixedResponses(context.Background(),
+		[]byte(`{"model":"gpt-5.6","input":[{"role":"user","content":"task"}]}`), "judge")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if reply != "" {
+		t.Fatalf("reply = %q, want empty", reply)
+	}
+	if usage.OtherTool != "Bash" {
+		t.Fatalf("usage.OtherTool = %q, want %q", usage.OtherTool, "Bash")
+	}
+	if usage.Blocks != "reasoning,function_call:Bash" {
+		t.Fatalf("usage.Blocks = %q, want %q", usage.Blocks, "reasoning,function_call:Bash")
+	}
+}
+
+// context-guru#164: the Chat path's equivalent of the same foreign-tool shape.
+func TestCompletePrefixedChatForeignToolCallSetsOtherTool(t *testing.T) {
+	var got []byte
+	up := chatServer(t, 200, `{"choices":[{"message":{"tool_calls":[`+
+		`{"id":"1","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]}}],`+
+		`"usage":{"prompt_tokens":10,"completion_tokens":55}}`, &got)
+	defer up.Close()
+	d, ref := dispatchtest.HTTP(up.URL, dispatchtest.BearerAuth("k"))
+	reply, usage, err := OpenAI{D: d, Ref: ref, Model: "m"}.CompletePrefixedChat(context.Background(),
+		[]byte(`{"messages":[{"role":"user","content":"t"}]}`), "q")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if reply != "" {
+		t.Fatalf("reply = %q, want empty", reply)
+	}
+	if usage.OtherTool != "Bash" {
+		t.Fatalf("usage.OtherTool = %q, want %q", usage.OtherTool, "Bash")
+	}
+	if usage.Blocks != "tool_calls:Bash" {
+		t.Fatalf("usage.Blocks = %q, want %q", usage.Blocks, "tool_calls:Bash")
+	}
+}

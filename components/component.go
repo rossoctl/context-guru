@@ -147,6 +147,16 @@ type PrefixUsage struct {
 	// both. Measured: a review of PR #137 found 0 of 5 live asks using the declared tool while every
 	// verdict arrived through the text path, and no counter in this repo could show that.
 	ViaTool bool
+	// OtherTool is the name of the first tool call in the reply that is NOT the declared
+	// verdict tool, or "" when there was none. Kept in the same position as
+	// cheapmodel.PrefixUsage's own field of the same name -- see that field's doc comment for why
+	// it exists (context-guru#164).
+	OtherTool string
+	// Blocks is the reply's content block types, each qualified by name for a tool call (for example
+	// "thinking,text,tool_use:Bash"). WIRE order for the Anthropic and Responses paths; the Chat
+	// path lists its tool calls first, then its message, regardless of wire order. Kept in the same
+	// position as cheapmodel.PrefixUsage's own field of the same name.
+	Blocks string
 }
 
 // PrefixAsker completes `ask` as a trailing user message appended to the EXACT body this session

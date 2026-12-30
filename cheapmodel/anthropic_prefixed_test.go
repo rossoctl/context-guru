@@ -596,3 +596,145 @@ func TestInsertAskMessageBridgeOnlyWhereABreakpointIsCopied(t *testing.T) {
 		t.Errorf("assistant-last shape changed: %s", out)
 	}
 }
+
+// THREE REPLY SHAPES context-guru#164 found behind one counter (sweep_unparseable): a thinking-only
+// reply (no text, no tool call) reads as "", a reply with text AND a foreign tool call keeps the
+// text, and a reply with ONLY a foreign tool call (our own tool's name excepted) also reads as "".
+// u.Blocks and u.OtherTool must distinguish all three so the caller can file them separately.
+
+func TestCompletePrefixedThinkingOnlyReplyIsEmptyWithBlocksSetAndNoOtherTool(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"content":[{"type":"thinking","thinking":"hmm"}],`+
+			`"usage":{"input_tokens":40,"output_tokens":600}}`)
+	}))
+	defer up.Close()
+
+	prefixBody := []byte(`{"model":"claude-sonnet-5","max_tokens":16000,` +
+		`"messages":[{"role":"user","content":"carry on"}]}`)
+	d, ref := dispatchtest.HTTP(up.URL, nil)
+	cli := Anthropic{D: d, Ref: ref, Model: "claude-sonnet-5"}
+	reply, usage, err := cli.CompletePrefixed(context.Background(), prefixBody, "judge")
+	if err != nil {
+		t.Fatalf("CompletePrefixed: %v", err)
+	}
+	if reply != "" {
+		t.Fatalf("reply = %q, want empty", reply)
+	}
+	if usage.Blocks != "thinking" {
+		t.Fatalf("usage.Blocks = %q, want %q", usage.Blocks, "thinking")
+	}
+	if usage.OtherTool != "" {
+		t.Fatalf("usage.OtherTool = %q, want empty", usage.OtherTool)
+	}
+}
+
+func TestCompletePrefixedTextPlusForeignToolKeepsTheTextAndRecordsOtherTool(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"<br>"},`+
+			`{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],`+
+			`"usage":{"input_tokens":40,"output_tokens":55}}`)
+	}))
+	defer up.Close()
+
+	prefixBody := []byte(`{"model":"claude-sonnet-5","max_tokens":16000,` +
+		`"messages":[{"role":"user","content":"carry on"}]}`)
+	d, ref := dispatchtest.HTTP(up.URL, nil)
+	cli := Anthropic{D: d, Ref: ref, Model: "claude-sonnet-5"}
+	reply, usage, err := cli.CompletePrefixed(context.Background(), prefixBody, "judge")
+	if err != nil {
+		t.Fatalf("CompletePrefixed: %v", err)
+	}
+	if reply != "<br>" {
+		t.Fatalf("reply = %q, want %q", reply, "<br>")
+	}
+	if usage.OtherTool != "Bash" {
+		t.Fatalf("usage.OtherTool = %q, want %q", usage.OtherTool, "Bash")
+	}
+	if usage.Blocks != "text,tool_use:Bash" {
+		t.Fatalf("usage.Blocks = %q, want %q", usage.Blocks, "text,tool_use:Bash")
+	}
+	if usage.ViaTool {
+		t.Fatalf("usage.ViaTool = true, want false: Bash is not adjudicate.ToolName")
+	}
+}
+
+func TestCompletePrefixedThinkingPlusForeignToolIsEmptyWithOtherToolSet(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"content":[{"type":"thinking","thinking":"hmm"},`+
+			`{"type":"tool_use","id":"t1","name":"context_guru_expand","input":{"hash":"abc"}}],`+
+			`"usage":{"input_tokens":40,"output_tokens":611}}`)
+	}))
+	defer up.Close()
+
+	prefixBody := []byte(`{"model":"claude-sonnet-5","max_tokens":16000,` +
+		`"messages":[{"role":"user","content":"carry on"}]}`)
+	d, ref := dispatchtest.HTTP(up.URL, nil)
+	cli := Anthropic{D: d, Ref: ref, Model: "claude-sonnet-5"}
+	reply, usage, err := cli.CompletePrefixed(context.Background(), prefixBody, "judge")
+	if err != nil {
+		t.Fatalf("CompletePrefixed: %v", err)
+	}
+	if reply != "" {
+		t.Fatalf("reply = %q, want empty", reply)
+	}
+	if usage.OtherTool != "context_guru_expand" {
+		t.Fatalf("usage.OtherTool = %q, want %q", usage.OtherTool, "context_guru_expand")
+	}
+	if usage.Blocks != "thinking,tool_use:context_guru_expand" {
+		t.Fatalf("usage.Blocks = %q, want %q", usage.Blocks, "thinking,tool_use:context_guru_expand")
+	}
+}
+
+// Review note (round 1): a foreign call with an EMPTY name must not be mistaken for "no other
+// tool" -- it must be skipped so a REAL foreign call later in the reply is still found.
+func TestCompletePrefixedSkipsAnEmptyToolNameAndFindsTheRealOtherTool(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"content":[{"type":"tool_use","id":"t0","name":"","input":{}},`+
+			`{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],`+
+			`"usage":{"input_tokens":40,"output_tokens":55}}`)
+	}))
+	defer up.Close()
+
+	prefixBody := []byte(`{"model":"claude-sonnet-5","max_tokens":16000,` +
+		`"messages":[{"role":"user","content":"carry on"}]}`)
+	d, ref := dispatchtest.HTTP(up.URL, nil)
+	cli := Anthropic{D: d, Ref: ref, Model: "claude-sonnet-5"}
+	_, usage, err := cli.CompletePrefixed(context.Background(), prefixBody, "judge")
+	if err != nil {
+		t.Fatalf("CompletePrefixed: %v", err)
+	}
+	if usage.OtherTool != "Bash" {
+		t.Fatalf("usage.OtherTool = %q, want %q (the empty-named call must be skipped, not treated as no call)",
+			usage.OtherTool, "Bash")
+	}
+}
+
+// Review note (round 1): maxPrefixUsageBlocks must leave a visible trace when it cuts the list, or
+// an operator cannot tell a capped Blocks string from a complete one.
+func TestCompletePrefixedBlocksCapLeavesACutMarker(t *testing.T) {
+	var content string
+	for i := 0; i < maxPrefixUsageBlocks+3; i++ {
+		if i > 0 {
+			content += ","
+		}
+		content += `{"type":"text","text":"x"}`
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"content":[`+content+`],"usage":{"input_tokens":40,"output_tokens":10}}`)
+	}))
+	defer up.Close()
+
+	prefixBody := []byte(`{"model":"claude-sonnet-5","max_tokens":16000,` +
+		`"messages":[{"role":"user","content":"carry on"}]}`)
+	d, ref := dispatchtest.HTTP(up.URL, nil)
+	cli := Anthropic{D: d, Ref: ref, Model: "claude-sonnet-5"}
+	_, usage, err := cli.CompletePrefixed(context.Background(), prefixBody, "judge")
+	if err != nil {
+		t.Fatalf("CompletePrefixed: %v", err)
+	}
+	wantBlocks := strings.Repeat("text,", maxPrefixUsageBlocks)
+	wantBlocks = strings.TrimSuffix(wantBlocks, ",") + ",…"
+	if usage.Blocks != wantBlocks {
+		t.Fatalf("usage.Blocks = %q, want %q (a cut list must carry a visible marker)", usage.Blocks, wantBlocks)
+	}
+}

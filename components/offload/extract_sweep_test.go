@@ -36,10 +36,14 @@ type fakeAsker struct {
 	// viaTool reports the reply as having arrived through the proxy's structured-answer tool rather
 	// than as text, which is the one thing about a reply the parser CANNOT infer: it reads a
 	// tool_use input and a JSON array in prose identically.
-	viaTool  bool
-	calls    int64
-	lastAsk  atomic.Value
-	lastSess atomic.Value
+	viaTool bool
+	// otherTool and blocks stand in for cheapmodel's PrefixUsage.OtherTool and .Blocks -- see
+	// those fields' doc comments (context-guru#164).
+	otherTool string
+	blocks    string
+	calls     int64
+	lastAsk   atomic.Value
+	lastSess  atomic.Value
 }
 
 func (f *fakeAsker) Ask(_ context.Context, session, ask string) (string, components.PrefixUsage, error) {
@@ -50,7 +54,7 @@ func (f *fakeAsker) Ask(_ context.Context, session, ask string) (string, compone
 		return "", components.PrefixUsage{}, f.err
 	}
 	return f.reply, components.PrefixUsage{CacheRead: f.cacheRead, CacheWrite: f.cacheWrite,
-		Fresh: 40, Output: 90, ViaTool: f.viaTool}, nil
+		Fresh: 40, Output: 90, ViaTool: f.viaTool, OtherTool: f.otherTool, Blocks: f.blocks}, nil
 }
 
 func (f *fakeAsker) ask() string  { s, _ := f.lastAsk.Load().(string); return s }
@@ -613,6 +617,54 @@ func TestSweepCountsKeepEverythingSeparatelyFromAFailure(t *testing.T) {
 	if rep2.Gates["sweep_unparseable"] != 0 {
 		t.Errorf("truncation was filed as a format failure; the two need opposite fixes (gates: %v)",
 			rep2.Gates)
+	}
+}
+
+// context-guru#164: three distinct causes used to all land on sweep_unparseable. Each must now
+// raise its own gate, and sweep_unparseable must still fire, by itself, for genuinely bad prose.
+func TestSweepSplitsUnusableReplyShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		asker     *fakeAsker
+		wantGate  string
+		otherGate string
+	}{
+		{"the model called another tool", &fakeAsker{reply: "", cacheRead: 19595, otherTool: "Bash",
+			blocks: "tool_use:Bash"}, "sweep_reply_other_tool", "sweep_unparseable"},
+		// The dominant field shape from #164's comment: text (kept as the reply) PLUS a foreign
+		// tool call. usage.OtherTool is checked before the text parse, so this also files under
+		// sweep_reply_other_tool, not sweep_unparseable.
+		{"text plus another tool, the dominant field shape", &fakeAsker{reply: "<br>", cacheRead: 19595,
+			otherTool: "Bash", blocks: "text,tool_use:Bash"}, "sweep_reply_other_tool", "sweep_unparseable"},
+		{"a genuinely empty reply", &fakeAsker{reply: "", cacheRead: 19595, blocks: "thinking"},
+			"sweep_reply_empty", "sweep_unparseable"},
+		{"a reply that is only whitespace", &fakeAsker{reply: "   \n", cacheRead: 19595, blocks: "text"},
+			"sweep_reply_empty", "sweep_unparseable"},
+		{"bad prose, still unparseable", &fakeAsker{reply: "I decline to answer in JSON.", cacheRead: 19595},
+			"sweep_unparseable", "sweep_reply_empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSweepSmall(t, "")
+			req := sweepReq()
+			original := schema.MessageText(req.Input[1])
+			rep := &components.Report{}
+			if _, err := askOffload(e, req, rep,
+				preExpiryCtx("s-"+tc.name, tc.asker, store.NewMemory(store.Options{}))); err != nil {
+				t.Fatal(err)
+			}
+			if rep.Gates[tc.wantGate] != 1 {
+				t.Fatalf("%s was not counted (gates: %v)", tc.wantGate, rep.Gates)
+			}
+			if rep.Gates["sweep_reply_truncated"] != 0 {
+				t.Errorf("filed as truncation instead (gates: %v)", rep.Gates)
+			}
+			if rep.Gates[tc.otherGate] != 0 {
+				t.Errorf("also raised %s, want only %s (gates: %v)", tc.otherGate, tc.wantGate, rep.Gates)
+			}
+			if schema.MessageText(req.Input[1]) != original {
+				t.Error("an unusable reply dropped content; every output must be kept verbatim")
+			}
+		})
 	}
 }
 

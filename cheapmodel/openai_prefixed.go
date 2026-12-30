@@ -64,6 +64,17 @@ func (o OpenAI) CompletePrefixedResponses(ctx context.Context, prefixBody []byte
 	if decodeErr != nil {
 		return "", usage, decodeErr
 	}
+	// usage.Blocks and usage.OtherTool are filled BEFORE either return below -- see
+	// cheapmodel.PrefixUsage's doc comments (context-guru#164).
+	descs := make([]string, 0, len(out.Output))
+	for _, item := range out.Output {
+		if item.Type == "function_call" {
+			descs = append(descs, "function_call:"+item.Name)
+		} else {
+			descs = append(descs, item.Type)
+		}
+	}
+	usage.Blocks, usage.OtherTool = prefixReplyShape(descs)
 	var text strings.Builder
 	for _, item := range out.Output {
 		if item.Type == "function_call" && item.Name == adjudicate.ToolName && item.Arguments != "" {
@@ -140,7 +151,23 @@ func (o OpenAI) CompletePrefixedChat(ctx context.Context, prefixBody []byte, ask
 		return "", usage, fmt.Errorf("cheapmodel: prefixed Chat reply is not JSON")
 	}
 	msg := gjson.GetBytes(respBody, "choices.0.message")
-	for _, tc := range msg.Get("tool_calls").Array() {
+	// usage.Blocks and usage.OtherTool are filled BEFORE either return below -- see
+	// cheapmodel.PrefixUsage's doc comments (context-guru#164).
+	//
+	// NOT WIRE ORDER: tool_calls and content sit in separate JSON fields on one message, with no
+	// shared order to read, so this always lists the tool calls first and the message second,
+	// regardless of which the model "said" first. Anthropic and Responses report content blocks in
+	// one array and so preserve real wire order; this path cannot.
+	toolCalls := msg.Get("tool_calls").Array()
+	descs := make([]string, 0, len(toolCalls)+1)
+	for _, tc := range toolCalls {
+		descs = append(descs, "tool_calls:"+tc.Get("function.name").String())
+	}
+	if content := chatContentText(msg.Get("content")); content != "" {
+		descs = append(descs, "message")
+	}
+	usage.Blocks, usage.OtherTool = prefixReplyShape(descs)
+	for _, tc := range toolCalls {
 		if args := tc.Get("function.arguments").String(); tc.Get("function.name").String() == adjudicate.ToolName && args != "" {
 			usage.ViaTool = true
 			return args, usage, nil
