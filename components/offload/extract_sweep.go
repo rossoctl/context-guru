@@ -1087,10 +1087,12 @@ func (e *ExtractSweep) adjudicateWith(req *bschemas.BifrostChatRequest, c *compo
 		//   - truncated: raise the budget, not the prompt.
 		//   - the model called somebody else's tool: the ask appends to a prefix carrying the
 		//     agent's own tools, which it cannot strip, so with nothing better on offer the model
-		//     sometimes calls one of those instead of answering. The prompt was never read.
+		//     sometimes calls one of those instead of, or alongside, answering. Checked before the
+		//     text parse below, so this also covers a reply that carries usable TEXT plus a foreign
+		//     tool call (the dominant field shape in #164's comment, reply "<br>" plus a Bash call).
 		//   - a genuinely empty reply: no text and no tool call at all (a thinking-only turn).
-		//   - sweep_unparseable now means only what its name says: the reply IS text, and that text
-		//     did not parse.
+		//   - sweep_unparseable now means only what its name says: a TEXT reply, with no foreign
+		//     tool call, that did not parse.
 		switch {
 		case extract.ReplyWasTruncated(reply):
 			r.gate("sweep_reply_truncated")

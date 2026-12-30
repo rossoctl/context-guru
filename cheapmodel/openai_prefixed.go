@@ -153,6 +153,11 @@ func (o OpenAI) CompletePrefixedChat(ctx context.Context, prefixBody []byte, ask
 	msg := gjson.GetBytes(respBody, "choices.0.message")
 	// usage.Blocks and usage.OtherTool are filled BEFORE either return below -- see
 	// cheapmodel.PrefixUsage's doc comments (context-guru#164).
+	//
+	// NOT WIRE ORDER: tool_calls and content sit in separate JSON fields on one message, with no
+	// shared order to read, so this always lists the tool calls first and the message second,
+	// regardless of which the model "said" first. Anthropic and Responses report content blocks in
+	// one array and so preserve real wire order; this path cannot.
 	toolCalls := msg.Get("tool_calls").Array()
 	descs := make([]string, 0, len(toolCalls)+1)
 	for _, tc := range toolCalls {

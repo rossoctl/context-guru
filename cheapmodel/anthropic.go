@@ -175,10 +175,13 @@ type PrefixUsage struct {
 	// shapes land on the SAME counter today (sweep_unparseable) even though they need different
 	// fixes.
 	OtherTool string
-	// Blocks is the reply's content block types, in order, each qualified by name for a tool call
-	// (for example "thinking,text,tool_use:Bash"). It exists so an operator reading
-	// cg.sweep.unusable_reply can see the reply's SHAPE without a reply body ever being logged
-	// (context-guru#164). Bounded to maxPrefixUsageBlocks entries so the log line stays small.
+	// Blocks is the reply's content block types, each qualified by name for a tool call (for example
+	// "thinking,text,tool_use:Bash"). It exists so an operator reading cg.sweep.unusable_reply can
+	// see the reply's SHAPE without a reply body ever being logged (context-guru#164). On this
+	// (Anthropic) and the Responses path the blocks are in WIRE order; the Chat path's equivalent
+	// field is not (see cheapmodel.OpenAI.CompletePrefixedChat). Bounded to maxPrefixUsageBlocks
+	// entries, with a trailing "…" marker when the list was cut, so the log line stays small and a
+	// cut list is visible as cut.
 	Blocks string
 }
 

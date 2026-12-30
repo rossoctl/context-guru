@@ -25,9 +25,15 @@ func prefixReplyShape(descs []string) (blocks string, otherTool string) {
 		capped = capped[:maxPrefixUsageBlocks]
 	}
 	blocks = strings.Join(capped, ",")
+	if len(descs) > len(capped) {
+		blocks += ",…"
+	}
 	for _, d := range descs {
 		_, name, isCall := strings.Cut(d, ":")
-		if isCall && name != adjudicate.ToolName {
+		// An empty name is not a real tool: skip it and keep scanning, rather than returning it as
+		// OtherTool. No provider sends a nameless call today, but returning "" here would file the
+		// reply as sweep_reply_empty and hide a REAL foreign call that follows it in the list.
+		if isCall && name != "" && name != adjudicate.ToolName {
 			return blocks, name
 		}
 	}

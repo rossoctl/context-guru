@@ -152,8 +152,10 @@ type PrefixUsage struct {
 	// cheapmodel.PrefixUsage's own field of the same name -- see that field's doc comment for why
 	// it exists (context-guru#164).
 	OtherTool string
-	// Blocks is the reply's content block types, in order (for example "thinking,text,tool_use:Bash").
-	// Kept in the same position as cheapmodel.PrefixUsage's own field of the same name.
+	// Blocks is the reply's content block types, each qualified by name for a tool call (for example
+	// "thinking,text,tool_use:Bash"). WIRE order for the Anthropic and Responses paths; the Chat
+	// path lists its tool calls first, then its message, regardless of wire order. Kept in the same
+	// position as cheapmodel.PrefixUsage's own field of the same name.
 	Blocks string
 }
 

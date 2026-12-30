@@ -847,10 +847,11 @@ The two to **alert** on:
 
 Diagnostics, visible at `/stats` under the component and as
 `cg_component_gate_declines_total{component="extract_llm_sweep",gate="…"}`:
-`sweep_unparseable` (the reply is text, and the text did not parse), `sweep_reply_truncated` (a
+`sweep_unparseable` (a text reply, with no foreign tool call, that did not parse), `sweep_reply_truncated` (a
 different fix from unparseable: raise the budget, not the prompt), `sweep_reply_other_tool` (the
-model called a tool that is not the sweep's own verdict tool, so the prompt was never read),
-`sweep_reply_empty` (no text and no tool call at all), `sweep_verdict_unusable`,
+model called a tool that is not the sweep's own verdict tool — checked before the text parse, so this
+also covers a reply that carries text AND a foreign tool call), `sweep_reply_empty` (no text and no
+tool call at all), `sweep_verdict_unusable`,
 `sweep_verdict_unknown_label`, `sweep_verdict_duplicate_label`,
 `sweep_verdict_missing`, `sweep_prefix_cache_read_ok`, `sweep_prefix_cache_read_ZERO`,
 `sweep_prefix_cache_write`, `sweep_prefix_cache_read_below_turn`, `sweep_no_asker`, `sweep_no_prefix`, `sweep_stale_prefix`,

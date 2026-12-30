@@ -631,6 +631,11 @@ func TestSweepSplitsUnusableReplyShapes(t *testing.T) {
 	}{
 		{"the model called another tool", &fakeAsker{reply: "", cacheRead: 19595, otherTool: "Bash",
 			blocks: "tool_use:Bash"}, "sweep_reply_other_tool", "sweep_unparseable"},
+		// The dominant field shape from #164's comment: text (kept as the reply) PLUS a foreign
+		// tool call. usage.OtherTool is checked before the text parse, so this also files under
+		// sweep_reply_other_tool, not sweep_unparseable.
+		{"text plus another tool, the dominant field shape", &fakeAsker{reply: "<br>", cacheRead: 19595,
+			otherTool: "Bash", blocks: "text,tool_use:Bash"}, "sweep_reply_other_tool", "sweep_unparseable"},
 		{"a genuinely empty reply", &fakeAsker{reply: "", cacheRead: 19595, blocks: "thinking"},
 			"sweep_reply_empty", "sweep_unparseable"},
 		{"a reply that is only whitespace", &fakeAsker{reply: "   \n", cacheRead: 19595, blocks: "text"},
