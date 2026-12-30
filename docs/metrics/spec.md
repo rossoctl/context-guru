@@ -331,16 +331,26 @@ Labels in this section:
 | Metric | Type | Unit | Labels | Meaning |
 |---|---|---|---|---|
 | `llm_keepalive_pings_total` | counter | 1 | `model`, `outcome` | `outcome` is `ok`, `failed`, `timeout`, `skipped`. |
-| `llm_keepalive_cost_usd_total` | counter | none | `model` | What pings cost. Includes the projected cost of each `timeout` ping (see below). |
+| `llm_keepalive_cost_usd_total` | counter | none | `model` | What pings cost. Includes the projected cost of each `timeout` ping (see below). On a split keep-alive (below), this is the reduced ping's own share, not the whole provider call. |
 | `llm_keepalive_estimated_cost_usd_total` | counter | none | `model` | Part of the ping cost that is a projection, not a billed figure: the `timeout` pings. Sub-set of the line above. |
 | `llm_keepalive_rescue_usd_total` | counter | none | `model` | Saving from rescues (`rescue` effect). |
 | `llm_keepalive_shared_warm_tokens_total` | counter | 1 | `model` | Tokens not credited because a sibling thread kept them warm (#853). |
+| `llm_plugin_tokens_total` | counter | 1 | `model`, `tier`, `operator` | Provider-billed tokens of a host's own context-operator spend, by tier. Today only the sweep's own answer on a split keep-alive, `operator="context-guru.extract_llm_sweep"`. |
+| `llm_plugin_cost_usd_total` | counter | none | `model`, `operator` | What a host's own context-operator spend cost. |
+| `llm_plugin_estimated_cost_usd_total` | counter | none | `model`, `operator` | Part of the plugin cost that is priced from a fallback rate (the same rule as `llm_keepalive_estimated_cost_usd_total`). |
 
 Net keep-alive value is `rescue_usd - cost_usd`.
 
 **A `timeout` ping is booked at an estimated cost (#754).** No answer came back, so the proxy has no usage to price. But the request probably reached the provider, which bills it whether or not the proxy waits. So the proxy books the keeper's projection of one ping: the prompt prefix at the model's cache-read rate. The ping counts in `llm_keepalive_pings_total{outcome="timeout"}`. Its cost counts in both `llm_keepalive_cost_usd_total` and `llm_keepalive_estimated_cost_usd_total`. It is not a refresh, so it never adds to `llm_keepalive_rescue_usd_total`. A fast failure (EOF, reset, refused) probably never reached the provider. It is `failed` only if the provider answered with an error; a fast transport error books no metric.
 
 `skipped` is in the label set but is not emitted yet: a skipped ping writes no row, and the push books pings from rows.
+
+**A split keep-alive (#1888, cortex#2629) carries a sweep question** (`extract_llm_sweep`) in place of a plain ping: the proxy's ledger (`accrec.KeepAliveEntriesAs`) already splits that one provider call into the reduced ping's own spend and the sweep's own spend, both priced at the whole call's prompt tier (#1844). The metrics now split the same way:
+- `llm_keepalive_cost_usd_total` and `llm_keepalive_estimated_cost_usd_total` carry only the reduced ping's own share.
+- `llm_plugin_cost_usd_total`, `llm_plugin_estimated_cost_usd_total` and `llm_plugin_tokens_total` carry the sweep's own share, tagged `operator="context-guru.extract_llm_sweep"`.
+- The two keep-alive counters plus `llm_plugin_cost_usd_total` for the same ping add up to the whole provider call.
+- A plain keep-alive (no sweep) pushes exactly what it pushed before this change: the whole call on `llm_keepalive_cost_usd_total`, nothing on `llm_plugin_*`.
+- Only the sweep pushes to `llm_plugin_*` today. A host's other context-operator spend (compaction calls, summaries) does not push there yet.
 
 ### 5.4 Cache health
 

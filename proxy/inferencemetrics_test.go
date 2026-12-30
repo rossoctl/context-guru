@@ -8,6 +8,8 @@ import (
 	sdk "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
@@ -41,6 +43,17 @@ func collectAll(t *testing.T, r *sdk.ManualReader) map[string]metricdata.Aggrega
 func intByLabel(agg metricdata.Aggregation, key string) map[string]int64 {
 	out := map[string]int64{}
 	if s, ok := agg.(metricdata.Sum[int64]); ok {
+		for _, dp := range s.DataPoints {
+			v, _ := dp.Attributes.Value(attrKey(key))
+			out[v.Emit()] += dp.Value
+		}
+	}
+	return out
+}
+
+func floatByLabel(agg metricdata.Aggregation, key string) map[string]float64 {
+	out := map[string]float64{}
+	if s, ok := agg.(metricdata.Sum[float64]); ok {
 		for _, dp := range s.DataPoints {
 			v, _ := dp.Attributes.Value(attrKey(key))
 			out[v.Emit()] += dp.Value
@@ -358,6 +371,76 @@ func TestPingBooksKeepAliveAndNoRequest(t *testing.T) {
 	for _, name := range []string{"llm.inference.requests", "llm.inference.tokens", "llm.inference.cost.usd"} {
 		if _, has := all[name]; has {
 			t.Errorf("a ping reached %s: it is not a request the user made", name)
+		}
+	}
+}
+
+// splitKeepAliveEvent is a ping row whose keep-alive carried a sweep question (accrec.KeepAliveEntriesAs,
+// #1888 / cortex#2629): e.CostUSD is the WHOLE call, e.PluginCostUSD and e.PluginUsage are the sweep's own
+// share, already split and priced by the accrec layer (accrec.KeepAlivePluginSpend, tested on its own).
+func splitKeepAliveEvent(wholeUSD, pluginUSD, pluginEstUSD float64) *dash.Event {
+	e := goodEvent()
+	e.KeepAlive, e.CostUSD = true, wholeUSD
+	e.PluginOperator = accrec.SweepOperator
+	e.PluginCostUSD, e.PluginEstimatedCostUSD = pluginUSD, pluginEstUSD
+	e.PluginUsage = accountant.CallUsage{Usage: accountant.Usage{Input: 600, CacheRead: 40_000}, Output: 300}
+	return e
+}
+
+// TestSplitKeepAliveSendsTheSweepToPlugin is the host side of #1888 / cortex#2629: llm.keepalive.* keeps
+// only the reduced ping's own share, llm.plugin.* carries the sweep's, and the two numbers add up to the
+// whole call the accrec layer already priced. Nothing from the ping reaches llm.inference.*.
+func TestSplitKeepAliveSendsTheSweepToPlugin(t *testing.T) {
+	im, r := newInference(t)
+	e := splitKeepAliveEvent(0.0521, 0.0021, 0.0001)
+	im.Observe(e, 0)
+	all := collectAll(t, r)
+
+	if c := sumFloat(all["llm.keepalive.cost.usd"]); c < 0.0499 || c > 0.0501 {
+		t.Errorf("keep-alive cost = %v, want 0.05 (the whole call minus the sweep's own share)", c)
+	}
+	if c := sumFloat(all["llm.plugin.cost_usd"]); c < 0.0020 || c > 0.0022 {
+		t.Errorf("plugin cost = %v, want 0.0021 (the sweep's own share)", c)
+	}
+	if c := sumFloat(all["llm.keepalive.cost.usd"]) + sumFloat(all["llm.plugin.cost_usd"]); c < 0.0519 || c > 0.0523 {
+		t.Errorf("keep-alive + plugin = %v, want the whole call 0.0521", c)
+	}
+	if c := sumFloat(all["llm.plugin.estimated_cost_usd"]); c < 0.00009 || c > 0.00011 {
+		t.Errorf("plugin estimated cost = %v, want 0.0001", c)
+	}
+
+	byOp := floatByLabel(all["llm.plugin.cost_usd"], "operator")
+	if got := byOp[accrec.SweepOperator]; got < 0.0020 || got > 0.0022 {
+		t.Errorf("plugin cost by operator = %v, want it under operator %q", byOp, accrec.SweepOperator)
+	}
+
+	tiers := intByLabel(all["llm.plugin.tokens"], "tier")
+	if tiers["input"] != 600 || tiers["cache_read"] != 40_000 || tiers["output"] != 300 {
+		t.Errorf("plugin tokens by tier = %v, want input 600, cache_read 40000, output 300", tiers)
+	}
+
+	for _, name := range []string{"llm.inference.requests", "llm.inference.tokens", "llm.inference.cost.usd"} {
+		if _, has := all[name]; has {
+			t.Errorf("a split ping reached %s: it is not a request the user made", name)
+		}
+	}
+}
+
+// TestPlainKeepAliveStillBooksTheWholeCall: a keep-alive with no sweep (PluginOperator "") keeps
+// reporting the whole call on llm.keepalive.cost.usd, exactly as before this PR, and pushes nothing
+// to llm.plugin.*.
+func TestPlainKeepAliveStillBooksTheWholeCall(t *testing.T) {
+	im, r := newInference(t)
+	e := goodEvent()
+	e.KeepAlive, e.CostUSD = true, 0.003
+	im.Observe(e, 0)
+	all := collectAll(t, r)
+	if c := sumFloat(all["llm.keepalive.cost.usd"]); c < 0.0029 || c > 0.0031 {
+		t.Errorf("keep-alive cost = %v, want 0.003 (no sweep: the whole call, unchanged)", c)
+	}
+	for _, name := range []string{"llm.plugin.tokens", "llm.plugin.cost_usd", "llm.plugin.estimated_cost_usd"} {
+		if _, has := all[name]; has {
+			t.Errorf("a plain keep-alive reached %s: it carries no sweep", name)
 		}
 	}
 }

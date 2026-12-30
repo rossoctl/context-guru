@@ -1,6 +1,7 @@
 package accrec
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	acmetrics "github.com/rossoctl/accountant/metrics"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
 
 // PingSink keeps the facts of a priced ping for the thread's next real request, and counts the pings priced. The
@@ -95,6 +97,33 @@ func KeepAliveEntriesAs(r components.KeepAliveReport, host, threadID string) (pi
 			Output: int(a.Output)}},
 	}
 	return ping, sweep
+}
+
+// KeepAlivePluginSpend is the sweep's own share of a split keep-alive (KeepAliveEntriesAs), for a host's
+// llm.plugin.* metrics (context-guru#1888, cortex#2629, #1844): both hosts push the same split, so it lives
+// here rather than in each host's own metrics code. ok is false for a plain keep-alive (no sweep answer on
+// the report) or when the sweep's model has no rate: a host then pushes nothing new, and its keep-alive
+// metric keeps reporting the whole call, as before #1888.
+//
+// usd is the sweep's price, accountant.CallCost at the whole call's prompt tier (via CallCostOf, the same
+// call CallOps uses for a run's own calls), so usd and the ping's own share -- the whole call's cost minus
+// usd -- add up to the whole call. estimatedUSD is the part of usd a fallback rate priced
+// (modelinfo.Price.FallbackCost on the sweep's own cache-read tokens), the same rule
+// llm.inference.estimated_cost_usd uses (#1248). usage is the sweep's own tokens, by tier, for
+// llm.plugin.tokens. at is the time that picks the rate (W6.10); the zero time prices at now.
+func KeepAlivePluginSpend(r components.KeepAliveReport, pricer modelinfo.Pricer, at time.Time) (usd, estimatedUSD float64, usage accountant.CallUsage, ok bool) {
+	_, sweep := KeepAliveEntriesAs(r, "", "")
+	if sweep == nil || sweep.Call == nil {
+		return 0, 0, accountant.CallUsage{}, false
+	}
+	cost, _ := CallCostOf(pricer, *sweep.Call, at)
+	if cost == nil {
+		return 0, 0, accountant.CallUsage{}, false
+	}
+	if price, _, found := modelinfo.PriceSourced(pricer, context.Background(), sweep.Call.Model); found {
+		estimatedUSD = price.FallbackCost(int64(sweep.Call.Usage.CacheRead))
+	}
+	return *cost, estimatedUSD, sweep.Call.Usage, true
 }
 
 func pingOf(r components.KeepAliveReport, host, threadID string, u Usage, output int) accountant.Ping {
