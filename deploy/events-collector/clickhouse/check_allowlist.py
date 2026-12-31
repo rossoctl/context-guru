@@ -146,7 +146,10 @@ def main() -> int:
         )
 
     dropped = sorted(k for k in SENDER_KEPT_KEYS if not allowlist.match(k))
-    print(f"checked {len(SENDER_KEPT_KEYS)} sender key(s) that no SQL reads yet against the allowlist regex")
+    print(
+        f"checked {len(SENDER_KEPT_KEYS)} sender key(s) the SQL reads "
+        "(call.error.*, resp.error.*) or keeps on purpose, against the allowlist regex"
+    )
     if dropped:
         fail = True
         print(f"{len(dropped)} key(s) the sender emits and the allowlist DROPS:")
