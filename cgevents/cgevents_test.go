@@ -343,6 +343,56 @@ func TestApplied(t *testing.T) {
 	}
 }
 
+// TestSetContextWindow covers the three cases model.context_window/.context_window_exact
+// (accountant/events §6.3) must tell apart: a known exact window (the catalogue), a known
+// estimated window (a guess), and an unknown window (0), which must leave both fields absent
+// (nil), matching Cortex's own gate in routeHostFields (window > 0).
+func TestSetContextWindow(t *testing.T) {
+	cases := []struct {
+		name       string
+		window     int
+		exact      bool
+		wantWindow *int
+		wantExact  *bool
+	}{
+		{"known exact window", 200000, true, intPtr(200000), boolPtr(true)},
+		{"known estimated window", 128000, false, intPtr(128000), boolPtr(false)},
+		{"unknown window", 0, false, nil, nil},
+		{"negative window treated as unknown", -1, true, nil, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			route := events.RouteFacts{}
+			cgevents.SetContextWindow(&route, c.window, c.exact)
+			if (route.ContextWindow == nil) != (c.wantWindow == nil) ||
+				(route.ContextWindow != nil && *route.ContextWindow != *c.wantWindow) {
+				t.Errorf("ContextWindow = %v, want %v", derefInt(route.ContextWindow), derefInt(c.wantWindow))
+			}
+			if (route.ContextWindowExact == nil) != (c.wantExact == nil) ||
+				(route.ContextWindowExact != nil && *route.ContextWindowExact != *c.wantExact) {
+				t.Errorf("ContextWindowExact = %v, want %v", derefBool(route.ContextWindowExact), derefBool(c.wantExact))
+			}
+		})
+	}
+}
+
+func intPtr(v int) *int    { return &v }
+func boolPtr(v bool) *bool { return &v }
+
+func derefInt(p *int) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func derefBool(p *bool) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
 // TestFallbackReason pins that this engine's OWN Declined cause reads as "count_changed", not
 // Cortex's "other": see FallbackReason's own doc comment on why there is exactly one real cause
 // of Trace.Declined in this engine's apply.go, unlike Cortex's call site.

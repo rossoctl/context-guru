@@ -148,6 +148,11 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Status: c.status, Failure: c.upFailure,
 		StopReason: stopReason, SSEBuffered: sseBuffered,
 	}, timing)
+	// model.context_window/.context_window_exact (§6.3): the window the library resolved this
+	// request's apply call with (apply.Trace.Limits, the same figure accBegin's own Window arg
+	// above reads through Limits.ForAccountant()). cgevents.SetContextWindow leaves both fields
+	// absent when the window is unknown (0), matching Cortex's own gate in routeHostFields.
+	cgevents.SetContextWindow(&host.Route, c.trace.Limits.Window, c.trace.Limits.WindowExact)
 	// time.tz_offset_min: the same rule and the same start time as the dashboard's strategy meta
 	// (dashcapture.go fillStrategyMeta), so the two never disagree (context-guru#1911).
 	host.Timing.TZOffsetMin = accrec.TZOffsetMin(c.start, !c.hosted)
