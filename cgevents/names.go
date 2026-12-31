@@ -3,6 +3,7 @@ package cgevents
 import (
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/config"
 )
@@ -13,6 +14,16 @@ import (
 // ContextGuruEventNames) uses this variable.
 var CallReasonValues = []string{
 	components.ReasonInline, components.ReasonDeferred, components.ReasonRetryAfterError, components.ReasonSubstitute,
+}
+
+// HostMissReasonValues is Names.Enums["cache.host_miss_reason"] (accountant/events §6.8): the
+// dashboard-only miss labels the proxy may send on a cache miss (issue #1912). cachecause.Attribute
+// can also return CacheHit ("hit"), but a hit is not a miss, so it is never sent and never listed
+// here -- the caller (proxy/dashcapture.go) sends no attribute at all on a hit. The finer
+// cachecause.MissCause set (model_changed, bypass_flip, concurrent, unexplained, ...) is a
+// different, not-yet-wired enum; it is out of scope for this issue.
+var HostMissReasonValues = []string{
+	cachecause.CacheColdStart, cachecause.CacheTTLExpiry, cachecause.CachePrefixChange, cachecause.CacheUnknown,
 }
 
 // Names is the context-guru-sourced part of accountant/events.Names (accountant#150,
@@ -62,6 +73,9 @@ func Names() events.Names {
 			"cg.ka.skip_reason":               KASkipReasonValues,
 			// call.reason (accountant/events §6.15): also the list of acct.ops[].call.reason.
 			"call.reason": CallReasonValues,
+			// cache.host_miss_reason (accountant/events §6.8, issue #1912): sent only when the
+			// dashboard is on, see proxy/dashcapture.go.
+			"cache.host_miss_reason": HostMissReasonValues,
 		},
 	}
 }

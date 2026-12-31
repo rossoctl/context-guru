@@ -1029,6 +1029,27 @@ type Report struct {
 	// Set via Replay(), which also files the descriptive Event, so the count and the histogram
 	// cannot drift apart.
 	Replays int
+	// SummaryGateBasis and SummaryGateTokens carry cg.summary.gate_basis/.gate_tokens
+	// (docs/events/events.md §6.9.1, context-guru#1910): the billed input cache_aware_summarizer's
+	// own size gate (components.Trigger.Fires) reads this turn, and on which ruler
+	// ("thread" | "session"). SummaryGateBasis is "" when the turn never reaches that point at
+	// all — only one of the three early declines (wire_groups_stale, summary_span_empty,
+	// summary_span_empty_after_expand_trim) returns before it. A reuse, a graduated reserve, a
+	// side_request turn and a client_compaction turn all reach it and set these, even though none
+	// of them then runs Trigger.Fires itself. Only cache_aware_summarizer sets these; no other
+	// component has a gate_basis concept.
+	SummaryGateBasis  string
+	SummaryGateTokens int
+	// SummaryReserveWritten, SummaryReserveUsed and SummaryReserveAgeS carry
+	// cg.summary.reserve_written/.reserve_used/.reserve_age_s: the cache_state: pre_expiry reserve
+	// this turn found. Written is the reserve's size whenever one exists (used or not); Used is
+	// set only on the turn that actually splices it (graduates it); AgeS is its age in seconds.
+	// All three are nil when no reserve applies (`any` mode, no checkpoint, a non-reserve
+	// checkpoint) AND when the checkpoint carries no commit time (one a build before this field
+	// existed wrote): a 0 there is an unmeasured placeholder, not a real size or age of 0.
+	SummaryReserveWritten *int
+	SummaryReserveUsed    *int
+	SummaryReserveAgeS    *int
 }
 
 // TokenRates are per-token USD rates for the model a component would call ITSELF, so a
@@ -1370,6 +1391,10 @@ type KeepAliveReport struct {
 	// Strategy is the manager-controlled keep-alive strategy id that resolved this ping's
 	// policy, "" when none did (account config or a session override supplied it instead).
 	Agent, Preset, StopReason, Strategy string
+	// UserKey is the raw person key of the request that established this entry (accrec.RawUserKey),
+	// "" when that request's body named no person. A sink hashes it into user_hash, as
+	// accrec.BuildPing does for the accountant.ping event (context-guru#1908).
+	UserKey string
 	// FreshInput and CacheWrite1h are the ping's own usage tiers beyond CacheRead/CacheWrite/
 	// Output, carried for the same reason.
 	FreshInput, CacheWrite1h int64
@@ -1406,6 +1431,21 @@ type KeepAliveReport struct {
 	// summarizer's own call cost. A sink uses this, not SweepAnswerUSD/SweepAnswer (always 0/zero here),
 	// to tell a summary substitute from a plain ping (#1785).
 	SummarySubstitute bool
+	// SummaryRefresh is the keeper's own refresh decision for THIS ping (keepalive/substitute.go's
+	// fireSummarySubstitute, issue #415): "paid" when a pre_expiry reserve already existed, new
+	// material had arrived, the expected saving covered the extra cost, AND the summary call then
+	// actually committed, so it replaced this ping and grew the reserve (SummarySubstitute is then
+	// also true — a gate pass whose dispatch fails to commit leaves this "", not "paid": see
+	// fireSummarySubstitute's own comment); "not_worth_it" when the refresh was declined for this
+	// ping because the call would have cost more than it saved. This usually means the row is an
+	// ordinary ping instead, but not always: a decline here can still end up on a committed
+	// sweep-question row when both substitutes are tried for the same ping (PingNone), because the
+	// decision was still made for THIS ping regardless of which row ends up carrying it.
+	// "" (absent) when the ping was never a refresh decision at all — no candidate, no existing
+	// reserve to refresh (a session's first reserve has no prior size to compare against), or the
+	// candidate declined before reaching the refresh gate. The accountant never computes this; the
+	// keeper reports it as a plain fact (events.PingHostFields.SummaryRefresh).
+	SummaryRefresh string
 	// CallID is the id (components.ModelCall.ID, from components.NewCallID) of the committed
 	// cache_aware_summarizer call this ping row books, set only when SummarySubstitute is true.
 	// It is the same id a later rewrite's splice names as components.Report.AppliedCall, so the

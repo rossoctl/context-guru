@@ -50,6 +50,19 @@ CREATE TABLE IF NOT EXISTS ping_events
     cg_ping_tokens_output              Nullable(UInt32),
     cg_ping_cost                 Nullable(Float64),
     cg_ping_currency             LowCardinality(Nullable(String)),
+    -- The keeper's own refresh decision for this one ping (events.md §6.10, §6.15; context-guru
+    -- #1910 follow-up): 'paid' | 'not_worth_it' | 'other'. NULL when this ping was never a
+    -- refresh decision at all (no candidate, or not an existing reserve to refresh). From
+    -- cg.ping.summary_refresh on an `accountant.ping` row, call.keepalive.summary_refresh on an
+    -- `accountant.call` row (ping_events_call_mv) -- both land in this one column.
+    cg_ping_summary_refresh      LowCardinality(Nullable(String)),
+
+    -- Extras (§6.12, context-guru#1916): the same x_num/x_str rule as 002_request_events.sql and
+    -- 005_call_events.sql, so a ping can carry one too (for example x.thread_kind). A ping had no
+    -- extras before #1916; every row from before it reads an empty map, the Map type's own zero
+    -- value, no DEFAULT needed.
+    x_num Map(String, Float64),
+    x_str Map(String, String),
 
     at DateTime64(3)
 )
@@ -101,6 +114,18 @@ SELECT
     toUInt32OrNull(JSONExtractRaw(LogAttributes['cg.ping.tokens'], 'output'))          AS cg_ping_tokens_output,
     toFloat64OrNull(LogAttributes['cg.ping.cost'])                                       AS cg_ping_cost,
     nullIf(LogAttributes['cg.ping.currency'], '')                                          AS cg_ping_currency,
+    nullIf(LogAttributes['cg.ping.summary_refresh'], '')                                     AS cg_ping_summary_refresh,
+
+    -- Extras (§6.12, context-guru#1916): the same rule as 002_request_events.sql's own comment.
+    mapApply(
+        (k, v) -> (splitByChar('.', k)[-1], multiIf(v = 'true', 1.0, v = 'false', 0.0, toFloat64OrZero(v))),
+        mapFilter((k, v) -> startsWith(k, 'x.') AND (v IN ('true', 'false') OR toFloat64OrNull(v) IS NOT NULL), LogAttributes)
+    ) AS x_num,
+    mapApply(
+        (k, v) -> (splitByChar('.', k)[-1], v),
+        mapFilter((k, v) -> startsWith(k, 'x.') AND v NOT IN ('true', 'false') AND toFloat64OrNull(v) IS NULL
+            AND (match(v, '^[0-9a-f]{32}$') OR match(v, '^[a-z][a-z0-9_]{0,31}$')), LogAttributes)
+    ) AS x_str,
 
     Timestamp AS at
 FROM otel_logs
@@ -149,6 +174,21 @@ SELECT
     toUInt32OrNull(JSONExtractRaw(LogAttributes['call.tokens'], 'output'))                   AS cg_ping_tokens_output,
     toFloat64OrNull(LogAttributes['call.cost'])                                                AS cg_ping_cost,
     nullIf(LogAttributes['call.currency'], '')                                                   AS cg_ping_currency,
+    nullIf(LogAttributes['call.keepalive.summary_refresh'], '')                                     AS cg_ping_summary_refresh,
+
+    -- Extras (§6.12, context-guru#1916): the same rule as 002_request_events.sql's own comment.
+    -- A keep-alive sent as accountant.call carries the SAME call.* extras any other call does
+    -- (events/emitter.go's own Call, not a separate ping-only path), so this MV reads them the
+    -- same way 005_call_events.sql does.
+    mapApply(
+        (k, v) -> (splitByChar('.', k)[-1], multiIf(v = 'true', 1.0, v = 'false', 0.0, toFloat64OrZero(v))),
+        mapFilter((k, v) -> startsWith(k, 'x.') AND (v IN ('true', 'false') OR toFloat64OrNull(v) IS NOT NULL), LogAttributes)
+    ) AS x_num,
+    mapApply(
+        (k, v) -> (splitByChar('.', k)[-1], v),
+        mapFilter((k, v) -> startsWith(k, 'x.') AND v NOT IN ('true', 'false') AND toFloat64OrNull(v) IS NULL
+            AND (match(v, '^[0-9a-f]{32}$') OR match(v, '^[a-z][a-z0-9_]{0,31}$')), LogAttributes)
+    ) AS x_str,
 
     Timestamp AS at
 FROM otel_logs

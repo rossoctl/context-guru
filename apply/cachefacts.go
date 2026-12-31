@@ -43,3 +43,22 @@ func EntryLifetime(f CacheFacts) time.Duration {
 func IsCold(f CacheFacts, prevAtMs, nowMs int64) bool {
 	return cacheIsCold(prevAtMs, nowMs, EntryLifetime(f))
 }
+
+// HostCachePhase is the library's own cold verdict (cold, known — Trace.ColdCache,
+// Trace.ColdCacheKnown), projected to the one string a host sends as cache.host_phase
+// (accountant/events CacheHostFacts.HostPhase, context-guru#1912): "cold" when the entry is
+// certainly gone; "hot" when the verdict is known and says otherwise; "unknown" when known is
+// false, because the verdict cannot be trusted for one of the reasons ColdCacheKnown documents.
+//
+// Generic on purpose, so a second host (Cortex) can call it over its own apply.Trace without
+// re-deriving the mapping: it takes the two bools rather than a Trace, so neither caller needs
+// this package's Trace type just to get a phase string.
+func HostCachePhase(cold, known bool) string {
+	if !known {
+		return "unknown"
+	}
+	if cold {
+		return "cold"
+	}
+	return "hot"
+}

@@ -12,3 +12,5 @@ order: 230
 Like `summarize`, it must keep the summary to send the same bytes later. It also keeps the conversation in memory, to summarize while the user is idle.
 
 The record of its own model call, which waits in the store for the next request, now also holds the call's id, the parent request id and thread, and the reason the call ran (#1844). They are ids and a fixed class. They are not content. See the feature row for the report of each own model call.
+
+The checkpoint also holds the reserve's size in tokens and when it was committed (#1910), so a later turn can report `cg.summary.reserve_written`, `.reserve_used` and `.reserve_age_s`. They are numbers and a timestamp, not content.
