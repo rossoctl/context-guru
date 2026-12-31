@@ -65,8 +65,8 @@ _NOT_SENDER_CHECKED_PREFIXES = (
 
 # Keys that the sender emits, read from events/call.go (encodeCall) and events/errorclass.go
 # (encodeErrorClass) of the pinned accountant module (events.md section 6.15 and 6.6.2). Two checks use them:
-#   - the allowlist must keep each one, also when no SQL reads it yet (resp.error.*), so the raw otel_logs rows
-#     hold the payload for a column that is added later. A key that the regex drops is gone for good;
+#   - the allowlist must keep each one, so the raw otel_logs rows hold the payload for a column
+#     that is added later, or that 002_request_events.sql already reads (resp.error.*, #1914);
 #   - each call.* key that the SQL reads (005_call_events.sql, 003's ping_events_call_mv) must be one of them,
 #     so a typo in a call.* column source cannot pass.
 SENDER_KEPT_KEYS = (
@@ -149,7 +149,10 @@ def main() -> int:
         )
 
     dropped = sorted(k for k in SENDER_KEPT_KEYS if not allowlist.match(k))
-    print(f"checked {len(SENDER_KEPT_KEYS)} sender key(s) that no SQL reads yet against the allowlist regex")
+    print(
+        f"checked {len(SENDER_KEPT_KEYS)} sender key(s) the SQL reads "
+        "(call.error.*, resp.error.*) or keeps on purpose, against the allowlist regex"
+    )
     if dropped:
         fail = True
         print(f"{len(dropped)} key(s) the sender emits and the allowlist DROPS:")

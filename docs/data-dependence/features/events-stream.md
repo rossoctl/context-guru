@@ -134,6 +134,20 @@ classes, model ids, counts, times and costs, and this row already describes each
 `kind: metadata` and the `off`/`metadata_only`/`everything` lines above are unchanged. Decided by:
 David Boaz, rossoctl/context-guru#1876 (2026-12-29).
 
+The 5 `resp_error_*` columns on `request_events` (`deploy/events-collector/clickhouse/`,
+rossoctl/context-guru#1914): a change in how long some fields are kept, not a new field that
+leaves a machine. This row did not name the request-side `resp.error.*` group before, only
+`resp.error_kind` above. The 5 fields are `resp.error.provider_type` (an enum), `resp.error.class`
+(a fixed error class), and 3 token counts, `resp.error.prompt_tokens`, `resp.error.max_tokens` and
+`resp.error.limit_tokens`. They are already on the wire: Cortex sets them on the
+`accountant.request` record, and the context-guru proxy sets the same error facts on
+`accountant.call` records only, which `call_events` already stores (#1876). Before this PR,
+`request_events` had no column for them, so they were kept only in `otel_logs`, for 7 days. Now
+`request_events` keeps them for its 180-day default. All 5 fields are an enum, a fixed class and
+counts, and this row already covers that kind of field. `kind: metadata` and the
+`off`/`metadata_only`/`everything` lines above are unchanged. Decided by: David Boaz,
+rossoctl/context-guru#1914 (2026-12-31).
+
 The `cg.ping.kind` fix (rossoctl/context-guru#1785, #1790, 2026-12-21): a behavior change for one
 edge case — a ping `cache_aware_summarizer`'s own committed call substituted for used to read as
 `plain`; it now reads `summary`, the value the schema already allowed but no code path set. No new
