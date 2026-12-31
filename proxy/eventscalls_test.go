@@ -161,3 +161,53 @@ func TestEveryModeSendsOneCallEventForTheRunsCall(t *testing.T) {
 		})
 	}
 }
+
+// newCallsEmitterWithThreadKind is newCallsEmitter plus cgevents.ThreadKindExtra() (context-
+// guru#1916), the declaration proxyapp/eventsexport.Start makes on a real Emitter. Without it
+// WithExtra's own undeclared-key rule drops x.context-guru.thread_kind silently.
+func newCallsEmitterWithThreadKind(t *testing.T) (*acevents.Emitter, *capturingLogger) {
+	t.Helper()
+	logger := &capturingLogger{}
+	hasher, err := acevents.NewHasher(make([]byte, 32), "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	em, err := acevents.New(logger, hasher, producer, acevents.WithNames(cgevents.Names()), cgevents.ThreadKindExtra())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em.Close)
+	return em, logger
+}
+
+// TestEmitCallsSetsThreadKindExtra checks sendRunCalls (c.emitCalls) sets x.context-guru.
+// thread_kind (context-guru#1916) on each call event, from that call's own ParentThread.
+func TestEmitCallsSetsThreadKindExtra(t *testing.T) {
+	em, logger := newCallsEmitterWithThreadKind(t)
+	c := &capture{events: em, tenant: "acme", project: "proj1", start: time.Now()}
+	c.emitCalls(apply.Trace{Session: "s1", Run: &components.RunReport{Components: []components.Report{
+		{Component: "extract_llm", Calls: []components.ModelCall{
+			{ID: "in1", Reason: components.ReasonInline, Model: "claude-3", PromptTokens: 10, ParentThread: ""}}},
+		{Component: "cache_aware_summarizer", Calls: []components.ModelCall{
+			{ID: "late1", Reason: components.ReasonDeferred, Model: "claude-3", CompletionTokens: 5, ParentThread: "a:sub-1"}}},
+	}}})
+
+	// call.id is a keyed hash (events' own id_hash), so this test reads the two records in RunCalls'
+	// own order instead: the "in1" (main thread) call first, the report order RunModelCalls keeps,
+	// then the "late1" (agent thread) call.
+	recs := logger.all()
+	if len(recs) != 2 {
+		t.Fatalf("got %d call records, want 2", len(recs))
+	}
+	want := []string{cgevents.ThreadKindMain, cgevents.ThreadKindAgent}
+	for i, w := range want {
+		got, ok := attr(recs[i], "x.context-guru.thread_kind")
+		if !ok || got.AsString() != w {
+			t.Errorf("record %d thread_kind = %v (present %v), want %q", i, got, ok, w)
+		}
+	}
+}

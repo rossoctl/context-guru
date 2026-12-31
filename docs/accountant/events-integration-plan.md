@@ -345,6 +345,13 @@ single hook.
 - [ ] Builtin tools: `config`'s `KeepAliveTerminalTools`.
 - [ ] §6.12 extras: the `booked.*` dollar figures (open question 7 in accountant's
       `docs/events/events.md` §12), declared as extras for now.
+- [x] §6.12 extra `thread_kind` (context-guru#1916): `main`/`agent`/`prefix`, declared by
+      `cgevents.ThreadKindExtra` and set by `cgevents.ThreadKind` on the request event
+      (`proxy/eventsemit.go`), the call events (`proxy/eventsemit.go`'s `sendRunCalls`,
+      `proxy/accountant_wire.go`'s `withCallRecordHook`) and the ping event
+      (`proxyapp/eventskeepalive.go`). Lets a query split by thread type (K9/K10/X6/R1/R4,
+      `docs/invariants.md` on branch `feat/component-invariants`) straight from the event stream,
+      without the `a:`/`p:` id prefix the dashboard database reads today.
 
 ## PR split and review
 

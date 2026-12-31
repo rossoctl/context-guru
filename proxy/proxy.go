@@ -178,6 +178,9 @@ type Options struct {
 	// Preset labels captured rows with the configuration in effect, so the dashboard
 	// can filter and compare by preset.
 	Preset string
+	// Strategy is the single-tenant host's own `cache.strategy` name, as written. See
+	// Tenancy.Strategy; passed through on the static Tenancy the same way Preset already is.
+	Strategy string
 	// Dashboard, when non-nil, enables the persistent observability layer: each
 	// request is captured off the hot path into a durable store and the dashboard UI
 	// + API are mounted. nil = the proxy behaves exactly as before.
@@ -525,7 +528,7 @@ func New(pipe *components.Pipeline, st store.Store, agg *metrics.Aggregator, opt
 	// The single-tenant view of this handler's own configuration. In hosted mode it
 	// is never consulted (tenancyFor goes to Options.Tenants); it exists so the
 	// request path has one shape.
-	h.static.Store(&Tenancy{Preset: opts.Preset, Pipe: pipe, Store: st,
+	h.static.Store(&Tenancy{Preset: opts.Preset, Strategy: opts.Strategy, Pipe: pipe, Store: st,
 		Shadow: h.shadow, Mode: h.mode(), Cache: opts.Cache})
 	h.startAdaptOverride()
 	h.limiter = NewLimiter(opts.Limits)
@@ -1425,7 +1428,7 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 				// SelfRates read the request's context, and RatesFor keeps the sink context of the row.
 				rctx := cp.llmCtx(r.Context())
 				// The late calls this request starts are booked when their records are written (#1844).
-				rctx = ac.withCallRecordHook(rctx)
+				rctx = ac.withCallRecordHook(rctx, b)
 				selfRates, ratesFor := lifecycle.RequestRates(r.Context(), rctx, h.opts.Prices, gjson.GetBytes(b, "model").String())
 				return h.applyMode(&reqInfo{
 					// cp.llmCtx: context-guru's OWN compaction-model spend under this context
@@ -2028,6 +2031,11 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 					OpenTasks:         open,
 					Subagent:          keepalive.IsSubagentThread(threadID),
 					StartedAt:         lastUpStart,
+					// tn.Strategy is this tenant's own `cache.strategy` name (tenancy.go), read off
+					// this request's own tenant snapshot (tn, h.authenticate), the same way
+					// tn.Preset already is (see cgPreset above). A reload mid-request shows on the
+					// NEXT request, which resolves a fresh tn of its own.
+					Strategy: tn.Strategy,
 				})
 			},
 			Ledger: func() {

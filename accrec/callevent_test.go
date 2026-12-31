@@ -16,7 +16,7 @@ func TestLateCallBuildsTheCallEventOfADeferredCall(t *testing.T) {
 	c := components.ModelCall{ID: "call:r7:cache_aware_summarizer:x-1", Component: "cache_aware_summarizer", Model: "aws/claude-sonnet-5",
 		PromptTokens: 1000, CompletionTokens: 200, CacheRead: 5000, CacheWrite: 300, CacheWrite1h: 100, LatencyMs: 812.4,
 		ParentRequestID: "r7", ParentThread: "", Reason: components.ReasonRetryAfterError}
-	ev, ok := LateCall(c, LateCallIn{Session: "s1", Tenant: "acme", ParentAt: parentAt, Pricer: costTable(t)})
+	ev, ok := LateCall(c, LateCallIn{Session: "s1", Tenant: "acme", UserKey: "d:dev-1", ParentAt: parentAt, Pricer: costTable(t)})
 	if !ok {
 		t.Fatal("a deferred call is late, want ok")
 	}
@@ -38,6 +38,11 @@ func TestLateCallBuildsTheCallEventOfADeferredCall(t *testing.T) {
 	}
 	if ev.Host.Identity.TenantHash != "acme" {
 		t.Errorf("tenant = %q, want acme (raw)", ev.Host.Identity.TenantHash)
+	}
+	// context-guru#1908: the call event's identity carries the parent request's raw user key too,
+	// for the same reason tenant does -- the events module hashes it, never this package.
+	if ev.Host.Identity.UserHash != "d:dev-1" {
+		t.Errorf("user key = %q, want d:dev-1 (raw)", ev.Host.Identity.UserHash)
 	}
 	// The same cost and currency as the inline form of the same usage (CallOps, §6.15.2).
 	inline := c

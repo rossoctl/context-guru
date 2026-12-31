@@ -71,6 +71,16 @@ func AgentThread(agentID string) string { return agentPrefix + agentID }
 // a subagent or an agent-team teammate. The primary thread and every prefix thread are not.
 func IsAgentThread(threadID string) bool { return strings.HasPrefix(threadID, agentPrefix) }
 
+// prefixIDPrefix starts every thread id fingerprintID names: a fork, a rewind, or a side request
+// told apart by prefix continuity, never by the agent's own header. See fingerprintID.
+const prefixIDPrefix = "p:"
+
+// IsPrefixThread reports whether a thread id was named by prefix continuity (see fingerprintID):
+// a fork, a rewind or a side request. The primary thread and every agent-header thread are not.
+// A host that needs this rule (cgevents.ThreadKind, context-guru#1916) calls this function; it
+// does not copy the "p:" literal into its own code.
+func IsPrefixThread(threadID string) bool { return strings.HasPrefix(threadID, prefixIDPrefix) }
+
 // Source says which rule produced a thread id.
 type Source string
 
@@ -432,7 +442,7 @@ func (s *sessionState) newID(sums []uint64, mass []int, hasTools bool, model str
 func fingerprintID(sum uint64) string {
 	var b [8]byte
 	binary.BigEndian.PutUint64(b[:], sum)
-	return "p:" + hex.EncodeToString(b[:6])
+	return prefixIDPrefix + hex.EncodeToString(b[:6])
 }
 
 // mostShared returns the thread whose messages make up at least inheritMass of this request's

@@ -485,3 +485,36 @@ func TestPingReportCarriesTheIdentifiedClient(t *testing.T) {
 		})
 	}
 }
+
+// kaBodyWithUserID is kaBody plus a Claude Code metadata.user_id whose account_uuid is empty
+// (real API-key-billed traffic, context-guru#1908's own finding) and whose device_id is set, so
+// session.UserKey's fallback names the device.
+const kaBodyWithUserID = `{"model":"aws/claude-sonnet-5","max_tokens":32000,"stream":true,` +
+	`"metadata":{"user_id":"{\"account_uuid\":\"\",\"device_id\":\"dev-42\"}"},` +
+	`"tools":[{"name":"Bash","description":"run a command","input_schema":{"type":"object"}}],` +
+	`"system":[{"type":"text","text":"you are claude code","cache_control":{"type":"ephemeral"}},` +
+	`{"type":"text","text":"Current branch: main","cache_control":{"type":"ephemeral"}}],` +
+	`"messages":[{"role":"user","content":[{"type":"text","text":"hi",` +
+	`"cache_control":{"type":"ephemeral"}}]}]}`
+
+// TestPingReportCarriesTheUserKey is context-guru#1908's keep-alive regression test: the entry
+// remembers the raw user key of the request that established it (kaEntry.userKey), and every ping
+// report of that entry -- manual here, PingNow -- carries it, so accrec.BuildPing can fill
+// user_hash on the accountant.ping event.
+func TestPingReportCarriesTheUserKey(t *testing.T) {
+	k, fd, clock := testKeeper(t)
+	fd.setPrices(proxyPricer{fixedPrice{modelinfo.Price{Input: 3e-6, Output: 15e-6, CacheRead: 3e-7, CacheWrite: 3.75e-6}}})
+	sink := &reportSink{}
+	for _, d := range []time.Duration{-time.Second, 0} {
+		k.Record(Record{Key: sess1, StartedAt: clock.now().Add(d), Body: []byte(kaBodyWithUserID), Provider: "anthropic",
+			Route: "/v1/messages", Status: http.StatusOK, Usage: Usage{CacheRead: 48576, CacheWrite: 1200},
+			UsageOK: true, Policy: kaPolicy(), Header: kaHeader(), Emitter: sink, Hold: fakeOf(k).hold(sess1)})
+	}
+	if _, err := k.PingNow(ManualRequest{Key: sess1, MinGap: 30 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	reps := sink.all()
+	if len(reps) != 1 || reps[0].UserKey != "d:dev-42" {
+		t.Fatalf("reports = %+v, want one with UserKey %q", reps, "d:dev-42")
+	}
+}

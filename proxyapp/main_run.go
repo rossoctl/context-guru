@@ -843,6 +843,9 @@ func Main(hooks Hooks) {
 		// The single-tenant host's own `cache:` block: the idle keep-alive and the mixed-TTL
 		// head. In hosted mode each tenant's document supplies this instead (buildTenantConfig).
 		Cache: cachePolicy(cfg.Cache),
+		// cg.ka.strategy (context-guru#1909): the host's own config-named strategy, passed
+		// through as written; cgevents.FillKeeperFacts canonicalizes it.
+		Strategy: cfg.Cache.Strategy,
 		// Tools whose call ends an agent: no pings after one (#857). nil = shipped list; [] = off.
 		TerminalTools:    cfg.Cache.KeepAliveTerminalTools,
 		Windows:          windows,                // dynamic context-window resolver (fraction triggers)
@@ -1349,7 +1352,7 @@ func buildTenantConfig(doc []byte, e components.Emitter) (proxy.BuiltConfig, err
 		preset = "custom" // an explicit pipeline list; labelled so the dashboard can group it
 	}
 	return proxy.BuiltConfig{Pipe: pipe, Store: cfg.NewStore(), Mode: mode, Preset: preset,
-		Cache: cachePolicy(cfg.Cache)}, nil
+		Cache: cachePolicy(cfg.Cache), Strategy: cfg.Cache.Strategy}, nil
 }
 
 // errTerminalToolsHostOnly is the refusal for a tenant document that sets the host-wide

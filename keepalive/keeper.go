@@ -13,6 +13,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
@@ -126,8 +127,13 @@ type kaEntry struct {
 	model, route, preset string
 	// identity is the client the host named for the request (Record.Identity).
 	identity agent.Client
-	pol      Policy
-	pings    int
+	// userKey is the raw person key of the request that established this entry (accrec.RawUserKey
+	// of identity and the request's own body, read once at Record time, before body is masked into
+	// the stored copy). "" when the body names no person (context-guru#1908). Small and derived, so
+	// it is kept in the clear like tenant and client, not masked like body.
+	userKey string
+	pol     Policy
+	pings   int
 	// turn is how many requests this session sent BEFORE the one that established this entry.
 	// 0 means the session's first request, which the gate skips.
 	turn int
@@ -1147,7 +1153,7 @@ func (k *Keeper) Record(r Record) {
 		st:       r.Store,
 		emitter:  emitter,
 		provider: provider, model: model, route: route, preset: r.Preset,
-		identity: r.Identity, pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
+		identity: r.Identity, userKey: accrec.RawUserKey(r.Identity, body), pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
 		wait:         wait,
 		recordedReal: time.Now(),
 		toolUseNames: r.ToolUseNames, usageOK: usageOK, terminal: terminalFor(k.o.TerminalTools, r.ToolUseIncomplete), endsAtText: provider != bschemas.OpenAI && endsAtTextTurn(body),
@@ -1736,7 +1742,7 @@ func refusalOf(e *kaEntry, ping int, reason string, now time.Time) pingRefusal {
 	return pingRefusal{emitter: e.emitter, report: components.KeepAliveReport{
 		Tenant: e.tenant, Session: e.session, Thread: e.thread, Model: e.model, Provider: string(e.provider),
 		Route: e.route, Pings: ping, TS: now.UnixMilli(), Preset: e.preset, Agent: e.agentLabel(), Strategy: e.tag,
-		Window: e.gapStart, RefuseReason: reason,
+		Window: e.gapStart, RefuseReason: reason, UserKey: e.userKey,
 	}}
 }
 
@@ -1804,6 +1810,13 @@ type pingJob struct {
 	// gapStart is e.gapStart when the job was created: the idle gap this ping serves, reported as
 	// KeepAliveReport.Window. Unlike prevStartedAt it is the same for every ping of the gap.
 	gapStart time.Time
+	// summaryRefresh is fireSummarySubstitute's own refresh decision for this ping ("paid" or
+	// "not_worth_it"), set on the job's own copy under fire()'s and fireSubstitute's pointer so it
+	// survives a decline back to the ordinary ping path: record1 and recordTimedOut read it onto
+	// KeepAliveReport.SummaryRefresh the same as the committed-call path
+	// (recordSummarySubstitute/recordSubstitutePing) does. "" when fireSummarySubstitute was never
+	// reached, or declined before the refresh gate (no candidate, not a refresh at all).
+	summaryRefresh string
 }
 
 // agentLabel is the client label a ping row carries: the label agent.Identify named for the request
@@ -1863,7 +1876,7 @@ func (k *Keeper) fire(j pingJob) {
 		k.fireExtra(j)
 		return
 	}
-	if k.fireSubstitute(j) {
+	if k.fireSubstitute(&j) {
 		return
 	}
 	// Falling through to an ordinary ping needs its own slot — the one above was already
@@ -2109,7 +2122,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 	// and the race detector is right to insist.
 	k.mu.Lock()
 	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agentLabel()
-	appliedStrategy, endpoint, prefix := e.tag, e.endpoint, e.prefix
+	appliedStrategy, endpoint, prefix, userKey := e.tag, e.endpoint, e.prefix, e.userKey
 	k.mu.Unlock()
 	// A ping is not agent traffic, so it gets no cache-miss attribution and never touches
 	// the session-recency map: doing so would re-date the session and make the NEXT real
@@ -2165,6 +2178,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 			// — tagged on the ping's own row, never on the real request it later rescues, since
 			// only the ping's policy resolution ever consults the strategy list.
 			Strategy:   appliedStrategy,
+			UserKey:    userKey,
 			FreshInput: u.FreshInput, CacheWrite1h: u.CacheWrite1h,
 			// What the ping actually asked for, so the row says it rather than reading as a
 			// request with no output budget. The audit trail is the reason these rows exist; a
@@ -2173,6 +2187,10 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 			MaxTokens: pingOutputBudget(route) + j.vary%pingVary,
 			Window:    j.gapStart,
 			Header:    hdr,
+			// SummaryRefresh carries fireSummarySubstitute's own "not_worth_it" decision through to
+			// this ordinary ping, the row that actually goes out when a refresh is declined. "" when
+			// the substitute was never reached (no candidate) or it was not a refresh at all.
+			SummaryRefresh: j.summaryRefresh,
 		})
 	}
 	return cost
@@ -2188,7 +2206,7 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 	e := j.e
 	k.mu.Lock()
 	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agentLabel()
-	appliedStrategy, cost, currency := e.tag, e.pingUSD, e.pingCurrency
+	appliedStrategy, cost, currency, userKey := e.tag, e.pingUSD, e.pingCurrency, e.userKey
 	e.spent += cost
 	k.mu.Unlock()
 	k.addSpent(cost)
@@ -2200,9 +2218,13 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 			Tenant: j.tenant, Session: j.session, Thread: j.thread, Model: model, Provider: string(provider),
 			Route: route, Pings: j.ping, CostUSD: cost, Currency: currency, DurationMs: ms,
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset, Strategy: appliedStrategy,
+			UserKey:   userKey,
 			MaxTokens: pingOutputBudget(route) + j.vary%pingVary,
 			Window:    j.gapStart,
 			TimedOut:  true,
+			// As record1: carries a "not_worth_it" decline through even when the ordinary ping that
+			// replaced it then timed out.
+			SummaryRefresh: j.summaryRefresh,
 		})
 	}
 }
@@ -2710,7 +2732,10 @@ func (k *Keeper) fireExtra(j pingJob) {
 	defer claim.Release()
 	switch claim.Choice {
 	case offload.PingSummary:
-		if k.fireSummarySubstitute(j) {
+		// &j: fireSummarySubstitute's signature takes a pointer (fireSubstitute's own reason), but
+		// a decline here sends nothing at all (sweepExtraSkipped below) — there is no ordinary-ping
+		// row to carry j.summaryRefresh onto, so the written-back value is never read.
+		if k.fireSummarySubstitute(&j) {
 			k.summaryExtraSent.Add(1)
 			return
 		}
@@ -2758,7 +2783,9 @@ func endsAtTextTurn(body []byte) bool {
 // ping. The claim is released by a defer, so every exit frees the thread, a panic included. The sweep's
 // collection slot is released the same way inside SweepPingSubstitute, so a claimed ping holds neither
 // past this call.
-func (k *Keeper) fireSubstitute(j pingJob) bool {
+// j is a pointer so a decline that falls through to the ordinary ping (fire's own caller) still
+// sees fireSummarySubstitute's own refresh decision, set on j.summaryRefresh (#1910 follow-up).
+func (k *Keeper) fireSubstitute(j *pingJob) bool {
 	claim := offload.ClaimPing(thread.Key(j.session, j.thread))
 	defer claim.Release()
 	switch claim.Choice {
@@ -2771,13 +2798,13 @@ func (k *Keeper) fireSubstitute(j pingJob) bool {
 		if j.e.endsAtTextLocked(k) {
 			return false // a plain ping, as the strategy plans; the question waits for the extra slot
 		}
-		return k.fireSweepSubstitute(j)
+		return k.fireSweepSubstitute(*j)
 	case offload.PingNone:
 		// Nothing registered. Both lookups decline and count their own no-candidate reason.
 		if j.e.endsAtTextLocked(k) {
 			return false
 		}
-		return k.fireSummarySubstitute(j) || k.fireSweepSubstitute(j)
+		return k.fireSummarySubstitute(j) || k.fireSweepSubstitute(*j)
 	}
 	return false
 }

@@ -159,6 +159,23 @@ func Attribute(seenSession, seenModel bool, sinceLastMs, ttlMs int64, cause stri
 	}
 }
 
+// HostMissReason maps Attribute's own reason to cache.host_miss_reason's wire form (issue #1912,
+// accountant/events §6.8): a hit sends no attribute at all (""), so does an uncomputed reason
+// ("", for example the dashboard is off or AttributeCache never ran); the four miss reasons
+// (cold_start, ttl_expiry, prefix_change, unknown) pass through unchanged. Attribute returns
+// nothing else today, but a value this function does not recognize still reads as unknown, never
+// a guess. This is dashboard-only: see proxy/dashcapture.go, the only caller of Attribute.
+func HostMissReason(reason string) string {
+	switch reason {
+	case "", CacheHit:
+		return ""
+	case CacheColdStart, CacheTTLExpiry, CachePrefixChange, CacheUnknown:
+		return reason
+	default:
+		return CacheUnknown
+	}
+}
+
 // MissCause maps a stored reason/cause pair to the shared metrics spec's set: ttl_expiry,
 // prefix_change, model_changed, compaction_after_rewrite, bypass_flip, concurrent, unexplained,
 // cold_start, other. A hit is not a miss. tools, system and effort changes all change the cached

@@ -134,7 +134,10 @@ func Start(ctx context.Context, cfg Config) (*events.Emitter, Shutdown, error) {
 	// this engine's own cg.* facts were wired in (accountant#85/#150).
 	names := cgevents.Names()
 	names.BuiltinTools = cfg.BuiltinTools
-	opts := []events.Option{events.WithNames(names)}
+	// cgevents.ThreadKindExtra declares x.<service.name>.thread_kind (context-guru#1916): both
+	// hosts that emit this engine's cg.* facts call the same function, so the extra's key and
+	// type have one home.
+	opts := []events.Option{events.WithNames(names), cgevents.ThreadKindExtra()}
 	if cfg.PrefixAtMessages {
 		opts = append(opts, events.WithPrefixAtMessages())
 	}

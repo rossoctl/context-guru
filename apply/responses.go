@@ -608,6 +608,8 @@ func bodyResponsesOpts(ctx context.Context, pipe *components.Pipeline, st store.
 		NoCacheBreakpoint: !explicitBreakpointProvider(bschemas.OpenAI),
 		// OpenAI's 30m is a minimum, never proof of expiry. ColdCache stays
 		// false even after a long idle gap, matching the Chat Completions path.
+		// res.Trace.ColdCacheKnown is also never set on this route, so it stays false
+		// (the zero value): HostCachePhase reports "unknown" for every Responses request.
 		// Server-held history (schema.ServerHeldHistory) is upstream-held history that this
 		// request cannot inspect or replace. Summarizing only the visible tail
 		// would claim to compact a history that remains in the provider's state.

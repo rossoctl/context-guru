@@ -15,6 +15,7 @@ import (
 	acmetrics "github.com/rossoctl/accountant/metrics"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/compactionpoint"
@@ -25,7 +26,6 @@ import (
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/predictive"
 	"github.com/rossoctl/context-guru/reqfacts"
-	"github.com/rossoctl/context-guru/session"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/tooldefer"
 	"github.com/rossoctl/context-guru/waitcause"
@@ -236,6 +236,11 @@ type capture struct {
 	// newer ping that arrived while the request was in flight.
 	accPingWindow string
 	accDone       bool
+	// accHostMissReason is cache.host_miss_reason (issue #1912): cachecause.HostMissReason of the
+	// dashboard's own cachecause.Attribute verdict (e.CacheMissReason), set only on the dashboard-on
+	// path (finish, right after AttributeCache). "" on a hit, and whenever the dashboard is off --
+	// emitEvent then sends no attribute at all, never a guess.
+	accHostMissReason string
 	// accClientBody/accForwardedBody are the accountant.Body values accEndNow's Record call built for
 	// the client body and the body sent upstream (body.in/body.out, events.md §6.5). accClientBP/
 	// accForwardedBP are their own breakpoints, which can differ when a component added or removed a
@@ -867,7 +872,7 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 		}
 		// The person's id, raw, for the writer to hash. Read here, on the writer goroutine.
 		res.Fanout, res.SpawnType = spawn.N, spawn.Type
-		res.UserKey = session.UserKey(c.agent.UserID(waitBody))
+		res.UserKey = accrec.RawUserKey(c.agent, waitBody)
 		return res
 	}
 	e.CGLatencyMs, e.UpstreamMs = c.cgMs, c.upstream
@@ -996,6 +1001,7 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 		}
 		e.PrefixCompared = known
 		e.AttributeCache(seenSession, seenModel, age, c.attributionTTLMs(e.Provider, e.Model, prevOneHour), cause, prevPromptTokens)
+		c.accHostMissReason = cachecause.HostMissReason(e.CacheMissReason)
 	})
 	// The raw gap and what the keep-alive did during it, recorded on the row. The keep-alive's
 	// saving is the accountant library's rescue, not computed from these.

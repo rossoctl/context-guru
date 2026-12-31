@@ -11,6 +11,7 @@ import (
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/thread"
@@ -341,14 +342,24 @@ func (c *capture) accCallSpend() {
 // (W6.10). The library marks the call EventSent, so the request that later takes the record sends no event
 // for it. The proxy has no detached ledger, so the hook books no spend (CallBooking{Event: true}): the request
 // that takes the record books it (accCallSpend), as with events off. The hook keeps only the emitter, the tenant,
-// the pricer and the start, not the capture. ctx unchanged when events are off. Nil-safe.
-func (c *capture) withCallRecordHook(ctx context.Context) context.Context {
+// the project, the pricer, the start and the raw user key -- not the capture, and not body. ctx unchanged when
+// events are off. Nil-safe.
+//
+// body is the request as it stood when Apply registered this hook (proxy.go's own `b`, before the pipeline
+// rewrote it): metadata.user_id is never rewritten by a component, so reading it here, once, gives the SAME
+// key RawUserKey(c.agent, c.accClient) would give later, and does not need c.accClient, which accBegin has
+// not set yet at registration time (context-guru#1920 review round 1).
+func (c *capture) withCallRecordHook(ctx context.Context, body []byte) context.Context {
 	if c == nil || c.events == nil {
 		return ctx
 	}
-	em, tenant, project, pricer, start := c.events, c.tenant, c.project, c.pricer, c.start
+	em, tenant, project, pricer, start, userKey := c.events, c.tenant, c.project, c.pricer, c.start, accrec.RawUserKey(c.agent, body)
 	return components.WithCallRecordHook(ctx, func(session string, call components.ModelCall) {
-		if ev, ok := accrec.LateCall(call, accrec.LateCallIn{Session: session, Tenant: tenant, Project: project, ParentAt: start, Pricer: pricer}); ok {
+		if ev, ok := accrec.LateCall(call, accrec.LateCallIn{Session: session, Tenant: tenant, Project: project, UserKey: userKey, ParentAt: start, Pricer: pricer}); ok {
+			// x.thread_kind (context-guru#1916): accrec cannot set this itself (CallEvent's own
+			// doc comment explains the import cycle), so the caller sets it here, from the SAME
+			// id LateCall already gave ev.Thread.ID.
+			ev.Extra = cgevents.ThreadKindExtraValue(ev.Thread.ID)
 			em.Call(ev)
 		}
 	}, components.CallBooking{Event: true})
