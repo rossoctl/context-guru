@@ -79,8 +79,8 @@ decided-by not yet recorded.**
 signal (a coarse timezone band), the first non-structural field on `accountant.request`, now leaves
 the machine for a local, single-tenant proxy. It was already in the accountant `events` module's
 spec and already stored in the dashboard's own row (#1198); this PR only makes the event stream
-agree with that row. **Awaiting its own sign-off — decided-by not yet recorded**, per the issue's
-own point 5 ("a human must confirm the privacy view").
+agree with that row. Decided by: David Boaz, rossoctl/context-guru#1911 (2026-12-31): send the
+offset only from a local, single-tenant proxy; a hosted proxy sends nothing.
 
 The storage side (`deploy/events-collector/`, accountant#150 Phase 4, rossoctl/context-guru#1748,
 2026-12-16): the records above now have somewhere to land. One shared OTel Collector enforces the
