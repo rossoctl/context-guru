@@ -7,6 +7,7 @@ import (
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/schema"
 )
@@ -203,6 +204,10 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Forwarded: forwardedBody,
 		ClientBP:  clientBP,
 		ForwardBP: forwardBP,
+		// x.thread_kind (context-guru#1916): threadID already carries "main" or this engine's own
+		// "a:"/"p:" shape (accrec.ThreadID's own translation, a few lines up), so cgevents.ThreadKind
+		// reads it directly.
+		Extra: cgevents.ThreadKindExtraValue(threadID),
 	}
 	if usageOK {
 		req.Usage, req.UsagePresent = usage.accrec().Accountant(), true
@@ -255,6 +260,9 @@ func sendRunCalls(em *events.Emitter, tr apply.Trace, tenant, project string, at
 		for _, call := range accrec.RunCalls(tr.Run, accrec.LateCallIn{
 			Session: tr.Session, Tenant: tenant, Project: project, ParentAt: at, Pricer: pricer,
 		}) {
+			// x.thread_kind (context-guru#1916): see accrec.CallEvent's own doc comment for why
+			// accrec cannot set this itself. call.Thread.ID is the SAME id accrec.threadOf gave it.
+			call.Extra = cgevents.ThreadKindExtraValue(call.Thread.ID)
 			em.Call(call)
 		}
 	})

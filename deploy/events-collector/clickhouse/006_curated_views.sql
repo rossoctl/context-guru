@@ -229,10 +229,20 @@ LEFT JOIN (
 GROUP BY win.window, win.session_hash, win.thread_id;
 
 -- threads: one row per (session_hash, thread_id): request count, time span, tokens by tier,
--- cache hit ratio, trigger counts.
+-- cache hit ratio, trigger counts, thread kind.
 CREATE OR REPLACE VIEW threads DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     session_hash, thread_id,
+    -- thread_kind: main/agent/prefix, the x.thread_kind extra (context-guru#1916,
+    -- docs/events/events.md §6.12). anyIf(..., != '') picks whichever row declared a kind, so an
+    -- old row with no x.thread_kind key (x_str['thread_kind'] reads as '', the Map(String,String)
+    -- default for a missing key, never NULL) cannot hide a kind a later row of the same thread did
+    -- declare -- the restart edge case #1916's research comment names (a header-less subagent can
+    -- take the primary thread's id after a restart, so an EXISTING thread_id can read "agent" on
+    -- some rows and "main" on others across that boundary). nullIf(..., '') turns "no row of the
+    -- thread declared the extra" (a host that predates #1916, or a run with WithExtra not yet
+    -- deployed) into NULL, not the ambiguous ''.
+    nullIf(anyIf(x_str['thread_kind'], x_str['thread_kind'] != ''), '') AS thread_kind,
     count() AS request_count,
     min(at) AS first_at,
     max(at) AS last_at,

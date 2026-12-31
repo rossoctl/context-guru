@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/log/embedded"
 
 	acevents "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 )
 
@@ -183,5 +184,36 @@ func TestEventsKeepAliveSinkSendsARefusal(t *testing.T) {
 		if v, ok := recordAttr(recs[0], key); !ok || v.AsString() != want {
 			t.Errorf("%s = %v (present %v), want %s", key, v, ok, want)
 		}
+	}
+}
+
+// TestEventsKeepAliveSinkSetsThreadKindExtra checks KeepAlivePing sets x.context-guru.thread_kind
+// (context-guru#1916) on the ping's event, from the report's own raw Thread.
+func TestEventsKeepAliveSinkSetsThreadKindExtra(t *testing.T) {
+	logger := &capturingLogger{}
+	hasher, err := acevents.NewHasher(make([]byte, 32), "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	em, err := acevents.New(logger, hasher, producer, cgevents.ThreadKindExtra())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em.Close)
+	var s eventsKeepAliveSink
+	s.em.Store(em)
+
+	s.KeepAlivePing(components.KeepAliveReport{Tenant: "acme", Session: "s1", Thread: "a:sub-1", Status: 200})
+
+	recs := logger.all()
+	if len(recs) != 1 {
+		t.Fatalf("got %d records, want 1", len(recs))
+	}
+	if v, ok := recordAttr(recs[0], "x.context-guru.thread_kind"); !ok || v.AsString() != cgevents.ThreadKindAgent {
+		t.Errorf("x.context-guru.thread_kind = %v (present %v), want %q", v, ok, cgevents.ThreadKindAgent)
 	}
 }

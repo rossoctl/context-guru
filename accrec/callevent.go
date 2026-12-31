@@ -112,6 +112,13 @@ func CallEvent(c components.ModelCall, in LateCallIn) events.Call {
 	if lat := int(c.LatencyMs); lat > 0 {
 		latency = &lat
 	}
+	// x.thread_kind (context-guru#1916) is NOT set here: accrec sits below components/offload in
+	// the import graph (components/offload's own tests import accrec), and cgevents -- the one
+	// function that classifies a thread id into a kind -- imports components/offload itself
+	// (cgevents/expand.go), so accrec cannot import cgevents without a cycle. The caller (this
+	// engine's own em.Call call sites, proxy/eventsemit.go and proxy/accountant_wire.go) sets
+	// Call.Extra on the result instead, from the SAME threadOf(in, c.ParentThread) id this
+	// function already gives call.Thread.ID.
 	call := events.BuildLateCall(events.LateCall{
 		Session:         in.Session,
 		Thread:          accountant.Thread{ID: threadOf(in, c.ParentThread)},
