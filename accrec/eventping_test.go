@@ -79,6 +79,33 @@ func TestBuildPingSummarySubstitute(t *testing.T) {
 	}
 }
 
+// TestBuildPingSummaryRefreshPaid and its two siblings pin accrec's own mapping of the keeper's
+// refresh decision (keepalive/substitute.go's fireSummarySubstitute, #1910 follow-up) onto
+// events.PingHostFields.SummaryRefresh, carried verbatim.
+func TestBuildPingSummaryRefreshPaid(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{Pings: 1, Status: 200, SummarySubstitute: true, SummaryRefresh: "paid"})
+	if p.Host.Fields.SummaryRefresh != "paid" {
+		t.Errorf("SummaryRefresh = %q, want paid", p.Host.Fields.SummaryRefresh)
+	}
+}
+
+func TestBuildPingSummaryRefreshNotWorthIt(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{Pings: 1, Status: 200, SummaryRefresh: "not_worth_it"})
+	if p.Host.Fields.SummaryRefresh != "not_worth_it" {
+		t.Errorf("SummaryRefresh = %q, want not_worth_it", p.Host.Fields.SummaryRefresh)
+	}
+	if p.Host.Fields.Kind != "plain" {
+		t.Errorf("Kind = %q, want plain (a declined refresh is an ordinary ping)", p.Host.Fields.Kind)
+	}
+}
+
+func TestBuildPingSummaryRefreshAbsentWhenNotARefreshDecision(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{Pings: 1, Status: 200})
+	if p.Host.Fields.SummaryRefresh != "" {
+		t.Errorf("SummaryRefresh = %q, want \"\" (this ping was never a refresh decision)", p.Host.Fields.SummaryRefresh)
+	}
+}
+
 // TestBuildPingCallIDFromCommittedSubstitute pins that a committed cache_aware_summarizer
 // substitute's call id (KeepAliveReport.CallID) lands on events.Ping.CallID, so the
 // accountant.call event the converted ping becomes carries the same call.id a later rewrite's

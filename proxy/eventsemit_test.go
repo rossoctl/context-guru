@@ -20,6 +20,9 @@ import (
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/agent/claudecode"
+	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
@@ -101,6 +104,116 @@ func newTestEmitterWithBuiltinTools(t *testing.T, builtinTools []string) (*aceve
 	}
 	t.Cleanup(em.Close)
 	return em, logger
+}
+
+// newTestEmitterWithRealNames is newTestEmitter, but wired with the engine's own cgevents.Names()
+// (issue #1912): a test that checks cache.host_miss_reason reaches the wire AS SENT, not folded
+// into "other" by the encoder's own allowlist (events.Names.Enums), needs the real enum declared.
+func newTestEmitterWithRealNames(t *testing.T) (*acevents.Emitter, *capturingLogger) {
+	t.Helper()
+	logger := &capturingLogger{}
+	hasher, err := acevents.NewHasher(make([]byte, 32), "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	em, err := acevents.New(logger, hasher, producer, acevents.WithNames(cgevents.Names()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em.Close)
+	return em, logger
+}
+
+// TestEmitEventHostMissReason (issue #1912): cache.host_miss_reason reaches the record AS SENT
+// for each of the 4 declared values, never folded into "other" -- the encoder does that for any
+// value outside cgevents.Names().Enums["cache.host_miss_reason"], so this guards the enum wiring
+// as well as the field plumbing. A hit (accHostMissReason == "", set by
+// cachecause.HostMissReason on a hit) sends no attribute at all (E4).
+func TestEmitEventHostMissReason(t *testing.T) {
+	for _, reason := range []string{
+		cachecause.CacheColdStart, cachecause.CacheTTLExpiry, cachecause.CachePrefixChange, cachecause.CacheUnknown,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			em, logger := newTestEmitterWithRealNames(t)
+			c := openedCapture(em)
+			c.accHostMissReason = reason
+			c.emitEvent(Usage{}, true)
+
+			r := onlyRecord(t, logger)
+			v, ok := attr(r, "cache.host_miss_reason")
+			if !ok {
+				t.Fatalf("cache.host_miss_reason is absent, want %q", reason)
+			}
+			if got := v.AsString(); got != reason {
+				t.Errorf("cache.host_miss_reason = %q, want %q (not folded into other)", got, reason)
+			}
+		})
+	}
+}
+
+// TestEmitEventHostMissReasonAbsentOnHitOrWhenUnset covers the two cases that must send no
+// attribute at all (E4): a hit, and a capture the dashboard-on attribution never ran on (the
+// dashboard is off, or AttributeCache was never reached) -- accHostMissReason stays its zero
+// value, "", in both.
+func TestEmitEventHostMissReasonAbsentOnHitOrWhenUnset(t *testing.T) {
+	for name, reason := range map[string]string{
+		"hit":   cachecause.HostMissReason(cachecause.CacheHit),
+		"unset": "", // dashboard off: accHostMissReason was never set
+	} {
+		t.Run(name, func(t *testing.T) {
+			em, logger := newTestEmitterWithRealNames(t)
+			c := openedCapture(em)
+			c.accHostMissReason = reason
+			c.emitEvent(Usage{}, true)
+
+			r := onlyRecord(t, logger)
+			if v, ok := attr(r, "cache.host_miss_reason"); ok {
+				t.Errorf("cache.host_miss_reason = %v, want absent", v)
+			}
+		})
+	}
+}
+
+// TestEmitEventHostMissReasonDashboardOnEndToEnd (issue #1912): with the dashboard on, the first
+// request of a brand-new session has nothing to hit -- cachecause.Attribute's own cold start --
+// and that label reaches cache.host_miss_reason through the full request path (dashcapture.go's
+// AttributeCache into emitEvent), not just the unit-level field set in
+// TestEmitEventHostMissReason.
+func TestEmitEventHostMissReasonDashboardOnEndToEnd(t *testing.T) {
+	em, logger := newTestEmitterWithRealNames(t)
+	// cacheRead 0: a real provider's first write for a session has nothing yet to read.
+	up := fakeUpstreamUsage(t, 12, 0, 1500)
+	defer up.Close()
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-cold-start")
+
+	r := waitOneRecord(t, logger)
+	v, ok := attr(r, "cache.host_miss_reason")
+	if !ok || v.AsString() != cachecause.CacheColdStart {
+		t.Errorf("cache.host_miss_reason = %v (present %v), want %q", v, ok, cachecause.CacheColdStart)
+	}
+}
+
+// TestEmitEventHostMissReasonDashboardOffEndToEnd (issue #1912): with no dashboard, nothing ever
+// runs cachecause.Attribute, so the record must carry no cache.host_miss_reason attribute at all
+// (E4: absent, never a guessed "unknown").
+func TestEmitEventHostMissReasonDashboardOffEndToEnd(t *testing.T) {
+	em, logger := newTestEmitterWithRealNames(t)
+	up := billedUpstream(t)
+	defer up.Close()
+	h := noDashHandler(t, up.URL, func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-no-dash")
+
+	r := waitOneRecord(t, logger)
+	if v, ok := attr(r, "cache.host_miss_reason"); ok {
+		t.Errorf("cache.host_miss_reason = %v, want absent with the dashboard off", v)
+	}
 }
 
 // TestEmitEventSendsARequestRecordWhenWired is the end-to-end check for Sub-plan C2's wiring:
@@ -207,6 +320,39 @@ func TestEmitEventPricedCarriesResultAndUsage(t *testing.T) {
 	}
 	if v, ok := attr(r, "tokens.input"); !ok || v.AsInt64() != 12 {
 		t.Errorf("tokens.input = %v (present %v), want 12", v, ok)
+	}
+}
+
+// TestEmitEventHostPhaseEndToEnd (context-guru#1912, PR A): cache.host_phase is apply's own cold
+// verdict (c.trace.ColdCache/.ColdCacheKnown, set by noteTrace), mapped by apply.HostCachePhase —
+// never recomputed in eventsemit.go. A capture that never called noteTrace at all (c.trace is the
+// zero Trace) must still send "unknown", not omit the attribute: HostPhase is always set, so
+// cacheacct.go's enumOrOther always has a value to encode.
+func TestEmitEventHostPhaseEndToEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		trace apply.Trace
+		want  string
+	}{
+		{"cold", apply.Trace{ColdCache: true, ColdCacheKnown: true}, "cold"},
+		{"hot", apply.Trace{ColdCache: false, ColdCacheKnown: true}, "hot"},
+		{"unknown, new session or check never ran", apply.Trace{}, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			em, logger := newTestEmitter(t)
+			c := openedCapture(em)
+			c.trace = tc.trace
+			c.emitEvent(Usage{}, true)
+
+			r := onlyRecord(t, logger)
+			v, ok := attr(r, "cache.host_phase")
+			if !ok {
+				t.Fatalf("cache.host_phase absent, want %q", tc.want)
+			}
+			if v.AsString() != tc.want {
+				t.Errorf("cache.host_phase = %q, want %q", v.AsString(), tc.want)
+			}
+		})
 	}
 }
 
@@ -1035,5 +1181,60 @@ func TestEmitEventUserHashEndToEnd(t *testing.T) {
 	r := waitOneRecord(t, logger)
 	if _, ok := attr(r, "user_hash"); !ok {
 		t.Error(`record is missing "user_hash": an empty account_uuid must still fall back to the device id (context-guru#1908, option 2)`)
+	}
+}
+
+// newTestEmitterWithThreadKind is newTestEmitter plus cgevents.ThreadKindExtra(), the declaration
+// proxyapp/eventsexport.Start makes on a real Emitter (context-guru#1916). A test that checks the
+// x.context-guru.thread_kind attribute needs this declared, or WithExtra's own undeclared-key rule
+// drops the value silently (events/extravalue.go's own encodeExtraValues).
+func newTestEmitterWithThreadKind(t *testing.T) (*acevents.Emitter, *capturingLogger) {
+	t.Helper()
+	logger := &capturingLogger{}
+	hasher, err := acevents.NewHasher(make([]byte, 32), "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	em, err := acevents.New(logger, hasher, producer, cgevents.ThreadKindExtra())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em.Close)
+	return em, logger
+}
+
+// TestEmitEventSetsThreadKindExtra checks emitEvent sets x.context-guru.thread_kind (context-
+// guru#1916) from c.accThread, for each of the 3 shapes this engine's thread package produces.
+func TestEmitEventSetsThreadKindExtra(t *testing.T) {
+	cases := []struct {
+		name      string
+		accThread string
+		want      string
+	}{
+		{"primary thread, host-translated main", "main", cgevents.ThreadKindMain},
+		{"agent-header thread", "a:agent-1", cgevents.ThreadKindAgent},
+		{"prefix thread", "p:aabbccddeeff", cgevents.ThreadKindPrefix},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			em, logger := newTestEmitterWithThreadKind(t)
+			c := openedCapture(em)
+			c.accThread = tc.accThread
+
+			c.emitEvent(Usage{}, true)
+
+			rec := onlyRecord(t, logger)
+			got, ok := attr(rec, "x.context-guru.thread_kind")
+			if !ok {
+				t.Fatalf("x.context-guru.thread_kind absent, want %q", tc.want)
+			}
+			if got.AsString() != tc.want {
+				t.Fatalf("x.context-guru.thread_kind = %q, want %q", got.AsString(), tc.want)
+			}
+		})
 	}
 }

@@ -1810,6 +1810,13 @@ type pingJob struct {
 	// gapStart is e.gapStart when the job was created: the idle gap this ping serves, reported as
 	// KeepAliveReport.Window. Unlike prevStartedAt it is the same for every ping of the gap.
 	gapStart time.Time
+	// summaryRefresh is fireSummarySubstitute's own refresh decision for this ping ("paid" or
+	// "not_worth_it"), set on the job's own copy under fire()'s and fireSubstitute's pointer so it
+	// survives a decline back to the ordinary ping path: record1 and recordTimedOut read it onto
+	// KeepAliveReport.SummaryRefresh the same as the committed-call path
+	// (recordSummarySubstitute/recordSubstitutePing) does. "" when fireSummarySubstitute was never
+	// reached, or declined before the refresh gate (no candidate, not a refresh at all).
+	summaryRefresh string
 }
 
 // agentLabel is the client label a ping row carries: the label agent.Identify named for the request
@@ -1869,7 +1876,7 @@ func (k *Keeper) fire(j pingJob) {
 		k.fireExtra(j)
 		return
 	}
-	if k.fireSubstitute(j) {
+	if k.fireSubstitute(&j) {
 		return
 	}
 	// Falling through to an ordinary ping needs its own slot — the one above was already
@@ -2180,6 +2187,10 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 			MaxTokens: pingOutputBudget(route) + j.vary%pingVary,
 			Window:    j.gapStart,
 			Header:    hdr,
+			// SummaryRefresh carries fireSummarySubstitute's own "not_worth_it" decision through to
+			// this ordinary ping, the row that actually goes out when a refresh is declined. "" when
+			// the substitute was never reached (no candidate) or it was not a refresh at all.
+			SummaryRefresh: j.summaryRefresh,
 		})
 	}
 	return cost
@@ -2211,6 +2222,9 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 			MaxTokens: pingOutputBudget(route) + j.vary%pingVary,
 			Window:    j.gapStart,
 			TimedOut:  true,
+			// As record1: carries a "not_worth_it" decline through even when the ordinary ping that
+			// replaced it then timed out.
+			SummaryRefresh: j.summaryRefresh,
 		})
 	}
 }
@@ -2718,7 +2732,10 @@ func (k *Keeper) fireExtra(j pingJob) {
 	defer claim.Release()
 	switch claim.Choice {
 	case offload.PingSummary:
-		if k.fireSummarySubstitute(j) {
+		// &j: fireSummarySubstitute's signature takes a pointer (fireSubstitute's own reason), but
+		// a decline here sends nothing at all (sweepExtraSkipped below) — there is no ordinary-ping
+		// row to carry j.summaryRefresh onto, so the written-back value is never read.
+		if k.fireSummarySubstitute(&j) {
 			k.summaryExtraSent.Add(1)
 			return
 		}
@@ -2766,7 +2783,9 @@ func endsAtTextTurn(body []byte) bool {
 // ping. The claim is released by a defer, so every exit frees the thread, a panic included. The sweep's
 // collection slot is released the same way inside SweepPingSubstitute, so a claimed ping holds neither
 // past this call.
-func (k *Keeper) fireSubstitute(j pingJob) bool {
+// j is a pointer so a decline that falls through to the ordinary ping (fire's own caller) still
+// sees fireSummarySubstitute's own refresh decision, set on j.summaryRefresh (#1910 follow-up).
+func (k *Keeper) fireSubstitute(j *pingJob) bool {
 	claim := offload.ClaimPing(thread.Key(j.session, j.thread))
 	defer claim.Release()
 	switch claim.Choice {
@@ -2779,13 +2798,13 @@ func (k *Keeper) fireSubstitute(j pingJob) bool {
 		if j.e.endsAtTextLocked(k) {
 			return false // a plain ping, as the strategy plans; the question waits for the extra slot
 		}
-		return k.fireSweepSubstitute(j)
+		return k.fireSweepSubstitute(*j)
 	case offload.PingNone:
 		// Nothing registered. Both lookups decline and count their own no-candidate reason.
 		if j.e.endsAtTextLocked(k) {
 			return false
 		}
-		return k.fireSummarySubstitute(j) || k.fireSweepSubstitute(j)
+		return k.fireSummarySubstitute(j) || k.fireSweepSubstitute(*j)
 	}
 	return false
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/schema"
 )
@@ -151,6 +152,12 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	// c.agent.UserID(c.accClient), the SAME rule dashcapture.go own dashboard path already used,
 	// now the one implementation). The accountant module hashes it; it is never sent raw.
 	host.Identity.UserHash = accrec.RawUserKey(c.agent, c.accClient)
+	// cache.host_phase (§6.8 H field, context-guru#1912): this host's own cold verdict, from
+	// apply's cold decision on c.trace (noteTrace; the same Trace the dashboard and cg.* read),
+	// not re-derived here — apply.HostCachePhase is the one mapping from (cold, known) to the
+	// three strings cache.host_phase accepts. Left at "" (HostMissReason, EstimateHeld) is not
+	// this issue's scope: see context-guru#1912 and the two follow-up PRs it lists.
+	host.Cache.HostPhase = apply.HostCachePhase(c.trace.ColdCache, c.trace.ColdCacheKnown)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
 	host.StructureIn.ToolsTokens, host.StructureIn.SystemTokens, host.StructureIn.MessagesTokens, host.StructureIn.TokensBasis = accrec.BuildTokenCounts(c.accClient)
@@ -166,6 +173,9 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	host.Trigger = c.triggers.Classify(triggerKey, triggerIn)
 	c.triggers.RecordStopReason(triggerKey, stopReason)
 	host.ToolDecls, host.ToolDeclsKnown = accrec.BuildToolDecls(wire, c.accClient, c.accForwardedRaw)
+	// cache.host_miss_reason (§6.8, issue #1912): "" (no attribute sent) on a hit, and whenever the
+	// dashboard is off -- c.accHostMissReason is set only by the dashboard-on path (dashcapture.go).
+	host.Cache.HostMissReason = c.accHostMissReason
 	// cg.* (accountant/events §6.9.1-§6.9.3, package cgevents): c.cg is nil only for a request the
 	// engine never ran on at all (no session identity, or an empty body -- proxy.go's own early
 	// returns before noteCGEngineFacts), the correct "no engine" answer (a nil *CGEngineFacts
@@ -201,6 +211,10 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Forwarded: forwardedBody,
 		ClientBP:  clientBP,
 		ForwardBP: forwardBP,
+		// x.thread_kind (context-guru#1916): threadID already carries "main" or this engine's own
+		// "a:"/"p:" shape (accrec.ThreadID's own translation, a few lines up), so cgevents.ThreadKind
+		// reads it directly.
+		Extra: cgevents.ThreadKindExtraValue(threadID),
 	}
 	if usageOK {
 		req.Usage, req.UsagePresent = usage.accrec().Accountant(), true
@@ -255,6 +269,9 @@ func sendRunCalls(em *events.Emitter, tr apply.Trace, tenant, project, userKey s
 		for _, call := range accrec.RunCalls(tr.Run, accrec.LateCallIn{
 			Session: tr.Session, Tenant: tenant, Project: project, UserKey: userKey, ParentAt: at, Pricer: pricer,
 		}) {
+			// x.thread_kind (context-guru#1916): see accrec.CallEvent's own doc comment for why
+			// accrec cannot set this itself. call.Thread.ID is the SAME id accrec.threadOf gave it.
+			call.Extra = cgevents.ThreadKindExtraValue(call.Thread.ID)
 			em.Call(call)
 		}
 	})

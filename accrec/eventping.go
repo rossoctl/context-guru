@@ -50,6 +50,13 @@ func PingFields(r components.KeepAliveReport) events.PingHostFields {
 	}
 
 	fields := events.PingHostFields{Kind: kind, Outcome: outcome}
+	// SummaryRefresh: the keeper's own decision (keepalive/substitute.go's fireSummarySubstitute,
+	// #1910 follow-up), carried verbatim — "paid", "not_worth_it", or "" when this ping was never a
+	// refresh decision at all. The keeper writes only "paid" or "not_worth_it" today; the
+	// accountant's own closed list (pingSummaryRefreshValues) maps anything else to "other" as a
+	// backstop, not a value this code ever sends. Nothing here enforces the keeper's own two-value
+	// claim — a future third value would reach the accountant's "other" mapping, not get caught here.
+	fields.SummaryRefresh = r.SummaryRefresh
 	if r.Pings > 0 { // 0 is manual.go's zero value (Pings not set there): not a window sequence number.
 		idx := r.Pings
 		fields.Index = &idx
@@ -120,5 +127,10 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 			Identity: events.IdentityFacts{TenantHash: r.Tenant, UserHash: r.UserKey},
 			Fields:   PingFields(r),
 		},
+		// x.thread_kind (context-guru#1916) is NOT set here: see the doc comment on CallEvent
+		// (accrec/callevent.go) for why accrec cannot import cgevents. The caller
+		// (proxyapp/eventskeepalive.go's KeepAlivePing, the one em.Ping(accrec.BuildPing(r)) call
+		// site) sets Extra on the result instead, from the SAME r.Thread id Ping.ThreadID above
+		// is built from.
 	}
 }

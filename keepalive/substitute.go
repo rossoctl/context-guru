@@ -109,7 +109,17 @@ const maxSubstituteWindow = 2*components.DefaultPreExpiry + 2*tick
 //
 // Fail open throughout, by construction: nothing here can leave this ping unset for the idle
 // span it was due for, because every "no" falls through to the code fire() already runs.
-func (k *Keeper) fireSummarySubstitute(j pingJob) bool {
+//
+// j is a pointer so the refresh gate's own decision (j.summaryRefresh = "paid" or "not_worth_it",
+// #1910 follow-up) survives a decline into the caller's own copy: fireSubstitute passes that
+// same pointer through to the ordinary ping path, whose report then carries it. "not_worth_it"
+// is set at the gate, because the gate's own refusal IS the ping's outcome. "paid" is set only
+// AFTER the dispatch below commits (not at the gate): a gate pass followed by a failed call
+// (in-flight, concurrency full, timeout, declined, error — "call failed" happens after the gate,
+// not before) still sends the ordinary ping, and that row must not claim a refresh that never
+// happened. Every decline before the gate (no candidate, phase mismatch, over budget) leaves
+// j.summaryRefresh untouched ("") — none of those is a refresh decision at all.
+func (k *Keeper) fireSummarySubstitute(j *pingJob) bool {
 	// THIS thread's candidate (#423): the registry is keyed by session + thread, because a
 	// candidate's span is one thread's conversation and the ping refreshes one thread's prefix.
 	dispatch, info, reason, ok := offload.KeepAliveSubstitute(thread.Key(j.session, j.thread))
@@ -194,6 +204,9 @@ func (k *Keeper) fireSummarySubstitute(j pingJob) bool {
 		}
 		if saving < weighed {
 			k.summarySubstituteRefreshNotWorthIt.Add(1)
+			// Written back onto the caller's own job so the ordinary ping that fire() now sends in
+			// this substitute's place reports the decision too (#1910 follow-up).
+			j.summaryRefresh = "not_worth_it"
 			slog.Debug("context-guru: cache_aware_summarizer refresh would cost more than it saves; "+
 				"pinging normally instead",
 				"tenant", tenantLabel(j.tenant), "session", j.session,
@@ -206,6 +219,11 @@ func (k *Keeper) fireSummarySubstitute(j pingJob) bool {
 			"tenant", tenantLabel(j.tenant), "session", j.session,
 			"tail_tokens", info.RefreshTailTokens, "expected_saving_usd", saving,
 			"projected_cost_usd", cost, "extra_cost_usd", extra, "refresh_cost_full", info.RefreshFullCost)
+		// NOT set here: the gate passing is not the same fact as the call actually committing.
+		// Setting j.summaryRefresh = "paid" here would survive onto the ordinary ping (via
+		// record1/recordTimedOut) if the dispatch below then fails to commit (#1923 round-1
+		// review) -- a row with SummarySubstitute == false reporting a refresh that never
+		// happened. Set below, only once dispatch has actually committed.
 	}
 	start := k.now()
 	res := dispatch(offload.CacheAwareSummarizerCallTimeout())
@@ -223,7 +241,14 @@ func (k *Keeper) fireSummarySubstitute(j pingJob) bool {
 			"tenant", tenantLabel(j.tenant), "session", j.session, "reason", string(res.Reason))
 		return false
 	}
-	spent := k.recordSummarySubstitute(j, res, ms, start)
+	// The gate passed AND the call committed: only now is "paid" true of this ping. Set after
+	// dispatch, not at the gate, so a gate pass followed by a failed dispatch (in-flight,
+	// concurrency full, timeout, declined, error) leaves the ordinary ping's own
+	// j.summaryRefresh at "" instead of carrying a refresh that never happened.
+	if info.IsRefresh {
+		j.summaryRefresh = "paid"
+	}
+	spent := k.recordSummarySubstitute(*j, res, ms, start)
 	slog.Debug("context-guru: cache keep-alive ping (via cache_aware_summarizer)",
 		"tenant", tenantLabel(j.tenant), "session", j.session, "ping", j.ping,
 		"cache_read", res.CacheRead, "cache_write", res.CacheWrite, "output", res.Output,
@@ -330,7 +355,17 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 			SweepAnswerUSD:    answerUSD,
 			SweepAnswer:       answerTok,
 			SummarySubstitute: summary,
-			CallID:            callID,
+			// j.summaryRefresh is "paid" on the summary path that reaches here (set once the
+			// dispatch above has actually committed). On the sweep-question path (askSweep) it is
+			// normally "" (a sweep question is never itself a refresh decision), with ONE
+			// exception: fireSubstitute's PingNone case tries
+			// `fireSummarySubstitute(j) || fireSweepSubstitute(*j)` on the SAME job, so a
+			// "not_worth_it" decline from the summary attempt is still on j when the sweep
+			// question is tried next, and lands here if that question commits. Kept, not cleared:
+			// the refresh decision was still made for this ping, even though a sweep question
+			// (not an ordinary ping) ends up carrying it.
+			SummaryRefresh: j.summaryRefresh,
+			CallID:         callID,
 			// 0, not pingOutputBudget(route): this call asked for a full answer, not the 1-token read
 			// an ordinary ping would have, so reporting the ping's own budget here would misdescribe
 			// what was actually requested.

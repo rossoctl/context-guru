@@ -98,7 +98,13 @@ SELECT
     r.cg_defer_client_search_disabled, r.cg_defer_probe,
     r.cg_split_stable_tokens, r.cg_split_tail_hash,
     r.cg_summary_gate_basis, r.cg_summary_gate_tokens, r.cg_summary_reserve_written,
-    r.cg_summary_reserve_used, r.cg_summary_reserve_age_s, r.cg_summary_refresh,
+    r.cg_summary_reserve_used, r.cg_summary_reserve_age_s,
+    -- cg_summary_refresh moved to the ping (context-guru #1910 follow-up; accountant#261): the
+    -- decision belongs to one keep-alive ping, not the request that opened its window. This
+    -- column stays here, unchanged, only so a row from before the move keeps its old value. A
+    -- row written after the move never fills it; read `pings.cg_ping_summary_refresh` instead
+    -- (ping_events's own new column, already included there via `p.* EXCEPT (hash_key_id)`).
+    r.cg_summary_refresh,
     r.cg_ka_wait_cause, r.cg_ka_wait_timeout_ms, r.cg_ka_wake_due_ms, r.cg_ka_open_background,
     r.cg_ka_open_teammate, r.cg_ka_strategy, r.cg_ka_granted_ttl_s, r.cg_ka_planned_pings,
     r.cg_ka_planned_offsets_ms, r.cg_ka_held, r.cg_ka_skip_reason,
@@ -223,10 +229,20 @@ LEFT JOIN (
 GROUP BY win.window, win.session_hash, win.thread_id;
 
 -- threads: one row per (session_hash, thread_id): request count, time span, tokens by tier,
--- cache hit ratio, trigger counts.
+-- cache hit ratio, trigger counts, thread kind.
 CREATE OR REPLACE VIEW threads DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     session_hash, thread_id,
+    -- thread_kind: main/agent/prefix, the x.thread_kind extra (context-guru#1916,
+    -- docs/events/events.md §6.12). anyIf(..., != '') picks whichever row declared a kind, so an
+    -- old row with no x.thread_kind key (x_str['thread_kind'] reads as '', the Map(String,String)
+    -- default for a missing key, never NULL) cannot hide a kind a later row of the same thread did
+    -- declare -- the restart edge case #1916's research comment names (a header-less subagent can
+    -- take the primary thread's id after a restart, so an EXISTING thread_id can read "agent" on
+    -- some rows and "main" on others across that boundary). nullIf(..., '') turns "no row of the
+    -- thread declared the extra" (a host that predates #1916, or a run with WithExtra not yet
+    -- deployed) into NULL, not the ambiguous ''.
+    nullIf(anyIf(x_str['thread_kind'], x_str['thread_kind'] != ''), '') AS thread_kind,
     count() AS request_count,
     min(at) AS first_at,
     max(at) AS last_at,

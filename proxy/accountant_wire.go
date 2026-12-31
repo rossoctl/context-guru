@@ -11,6 +11,7 @@ import (
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/thread"
@@ -351,6 +352,10 @@ func (c *capture) withCallRecordHook(ctx context.Context, body []byte) context.C
 	em, tenant, project, pricer, start, userKey := c.events, c.tenant, c.project, c.pricer, c.start, accrec.RawUserKey(c.agent, body)
 	return components.WithCallRecordHook(ctx, func(session string, call components.ModelCall) {
 		if ev, ok := accrec.LateCall(call, accrec.LateCallIn{Session: session, Tenant: tenant, Project: project, UserKey: userKey, ParentAt: start, Pricer: pricer}); ok {
+			// x.thread_kind (context-guru#1916): accrec cannot set this itself (CallEvent's own
+			// doc comment explains the import cycle), so the caller sets it here, from the SAME
+			// id LateCall already gave ev.Thread.ID.
+			ev.Extra = cgevents.ThreadKindExtraValue(ev.Thread.ID)
 			em.Call(ev)
 		}
 	}, components.CallBooking{Event: true})

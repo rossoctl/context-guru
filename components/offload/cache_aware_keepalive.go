@@ -437,8 +437,12 @@ func registerKeepAliveCandidateForTest(session, threadID string, st store.Store,
 // info.RefreshTailTokens without needing to see spanHash/sumCheckpoint, which stay package-private.
 func SeedReservedCheckpointForTest(session string, st store.Store, coveredSpan []bschemas.ChatMessage, summaryText string) {
 	c := &components.Ctx{Session: session, Store: st, Ctx: context.Background()}
+	// ReserveTokens/ReserveCommittedAtUnix are set the same way commitAsyncSummary sets them for a
+	// real reserve, so a test seeded through this helper reports a real reserve_written/
+	// reserve_age_s instead of the "no commit time" zero a real old checkpoint would (#1910 review).
 	saveCheckpoint(c, sumCheckpoint{
 		SummaryMsg: summaryText, CoveredCount: len(coveredSpan), CoveredHash: spanHash(coveredSpan),
 		Key: "test-key", Reserved: true,
+		ReserveTokens: schema.TextTokens(summaryText), ReserveCommittedAtUnix: time.Now().Unix(),
 	})
 }
