@@ -1033,7 +1033,7 @@ type Report struct {
 	// (docs/events/events.md §6.9.1, context-guru#1910): the billed input cache_aware_summarizer's
 	// own size gate (components.Trigger.Fires) reads this turn, and on which ruler
 	// ("thread" | "session"). SummaryGateBasis is "" when the turn never reaches that point at
-	// all — only an empty-span decline (wire_groups_stale, summary_span_empty,
+	// all — only one of the three early declines (wire_groups_stale, summary_span_empty,
 	// summary_span_empty_after_expand_trim) returns before it. A reuse, a graduated reserve, a
 	// side_request turn and a client_compaction turn all reach it and set these, even though none
 	// of them then runs Trigger.Fires itself. Only cache_aware_summarizer sets these; no other

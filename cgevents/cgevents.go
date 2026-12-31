@@ -374,7 +374,7 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 // SummaryGateBasis/SummaryGateTokens/SummaryReserveWritten/SummaryReserveUsed/SummaryReserveAgeS
 // field comments, context-guru#1910). Returns nil when the summarizer did not run this request
 // (not in cg.components) OR when the turn never reached the point where the component books
-// GateBasis/GateTokens at all — only an empty-span decline (wire_groups_stale,
+// GateBasis/GateTokens at all — only one of the three early declines (wire_groups_stale,
 // summary_span_empty, summary_span_empty_after_expand_trim) returns before that point. A reuse,
 // a graduated reserve, a side_request turn and a client_compaction turn all reach that point and
 // set the group, even on a turn that never runs Trigger.Fires itself; GateBasis/GateTokens are

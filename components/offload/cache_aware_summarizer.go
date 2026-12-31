@@ -697,7 +697,7 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// gating) needs this group present: cgevents.SummaryFactsFor drops the whole cg.summary.*
 	// group when GateBasis == "", and gate_basis/gate_tokens are required whenever the group is
 	// present at all (accountant's own emitter has no optional form for them). Only the three
-	// empty-span declines above (wire_groups_stale, summary_span_empty,
+	// early declines above (wire_groups_stale, summary_span_empty,
 	// summary_span_empty_after_expand_trim) return before this line and book neither — a reuse, a
 	// graduated reserve, side_request and client_compaction (all below) reach this line and DO
 	// book both.
