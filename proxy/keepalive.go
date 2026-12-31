@@ -336,11 +336,11 @@ func (k *keeper) record(tn *Tenancy, session, threadID string, startedAt time.Ti
 // reqT0 is the request's §6.4 t0 (reqtiming.go), carried here only so predictiveDecide can keep it
 // in the per-thread memory for the §6.4 gap fields (Sub-plan B). It is the zero time on the test
 // shim and whenever no capture timing exists; the keeper does nothing else with it.
-// parentThread and project are this request's own thread.parent (capture.inherits when
-// capture.hasInherit, the SAME raw value the request's own accountant.request event carries) and
-// raw project (capture.project, the SAME raw value the request's own call event carries), "" for
-// either when the request has none. Touch carries both into the entry unchanged, so a kept-alive
-// ping later reports the same values the request itself did (context-guru#1915).
+// parentThread and project are this request's own thread.parent and raw project, the SAME values
+// the request's own accountant.request/call events carry (capture.parentThread()/.rawProject(),
+// the one place that reads capture.inherits/.hasInherit/.project for this purpose), "" for either
+// when the request has none. Touch carries both into the entry unchanged, so a kept-alive ping
+// later reports the same values the request itself did (context-guru#1915).
 func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *Tenancy, session, threadID string, startedAt, reqT0 time.Time, body []byte,
 	up upstream, r *http.Request, provider bschemas.ModelProvider, route string, status int,
 	u Usage, usageOK bool, open *keepalive.TaskCounts, compaction bool, parentThread, project string) *keepalive.PlanInForce {
