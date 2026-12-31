@@ -992,6 +992,28 @@ func TestEmitEventModelKeyNormalizesGatewayAndDatedIDs(t *testing.T) {
 	}
 }
 
+// TestEmitEventModelKeyAbsentWithNoModelID (context-guru#1913, non-blocking): an empty model id
+// gives no model.key on the emitted request event. accountant.ModelKeyOf("") is "", and the
+// events module's encodeModelID skips an empty value (never a false empty string).
+func TestEmitEventModelKeyAbsentWithNoModelID(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+
+	em, logger := newTestEmitter(t)
+	h, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+	accPostBody(t, h, "sess-modelkey-empty", anthropicRequest(""))
+	r := waitOneRecord(t, logger)
+
+	if v, ok := attr(r, "model.key"); ok {
+		t.Errorf("model.key = %v, want absent for an empty model id", v)
+	}
+}
+
 // sourcedFixedPricer is fixedPricer plus a fixed SourcedPricer answer, so a test can assert
 // cost.provenance actually reaches the wire from a Pricer that has an opinion.
 type sourcedFixedPricer struct{ fixedPricer }

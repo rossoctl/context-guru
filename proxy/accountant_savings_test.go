@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 )
@@ -122,6 +123,66 @@ func TestSavings_ReReportsAfterChangeEnded(t *testing.T) {
 	}
 }
 
+// TestSavings_RespelledModelDoesNotBookAModelChangeBreak pins context-guru#1913's second
+// behavior change: filling RequestMeta.ModelKey makes the library compare models by key, not
+// by the raw id (accountant v0.34.0, RequestMeta.modelID(), modelChangeBreak). A gateway id and
+// a dated id of the same model share a key, so a thread that respells its model id between
+// requests no longer books a model-change break (InBaseline, Cause "model_changed"): the break
+// still fires (the change ended), but it is charged plainly, the same as
+// TestRow1WithNoModelChangeIsStillCharged in accountant's own modelswitch_test.go.
+func TestSavings_RespelledModelDoesNotBookAModelChangeBreak(t *testing.T) {
+	c := accRun{newSavingsTracker(), accountant.Thread{ID: "main"}}
+	big, nBig := msg("user", strings.Repeat("tool result ", 400))
+	small, nSmall := msg("user", "[masked]")
+	m0, _ := msg("user", "first")
+	m2, _ := msg("assistant", "answer")
+	usage := Usage{FreshInput: 10, CacheRead: 100}
+	const id = "cg:mask:a1"
+
+	model1, model2 := "aws/claude-sonnet-4-5", "claude-sonnet-4-5-20250929"
+	if accrec.ModelKey(model1) != accrec.ModelKey(model2) || accrec.ModelKey(model1) == "" {
+		t.Fatalf("precondition: model1/model2 must share one non-empty key, got %q/%q",
+			accrec.ModelKey(model1), accrec.ModelKey(model2))
+	}
+
+	// Request 1 warms the cache: the host masks messages[1], and the respelled model (below)
+	// shares its ModelKey.
+	req1 := c.s.begin(accountant.RequestMeta{RequestID: "r1", Session: "s", Model: model1, ModelKey: accrec.ModelKey(model1),
+		At: time.Unix(1000, 0), Billing: accountant.Billing{Mode: accountant.BillingAPI}}, body(m0, big, m2))
+	c.s.end(req1, c.th, body(m0, small, m2), []accountant.Operation{rewriteOp(id, 1, nBig, nSmall)}, accFacts)
+	if res := c.s.compute(req1, usage); len(res.Checks) != 0 {
+		t.Fatalf("first request checks = %+v", res.Checks)
+	}
+
+	// Request 2 respells the model id and does not replay the mask: the change ended, so the
+	// forwarded body differs from the previous print at messages[1] (a row-1 break).
+	req2 := c.s.begin(accountant.RequestMeta{RequestID: "r2", Session: "s", Model: model2, ModelKey: accrec.ModelKey(model2),
+		At: time.Unix(1010, 0), Billing: accountant.Billing{Mode: accountant.BillingAPI}}, body(m0, big, m2))
+	c.s.end(req2, c.th, body(m0, big, m2), nil, accFacts)
+	// The mask stopped, so the forwarded body is now the full (unmasked) one: most of it is fresh,
+	// not read from cache, matching the real bytes forwarded.
+	res2 := c.s.compute(req2, Usage{FreshInput: int64(nBig), CacheRead: 10})
+	if len(res2.Checks) != 0 {
+		t.Fatalf("second request checks = %+v, want none", res2.Checks)
+	}
+
+	var br *accountant.CacheEffect
+	for i := range res2.CacheEffects {
+		if res2.CacheEffects[i].Kind == accountant.EffectBreak {
+			br = &res2.CacheEffects[i]
+		}
+	}
+	if br == nil {
+		t.Fatalf("no break on the respell request, want one (the ended change): %+v", res2.CacheEffects)
+	}
+	if br.Cause == accountant.CauseModelChanged {
+		t.Fatalf("break %+v: a respelled model id booked a model-change break, want no model-change cause", br)
+	}
+	if br.InBaseline {
+		t.Fatalf("break %+v: a respelled model id put the break in the baseline, want it charged plainly", br)
+	}
+}
+
 func TestSavings_DryRunAndNonRewriteAlwaysAdded(t *testing.T) {
 	c := accRun{newSavingsTracker(), accountant.Thread{ID: "main"}}
 	big, nBig := msg("user", strings.Repeat("x", 2000))
@@ -184,7 +245,7 @@ func TestSavings_ConcurrentRequests(t *testing.T) {
 // longer fires on this scenario, and PriceMode stores the real accountant figures directly, with no
 // fallback. This test now pins that fixed behavior: no double count, no fallback, no inflated
 // override. See the PR for #1913 for the inherited-bump note.
-func TestSavings_ChangedChangeIDDoubleCountIsGated(t *testing.T) {
+func TestSavings_ChangedChangeIDDoubleCountIsSuperseded(t *testing.T) {
 	c := accRun{newSavingsTracker(), accountant.Thread{ID: "main"}}
 	big, nBig := msg("user", strings.Repeat("tool result ", 400))
 	small, nSmall := msg("user", "[masked]")
