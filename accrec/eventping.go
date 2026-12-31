@@ -123,8 +123,13 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 		// r.SummarySubstitute), so the converted accountant.call event's call.id matches the one
 		// a later rewrite's applied_call names (events.md §6.15.3, rossoctl/accountant#254).
 		CallID: r.CallID,
+		// ParentThreadID is r.ParentThread verbatim: the SAME raw value the request that
+		// established this entry passed as its own thread.parent (proxy/eventsemit.go's
+		// emitEvent: capture.inherits when capture.hasInherit), so the module hashes this ping's
+		// thread.parent to the same id_hash as that request's (context-guru#1915).
+		ParentThreadID: r.ParentThread,
 		Host: events.PingHostFacts{
-			Identity: events.IdentityFacts{TenantHash: r.Tenant, UserHash: r.UserKey},
+			Identity: events.IdentityFacts{TenantHash: r.Tenant, UserHash: r.UserKey, ProjectHash: r.Project},
 			Fields:   PingFields(r),
 		},
 		// x.thread_kind (context-guru#1916) is NOT set here: see the doc comment on CallEvent

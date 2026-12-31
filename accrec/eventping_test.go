@@ -8,7 +8,8 @@ import (
 
 func TestBuildPingManual(t *testing.T) {
 	p := BuildPing(components.KeepAliveReport{
-		Tenant: "acme", UserKey: "d:dev-1", Session: "s1", Thread: "main", Model: "claude-3",
+		Tenant: "acme", UserKey: "d:dev-1", ParentThread: "root-thread", Project: "proj-1",
+		Session: "s1", Thread: "main", Model: "claude-3",
 		CostUSD: 0.01, Currency: "USD", Status: 200, DurationMs: 120, TS: 1_000_000, Manual: true,
 	})
 	if p.Host.Fields.Kind != "manual" {
@@ -30,6 +31,28 @@ func TestBuildPingManual(t *testing.T) {
 	// request that established the entry (kaEntry.userKey).
 	if p.Host.Identity.UserHash != "d:dev-1" {
 		t.Errorf("UserHash = %q, want d:dev-1 (raw)", p.Host.Identity.UserHash)
+	}
+	// context-guru#1915: the ping's own thread.parent and project_hash carry the SAME raw values
+	// the request that established the entry carried (kaEntry.parentThread, kaEntry.project).
+	if p.ParentThreadID != "root-thread" {
+		t.Errorf("ParentThreadID = %q, want root-thread (raw)", p.ParentThreadID)
+	}
+	if p.Host.Identity.ProjectHash != "proj-1" {
+		t.Errorf("ProjectHash = %q, want proj-1 (raw)", p.Host.Identity.ProjectHash)
+	}
+}
+
+// TestBuildPingNoParentOrProject pins the absent case: a ping whose report carries no parent
+// thread or project sets neither field (context-guru#1915).
+func TestBuildPingNoParentOrProject(t *testing.T) {
+	p := BuildPing(components.KeepAliveReport{
+		Tenant: "acme", Session: "s1", Thread: "main", Model: "claude-3", Status: 200, TS: 1_000_000,
+	})
+	if p.ParentThreadID != "" {
+		t.Errorf("ParentThreadID = %q, want \"\"", p.ParentThreadID)
+	}
+	if p.Host.Identity.ProjectHash != "" {
+		t.Errorf("ProjectHash = %q, want \"\"", p.Host.Identity.ProjectHash)
 	}
 }
 

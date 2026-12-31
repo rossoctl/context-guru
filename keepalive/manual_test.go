@@ -518,3 +518,27 @@ func TestPingReportCarriesTheUserKey(t *testing.T) {
 		t.Fatalf("reports = %+v, want one with UserKey %q", reps, "d:dev-42")
 	}
 }
+
+// TestPingReportCarriesParentThreadAndProject is context-guru#1915's keep-alive regression test:
+// the entry remembers the raw thread.parent and project of the request that established it
+// (kaEntry.parentThread, kaEntry.project), and every ping report of that entry -- manual here,
+// PingNow -- carries both, so accrec.BuildPing can fill thread.parent and project_hash on the
+// accountant.ping event the same way it already fills user_hash (#1908).
+func TestPingReportCarriesParentThreadAndProject(t *testing.T) {
+	k, fd, clock := testKeeper(t)
+	fd.setPrices(proxyPricer{fixedPrice{modelinfo.Price{Input: 3e-6, Output: 15e-6, CacheRead: 3e-7, CacheWrite: 3.75e-6}}})
+	sink := &reportSink{}
+	for _, d := range []time.Duration{-time.Second, 0} {
+		k.Record(Record{Key: sess1, StartedAt: clock.now().Add(d), Body: []byte(kaBody), Provider: "anthropic",
+			Route: "/v1/messages", Status: http.StatusOK, Usage: Usage{CacheRead: 48576, CacheWrite: 1200},
+			UsageOK: true, Policy: kaPolicy(), Header: kaHeader(), Emitter: sink, Hold: fakeOf(k).hold(sess1),
+			ParentThread: "root-thread", Project: "proj-1"})
+	}
+	if _, err := k.PingNow(ManualRequest{Key: sess1, MinGap: 30 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	reps := sink.all()
+	if len(reps) != 1 || reps[0].ParentThread != "root-thread" || reps[0].Project != "proj-1" {
+		t.Fatalf("reports = %+v, want one with ParentThread %q and Project %q", reps, "root-thread", "proj-1")
+	}
+}

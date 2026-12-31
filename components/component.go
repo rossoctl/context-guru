@@ -1395,6 +1395,14 @@ type KeepAliveReport struct {
 	// "" when that request's body named no person. A sink hashes it into user_hash, as
 	// accrec.BuildPing does for the accountant.ping event (context-guru#1908).
 	UserKey string
+	// ParentThread is the thread.parent of the request that established this entry (keepalive.Record.
+	// ParentThread), "" when that request has none. A sink hashes it into thread.parent, as
+	// accrec.BuildPing does for the accountant.ping event (context-guru#1915).
+	ParentThread string
+	// Project is the raw project of the request that established this entry (keepalive.Record.
+	// Project), "" when that request named none. A sink hashes it into project_hash, as
+	// accrec.BuildPing does for the accountant.ping event (context-guru#1915).
+	Project string
 	// FreshInput and CacheWrite1h are the ping's own usage tiers beyond CacheRead/CacheWrite/
 	// Output, carried for the same reason.
 	FreshInput, CacheWrite1h int64

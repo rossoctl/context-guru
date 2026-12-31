@@ -132,6 +132,14 @@ type kaEntry struct {
 	// the stored copy). "" when the body names no person (context-guru#1908). Small and derived, so
 	// it is kept in the clear like tenant and client, not masked like body.
 	userKey string
+	// parentThread is the request that established this entry's own thread.parent (Record.ParentThread):
+	// the thread this one was forked from, "" if none. Carried verbatim, like userKey, so a sink can
+	// hash it into a ping's own thread.parent (context-guru#1915).
+	parentThread string
+	// project is the raw project of the request that established this entry (Record.Project), ""
+	// when that request named none. Carried verbatim, like userKey, so a sink can hash it into a
+	// ping's own project_hash (context-guru#1915).
+	project string
 	pol     Policy
 	pings   int
 	// turn is how many requests this session sent BEFORE the one that established this entry.
@@ -451,7 +459,16 @@ type Record struct {
 	// Identity is the client agent.Identify named from the request headers. The zero value names no
 	// client; a wait for a person then reads "human" for an end_turn with nothing open (waitcause.HumanFallback).
 	Identity agent.Client
-	UsageOK  bool
+	// ParentThread is this request's own thread.parent, "" when it has none (the host's capture
+	// reads it the same way the request's own accountant.request event does: capture.inherits when
+	// capture.hasInherit, proxy/eventsemit.go). A sink hashes it into a kept-alive ping's own
+	// thread.parent (context-guru#1915).
+	ParentThread string
+	// Project is the raw project of this request, "" when it names none (accrec.CallEvent's own
+	// Project, from #1859: the same raw value that goes into the request's call event). A sink
+	// hashes it into a kept-alive ping's own project_hash (context-guru#1915).
+	Project string
+	UsageOK bool
 	// ToolUseNames is every tool_use name the response carried, in order. Read only to classify what
 	// the thread is about to wait on (waitcause.ClassifyWaitingFor), which the sweep's held answer
 	// stores (#404, #453). A field of Record, not of Usage, so Usage stays comparable.
@@ -1153,7 +1170,8 @@ func (k *Keeper) Record(r Record) {
 		st:       r.Store,
 		emitter:  emitter,
 		provider: provider, model: model, route: route, preset: r.Preset,
-		identity: r.Identity, userKey: accrec.RawUserKey(r.Identity, body), pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
+		identity: r.Identity, userKey: accrec.RawUserKey(r.Identity, body), parentThread: r.ParentThread, project: r.Project,
+		pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
 		wait:         wait,
 		recordedReal: time.Now(),
 		toolUseNames: r.ToolUseNames, usageOK: usageOK, terminal: terminalFor(k.o.TerminalTools, r.ToolUseIncomplete), endsAtText: provider != bschemas.OpenAI && endsAtTextTurn(body),
@@ -1743,6 +1761,7 @@ func refusalOf(e *kaEntry, ping int, reason string, now time.Time) pingRefusal {
 		Tenant: e.tenant, Session: e.session, Thread: e.thread, Model: e.model, Provider: string(e.provider),
 		Route: e.route, Pings: ping, TS: now.UnixMilli(), Preset: e.preset, Agent: e.agentLabel(), Strategy: e.tag,
 		Window: e.gapStart, RefuseReason: reason, UserKey: e.userKey,
+		ParentThread: e.parentThread, Project: e.project,
 	}}
 }
 
@@ -2123,6 +2142,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 	k.mu.Lock()
 	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agentLabel()
 	appliedStrategy, endpoint, prefix, userKey := e.tag, e.endpoint, e.prefix, e.userKey
+	parentThread, project := e.parentThread, e.project
 	k.mu.Unlock()
 	// A ping is not agent traffic, so it gets no cache-miss attribution and never touches
 	// the session-recency map: doing so would re-date the session and make the NEXT real
@@ -2177,8 +2197,9 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 			// Which manager-controlled strategy resolved this PING's policy, "" when none did
 			// — tagged on the ping's own row, never on the real request it later rescues, since
 			// only the ping's policy resolution ever consults the strategy list.
-			Strategy:   appliedStrategy,
-			UserKey:    userKey,
+			Strategy:     appliedStrategy,
+			UserKey:      userKey,
+			ParentThread: parentThread, Project: project,
 			FreshInput: u.FreshInput, CacheWrite1h: u.CacheWrite1h,
 			// What the ping actually asked for, so the row says it rather than reading as a
 			// request with no output budget. The audit trail is the reason these rows exist; a
@@ -2207,6 +2228,7 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 	k.mu.Lock()
 	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agentLabel()
 	appliedStrategy, cost, currency, userKey := e.tag, e.pingUSD, e.pingCurrency, e.userKey
+	parentThread, project := e.parentThread, e.project
 	e.spent += cost
 	k.mu.Unlock()
 	k.addSpent(cost)
@@ -2218,7 +2240,8 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 			Tenant: j.tenant, Session: j.session, Thread: j.thread, Model: model, Provider: string(provider),
 			Route: route, Pings: j.ping, CostUSD: cost, Currency: currency, DurationMs: ms,
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset, Strategy: appliedStrategy,
-			UserKey:   userKey,
+			UserKey:      userKey,
+			ParentThread: parentThread, Project: project,
 			MaxTokens: pingOutputBudget(route) + j.vary%pingVary,
 			Window:    j.gapStart,
 			TimedOut:  true,
