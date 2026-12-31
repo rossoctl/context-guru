@@ -7,6 +7,7 @@ import (
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/schema"
 )
@@ -147,6 +148,11 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Status: c.status, Failure: c.upFailure,
 		StopReason: stopReason, SSEBuffered: sseBuffered,
 	}, timing)
+	// model.context_window/.context_window_exact (§6.3): the window the library resolved this
+	// request's apply call with (apply.Trace.Limits, the same figure accBegin's own Window arg
+	// above reads through Limits.ForAccountant()). cgevents.SetContextWindow leaves both fields
+	// absent when the window is unknown (0), matching Cortex's own gate in routeHostFields.
+	cgevents.SetContextWindow(&host.Route, c.trace.Limits.Window, c.trace.Limits.WindowExact)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
 	host.StructureIn.ToolsTokens, host.StructureIn.SystemTokens, host.StructureIn.MessagesTokens, host.StructureIn.TokensBasis = accrec.BuildTokenCounts(c.accClient)

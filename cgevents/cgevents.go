@@ -130,6 +130,25 @@ func Applied(observe bool, trace apply.Trace) bool {
 	return !observe && !trace.Bypassed && !trace.Declined && !trace.Panicked
 }
 
+// SetContextWindow fills route.ContextWindow and route.ContextWindowExact (model.context_window
+// and model.context_window_exact, accountant/events §6.3) from the window a host resolved for
+// this request. window 0 means unknown (compactionpoint.Limits' own "Window... 0 = unknown" and
+// apply.Opts.Window share this convention): both fields stay nil, the absent case (E4), rather
+// than a fabricated 0/false.
+//
+// This mirrors Cortex's own routeHostFields (core/plugins/inferenceparser/events_emit.go), which
+// takes the same "window > 0" gate on its own accounting.RequestWindowOf result before filling the
+// two fields. It is plain ints/bools, not a context-guru or compactionpoint type, so a host that
+// does not embed this engine (Cortex, once it switches to calling this function) can pass its own
+// resolved window straight through.
+func SetContextWindow(route *events.RouteFacts, window int, exact bool) {
+	if window <= 0 {
+		return
+	}
+	w, e := window, exact
+	route.ContextWindow, route.ContextWindowExact = &w, &e
+}
+
 // FallbackReason answers cg.fallback_reason (accountant/events §6.9.1) for a request where
 // Applied is false. The library itself gates when this is even read (it does not apply when
 // Applied is true or Mode is "observe", events/cgengine.go's own encodeCGEngine), so this

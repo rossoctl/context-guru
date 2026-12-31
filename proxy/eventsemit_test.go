@@ -20,6 +20,8 @@ import (
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/agent/claudecode"
+	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
@@ -207,6 +209,51 @@ func TestEmitEventPricedCarriesResultAndUsage(t *testing.T) {
 	}
 	if v, ok := attr(r, "tokens.input"); !ok || v.AsInt64() != 12 {
 		t.Errorf("tokens.input = %v (present %v), want 12", v, ok)
+	}
+}
+
+// TestEmitEventContextWindow is the proxy-level check for context-guru#1913: the request record
+// carries model.context_window/.context_window_exact off the library's own resolved window
+// (apply.Trace.Limits, set on the capture by noteTrace), and leaves both absent when the window is
+// unknown (Limits.Window 0), the same gate cgevents.SetContextWindow enforces.
+func TestEmitEventContextWindow(t *testing.T) {
+	cases := []struct {
+		name       string
+		limits     compactionpoint.Limits
+		wantWindow int64
+		wantExact  bool
+		wantAbsent bool
+	}{
+		{"known exact window", compactionpoint.Limits{Window: 200000, WindowExact: true}, 200000, true, false},
+		{"known estimated window", compactionpoint.Limits{Window: 128000, WindowExact: false}, 128000, false, false},
+		{"unknown window", compactionpoint.Limits{}, 0, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			em, logger := newTestEmitter(t)
+			c := openedCapture(em)
+			c.trace = apply.Trace{Limits: tc.limits}
+			c.emitEvent(Usage{}, true)
+
+			r := onlyRecord(t, logger)
+			v, ok := attr(r, "model.context_window")
+			if tc.wantAbsent {
+				if ok {
+					t.Errorf("model.context_window = %v, want absent", v)
+				}
+				if _, ok := attr(r, "model.context_window_exact"); ok {
+					t.Error("model.context_window_exact is present, want absent")
+				}
+				return
+			}
+			if !ok || v.AsInt64() != tc.wantWindow {
+				t.Errorf("model.context_window = %v (present %v), want %d", v, ok, tc.wantWindow)
+			}
+			ev, ok := attr(r, "model.context_window_exact")
+			if !ok || ev.AsBool() != tc.wantExact {
+				t.Errorf("model.context_window_exact = %v (present %v), want %v", ev, ok, tc.wantExact)
+			}
+		})
 	}
 }
 
