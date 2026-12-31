@@ -1406,6 +1406,16 @@ type KeepAliveReport struct {
 	// summarizer's own call cost. A sink uses this, not SweepAnswerUSD/SweepAnswer (always 0/zero here),
 	// to tell a summary substitute from a plain ping (#1785).
 	SummarySubstitute bool
+	// SummaryRefresh is the keeper's own refresh decision for THIS ping (keepalive/substitute.go's
+	// fireSummarySubstitute, issue #415): "paid" when a pre_expiry reserve already existed, new
+	// material had arrived, and the expected saving covered the extra cost, so a summary call
+	// replaced this ping and grew the reserve (SummarySubstitute is then also true); "not_worth_it"
+	// when that call would have cost more than it saved, so this row is an ordinary ping instead.
+	// "" (absent) when the ping was never a refresh decision at all — no candidate, no existing
+	// reserve to refresh (a session's first reserve has no prior size to compare against), or the
+	// candidate declined before reaching the refresh gate. The accountant never computes this; the
+	// keeper reports it as a plain fact (events.PingHostFields.SummaryRefresh).
+	SummaryRefresh string
 	// CallID is the id (components.ModelCall.ID, from components.NewCallID) of the committed
 	// cache_aware_summarizer call this ping row books, set only when SummarySubstitute is true.
 	// It is the same id a later rewrite's splice names as components.Report.AppliedCall, so the

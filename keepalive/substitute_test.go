@@ -694,3 +694,79 @@ func TestPlainKeepAlivePingHasNoCallID(t *testing.T) {
 		t.Fatalf("reports %+v, want one plain ping with CallID empty", reps)
 	}
 }
+
+// ⭐ #1910 FOLLOW-UP: an above-break-even refresh reports "paid" on the one row it books — the
+// committed summary call itself (recordSummarySubstitute), alongside SummarySubstitute.
+func TestKeepAliveRefreshPaidReportsOnTheSummaryRow(t *testing.T) {
+	k, _, clock := testKeeper(t)
+	fakeOf(k).setPrices(proxyPricer{fixedPrice{modelinfo.Price{CacheRead: 0, Output: 1e-5, CacheWrite: 5e-5}}})
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	model := &fakeSummaryModel{out: "<summary>explored the handler, refreshed</summary>"}
+	buildRefreshCandidate(t, "sess-1", st, model, tailFiller(100))
+	sink := &reportSink{}
+	recordBodyWithSink(k, sink, sess1, clock.now(), kaToolBody)
+
+	k.Sweep(clock.advance(281 * time.Second))
+	testutil.WaitFor(t, "the summary substitute to take the ping", func() bool { return k.summarySubstituted.Load() >= 1 })
+
+	reps := sink.all()
+	if len(reps) != 1 {
+		t.Fatalf("got %d reports, want 1", len(reps))
+	}
+	if reps[0].SummaryRefresh != "paid" {
+		t.Errorf("SummaryRefresh = %q, want paid", reps[0].SummaryRefresh)
+	}
+	if !reps[0].SummarySubstitute {
+		t.Error("a paid refresh must also carry SummarySubstitute")
+	}
+}
+
+// ⭐ #1910 FOLLOW-UP: a below-break-even refresh declines the summary call, but the ordinary ping
+// that replaces it still reports "not_worth_it" — the keeper's own refusal, carried through to
+// the row that actually goes out.
+func TestKeepAliveRefreshNotWorthItReportsOnTheOrdinaryPing(t *testing.T) {
+	k, _, clock := testKeeper(t)
+	fakeOf(k).setPrices(proxyPricer{fixedPrice{modelinfo.Price{CacheRead: 0, Output: 1e-5, CacheWrite: 5e-5}}})
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	model := &fakeSummaryModel{out: "<summary>should never be reached</summary>"}
+	buildRefreshCandidate(t, "sess-1", st, model, tailFiller(2))
+	sink := &reportSink{}
+	recordBodyWithSink(k, sink, sess1, clock.now(), kaToolBody)
+
+	if n := k.Sweep(clock.advance(281 * time.Second)); n != 1 {
+		t.Fatalf("fired %d", n)
+	}
+	testutil.WaitFor(t, "the ping report", func() bool { return len(sink.all()) > 0 })
+
+	reps := sink.all()
+	if len(reps) != 1 {
+		t.Fatalf("got %d reports, want 1", len(reps))
+	}
+	if reps[0].SummaryRefresh != "not_worth_it" {
+		t.Errorf("SummaryRefresh = %q, want not_worth_it", reps[0].SummaryRefresh)
+	}
+	if reps[0].SummarySubstitute {
+		t.Error("the ordinary ping that replaced a declined refresh must not carry SummarySubstitute")
+	}
+}
+
+// ⭐ #1910 FOLLOW-UP: a ping with no registered candidate at all is never a refresh decision —
+// SummaryRefresh stays "" (absent), not a 3rd enum value standing in for "no decision".
+func TestKeepAlivePlainPingHasNoSummaryRefresh(t *testing.T) {
+	k, _, clock := testKeeper(t)
+	sink := &reportSink{}
+	recordWithSink(k, sink, sess1, clock.now())
+
+	if n := k.Sweep(clock.advance(281 * time.Second)); n != 1 {
+		t.Fatalf("fired %d", n)
+	}
+	testutil.WaitFor(t, "the ping report", func() bool { return len(sink.all()) > 0 })
+
+	reps := sink.all()
+	if len(reps) != 1 {
+		t.Fatalf("got %d reports, want 1", len(reps))
+	}
+	if reps[0].SummaryRefresh != "" {
+		t.Errorf("SummaryRefresh = %q, want \"\" (this ping was never a refresh decision)", reps[0].SummaryRefresh)
+	}
+}

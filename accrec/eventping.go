@@ -50,6 +50,12 @@ func PingFields(r components.KeepAliveReport) events.PingHostFields {
 	}
 
 	fields := events.PingHostFields{Kind: kind, Outcome: outcome}
+	// SummaryRefresh: the keeper's own decision (keepalive/substitute.go's fireSummarySubstitute,
+	// #1910 follow-up), carried verbatim — "paid", "not_worth_it", or "" when this ping was never a
+	// refresh decision at all. The accountant's own closed list (pingSummaryRefreshValues) maps
+	// anything else to "other"; the keeper reports only "paid" or "not_worth_it" today, never a
+	// third outcome, so "other" never actually leaves this host.
+	fields.SummaryRefresh = r.SummaryRefresh
 	if r.Pings > 0 { // 0 is manual.go's zero value (Pings not set there): not a window sequence number.
 		idx := r.Pings
 		fields.Index = &idx
