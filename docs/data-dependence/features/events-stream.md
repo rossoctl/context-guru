@@ -220,3 +220,19 @@ final record at shutdown, instead of only at shutdown. The record's own fields a
 `everything` lines above are unchanged. There is no switch in this repo; turning the ticker off
 needs a code change in accountant itself. Decided by: David Boaz, rossoctl/context-guru#1899
 (2026-12-30).
+
+The `cg.ping.summary_refresh` / `call.keepalive.summary_refresh` field (rossoctl/context-guru#1910,
+accountant#261, 2026-12-31): a further behavior change — a new field can now leave the machine.
+It reports the keeper's own refresh decision for a keep-alive ping that already has a `pre_expiry`
+summary reserve from `cache_aware_summarizer`: `paid` when the expected saving on the new material
+covered the extra cost of growing the reserve, so a summary call replaced the ping
+(`keepalive/substitute.go`'s `fireSummarySubstitute`); `not_worth_it` when it did not, so an
+ordinary ping went out instead. Absent when the ping was never a refresh decision at all — no
+candidate registered, or no existing reserve to refresh (a session's first reserve has nothing
+prior to compare against). It is a closed enum only, never content, moved here from the request's
+own `cg.summary.refresh` (dropped from `events.SummaryFacts`, accountant#261), because the decision
+is made for one ping, not the request that opened its window. ClickHouse keeps it in the new
+`ping_events.cg_ping_summary_refresh` column, filled from both event forms;
+`request_events.cg_summary_refresh` is unchanged, kept only for a row written before this move. To
+turn it off, turn off the events stream (`events.enabled: false`). **Awaiting its own sign-off —
+decided-by not yet recorded.**

@@ -721,6 +721,43 @@ func TestKeepAliveRefreshPaidReportsOnTheSummaryRow(t *testing.T) {
 	}
 }
 
+// ⭐ #1910 FOLLOW-UP (round-1 review): the gate passing is not the same fact as the call actually
+// committing. A refresh above break-even still falls back to an ordinary ping when the dispatch
+// itself fails (model error, timeout, in-flight, concurrency full) — that ordinary ping must
+// report SummaryRefresh == "", not "paid", since no summary call ever ran and SummarySubstitute
+// is false.
+func TestKeepAliveRefreshGatePassesButDispatchFailsReportsNoRefresh(t *testing.T) {
+	k, _, clock := testKeeper(t)
+	fakeOf(k).setPrices(proxyPricer{fixedPrice{modelinfo.Price{CacheRead: 0, Output: 1e-5, CacheWrite: 5e-5}}})
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	model := &fakeSummaryModel{err: errors.New("upstream refused")}
+	buildRefreshCandidate(t, "sess-1", st, model, tailFiller(100)) // same filler as the paid test: passes the gate
+	sink := &reportSink{}
+	recordBodyWithSink(k, sink, sess1, clock.now(), kaToolBody)
+
+	if n := k.Sweep(clock.advance(281 * time.Second)); n != 1 {
+		t.Fatalf("fired %d", n)
+	}
+	testutil.WaitFor(t, "the ping report", func() bool { return len(sink.all()) > 0 })
+
+	if k.summarySubstituteRefreshPaid.Load() != 1 {
+		t.Error("the gate's own decision should still be counted, even though the call then failed")
+	}
+	if k.summarySubstituteFailed.Load() != 1 {
+		t.Error("the dispatch failure should be counted")
+	}
+	reps := sink.all()
+	if len(reps) != 1 {
+		t.Fatalf("got %d reports, want 1", len(reps))
+	}
+	if reps[0].SummaryRefresh != "" {
+		t.Errorf("SummaryRefresh = %q, want \"\" (the gate passed but the call never committed)", reps[0].SummaryRefresh)
+	}
+	if reps[0].SummarySubstitute {
+		t.Error("a failed dispatch must not carry SummarySubstitute")
+	}
+}
+
 // ⭐ #1910 FOLLOW-UP: a below-break-even refresh declines the summary call, but the ordinary ping
 // that replaces it still reports "not_worth_it" — the keeper's own refusal, carried through to
 // the row that actually goes out.

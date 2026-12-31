@@ -1408,9 +1408,14 @@ type KeepAliveReport struct {
 	SummarySubstitute bool
 	// SummaryRefresh is the keeper's own refresh decision for THIS ping (keepalive/substitute.go's
 	// fireSummarySubstitute, issue #415): "paid" when a pre_expiry reserve already existed, new
-	// material had arrived, and the expected saving covered the extra cost, so a summary call
-	// replaced this ping and grew the reserve (SummarySubstitute is then also true); "not_worth_it"
-	// when that call would have cost more than it saved, so this row is an ordinary ping instead.
+	// material had arrived, the expected saving covered the extra cost, AND the summary call then
+	// actually committed, so it replaced this ping and grew the reserve (SummarySubstitute is then
+	// also true — a gate pass whose dispatch fails to commit leaves this "", not "paid": see
+	// fireSummarySubstitute's own comment); "not_worth_it" when the refresh was declined for this
+	// ping because the call would have cost more than it saved. This usually means the row is an
+	// ordinary ping instead, but not always: a decline here can still end up on a committed
+	// sweep-question row when both substitutes are tried for the same ping (PingNone), because the
+	// decision was still made for THIS ping regardless of which row ends up carrying it.
 	// "" (absent) when the ping was never a refresh decision at all — no candidate, no existing
 	// reserve to refresh (a session's first reserve has no prior size to compare against), or the
 	// candidate declined before reaching the refresh gate. The accountant never computes this; the
