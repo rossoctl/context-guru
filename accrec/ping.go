@@ -226,7 +226,7 @@ func PingSavings(r components.KeepAliveReport, st PingSink, calls PingCalls) (re
 // books only a spend operation, and its output is priced through the spend call.
 func PingObservation(r components.KeepAliveReport, res accountant.Result) acmetrics.Observation {
 	return acmetrics.Observation{
-		Meta: accountant.RequestMeta{RequestID: "", Session: r.Session, Model: r.Model,
+		Meta: accountant.RequestMeta{RequestID: "", Session: r.Session, Model: r.Model, ModelKey: ModelKey(r.Model),
 			At: time.UnixMilli(r.TS), Billing: accountant.Billing{Mode: accountant.BillingAPI}},
 		Usage:  ReportUsage(r).Accountant(),
 		Result: res,
