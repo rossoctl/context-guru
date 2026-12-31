@@ -20,6 +20,7 @@ import (
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/agent/claudecode"
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/internal/testutil"
 )
 
@@ -207,6 +208,39 @@ func TestEmitEventPricedCarriesResultAndUsage(t *testing.T) {
 	}
 	if v, ok := attr(r, "tokens.input"); !ok || v.AsInt64() != 12 {
 		t.Errorf("tokens.input = %v (present %v), want 12", v, ok)
+	}
+}
+
+// TestEmitEventHostPhaseEndToEnd (context-guru#1912, PR A): cache.host_phase is apply's own cold
+// verdict (c.trace.ColdCache/.ColdCacheKnown, set by noteTrace), mapped by apply.HostCachePhase —
+// never recomputed in eventsemit.go. A capture that never called noteTrace at all (c.trace is the
+// zero Trace) must still send "unknown", not omit the attribute: HostPhase is always set, so
+// cacheacct.go's enumOrOther always has a value to encode.
+func TestEmitEventHostPhaseEndToEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		trace apply.Trace
+		want  string
+	}{
+		{"cold", apply.Trace{ColdCache: true, ColdCacheKnown: true}, "cold"},
+		{"hot", apply.Trace{ColdCache: false, ColdCacheKnown: true}, "hot"},
+		{"unknown, new session or check never ran", apply.Trace{}, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			em, logger := newTestEmitter(t)
+			c := openedCapture(em)
+			c.trace = tc.trace
+			c.emitEvent(Usage{}, true)
+
+			r := onlyRecord(t, logger)
+			v, ok := attr(r, "cache.host_phase")
+			if !ok {
+				t.Fatalf("cache.host_phase absent, want %q", tc.want)
+			}
+			if v.AsString() != tc.want {
+				t.Errorf("cache.host_phase = %q, want %q", v.AsString(), tc.want)
+			}
+		})
 	}
 }
 

@@ -42,6 +42,11 @@ import (
 // literal test fixture, not a silent one in production.
 const sweepComponentName = "extract_llm_sweep"
 
+// summaryComponentName is cache_aware_summarizer.go's own init() registration name
+// (components.Register("cache_aware_summarizer", ...)), kept as a local copy for the same reason
+// sweepComponentName is: importing components/offload's own unexported consts is not possible.
+const summaryComponentName = "cache_aware_summarizer"
+
 // kaSkipReasonNorm normalizes keepalive's Reason* consts (keepalive/manualhold.go) to
 // cg.ka.skip_reason's enum-value shape (docs/events/events.md §6.12.4, `^[a-z][a-z0-9_]{0,31}$`):
 // the library's own values are human phrases with spaces ("not opted in"), which
@@ -234,6 +239,7 @@ func BuildEngineFacts(observe bool, trace apply.Trace, preset string, compaction
 		cg.SavedGross, cg.SavedUnique = gross, unique
 		cg.Components = comps
 		cg.Sweep = SweepFactsFor(run.Components)
+		cg.Summary = SummaryFactsFor(run.Components)
 	}
 	return cg
 }
@@ -388,6 +394,39 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 			sf.WarmRewriteTokens = &v
 		}
 		return sf
+	}
+	return nil
+}
+
+// SummaryFactsFor reads cg.summary.* off cache_aware_summarizer's own Report (components.Report's
+// SummaryGateBasis/SummaryGateTokens/SummaryReserveWritten/SummaryReserveUsed/SummaryReserveAgeS
+// field comments, context-guru#1910). Returns nil when the summarizer did not run this request
+// (not in cg.components) OR when the turn never reached the point where the component books
+// GateBasis/GateTokens at all — only one of the three early declines (wire_groups_stale,
+// summary_span_empty, summary_span_empty_after_expand_trim) returns before that point. A reuse,
+// a graduated reserve, a side_request turn and a client_compaction turn all reach that point and
+// set the group, even on a turn that never runs Trigger.Fires itself; GateBasis/GateTokens are
+// required whenever the group is present at all (docs/events/events.md §6.9.1), and this
+// component has nothing honest to report for them on the turns that return earlier.
+//
+// Refresh is deliberately left "": it comes from the keep-alive substitute decision
+// (keepalive/keeper.go's fireSummarySubstitute), not this request-time Report, and where it
+// belongs is still open (context-guru#1910's own Open Questions).
+func SummaryFactsFor(comps []components.Report) *events.SummaryFacts {
+	for _, c := range comps {
+		if c.Component != summaryComponentName {
+			continue
+		}
+		if c.SummaryGateBasis == "" {
+			return nil
+		}
+		return &events.SummaryFacts{
+			GateBasis:      c.SummaryGateBasis,
+			GateTokens:     c.SummaryGateTokens,
+			ReserveWritten: c.SummaryReserveWritten,
+			ReserveUsed:    c.SummaryReserveUsed,
+			ReserveAgeS:    c.SummaryReserveAgeS,
+		}
 	}
 	return nil
 }
