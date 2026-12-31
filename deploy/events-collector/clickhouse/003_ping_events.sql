@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS ping_events
     cg_ping_tokens_output              Nullable(UInt32),
     cg_ping_cost                 Nullable(Float64),
     cg_ping_currency             LowCardinality(Nullable(String)),
+    -- The keeper's own refresh decision for this one ping (events.md §6.10, §6.15; context-guru
+    -- #1910 follow-up): 'paid' | 'not_worth_it' | 'other'. NULL when this ping was never a
+    -- refresh decision at all (no candidate, or not an existing reserve to refresh). From
+    -- cg.ping.summary_refresh on an `accountant.ping` row, call.keepalive.summary_refresh on an
+    -- `accountant.call` row (ping_events_call_mv) -- both land in this one column.
+    cg_ping_summary_refresh      LowCardinality(Nullable(String)),
 
     at DateTime64(3)
 )
@@ -101,6 +107,7 @@ SELECT
     toUInt32OrNull(JSONExtractRaw(LogAttributes['cg.ping.tokens'], 'output'))          AS cg_ping_tokens_output,
     toFloat64OrNull(LogAttributes['cg.ping.cost'])                                       AS cg_ping_cost,
     nullIf(LogAttributes['cg.ping.currency'], '')                                          AS cg_ping_currency,
+    nullIf(LogAttributes['cg.ping.summary_refresh'], '')                                     AS cg_ping_summary_refresh,
 
     Timestamp AS at
 FROM otel_logs
@@ -149,6 +156,7 @@ SELECT
     toUInt32OrNull(JSONExtractRaw(LogAttributes['call.tokens'], 'output'))                   AS cg_ping_tokens_output,
     toFloat64OrNull(LogAttributes['call.cost'])                                                AS cg_ping_cost,
     nullIf(LogAttributes['call.currency'], '')                                                   AS cg_ping_currency,
+    nullIf(LogAttributes['call.keepalive.summary_refresh'], '')                                     AS cg_ping_summary_refresh,
 
     Timestamp AS at
 FROM otel_logs
