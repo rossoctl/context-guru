@@ -148,6 +148,9 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Status: c.status, Failure: c.upFailure,
 		StopReason: stopReason, SSEBuffered: sseBuffered,
 	}, timing)
+	// time.tz_offset_min: the same rule and the same start time as the dashboard's strategy meta
+	// (dashcapture.go fillStrategyMeta), so the two never disagree (context-guru#1911).
+	host.Timing.TZOffsetMin = accrec.TZOffsetMin(c.start, !c.hosted)
 	// user_hash (section 6.2, context-guru#1908): the raw key is accrec.RawUserKey (session.UserKey of
 	// c.agent.UserID(c.accClient), the SAME rule dashcapture.go own dashboard path already used,
 	// now the one implementation). The accountant module hashes it; it is never sent raw.

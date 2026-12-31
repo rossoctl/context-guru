@@ -287,6 +287,33 @@ func TestEmitEventSendsOnce(t *testing.T) {
 	onlyRecord(t, logger)
 }
 
+// TestEmitEventTZOffsetMin (context-guru#1911): a local capture's record carries time.tz_offset_min,
+// and a hosted capture's record leaves it absent, matching the dashboard's own rule
+// (dashcapture.go fillStrategyMeta) and the same accrec.TZOffsetMin function.
+func TestEmitEventTZOffsetMin(t *testing.T) {
+	start := time.Date(2026, 7, 1, 12, 0, 0, 0, time.FixedZone("x", 3*3600+1800))
+
+	em, logger := newTestEmitter(t)
+	local := openedCapture(em)
+	local.start = start
+	local.emitEvent(Usage{}, true)
+	r := onlyRecord(t, logger)
+	v, ok := attr(r, "time.tz_offset_min")
+	if !ok || v.AsInt64() != 210 {
+		t.Fatalf("time.tz_offset_min = %v (present %v), want 210", v, ok)
+	}
+
+	em2, logger2 := newTestEmitter(t)
+	hosted := openedCapture(em2)
+	hosted.start = start
+	hosted.hosted = true
+	hosted.emitEvent(Usage{}, true)
+	r2 := onlyRecord(t, logger2)
+	if _, ok := attr(r2, "time.tz_offset_min"); ok {
+		t.Fatal("a hosted capture's record carries time.tz_offset_min, want absent")
+	}
+}
+
 // TestEmitEventUnpricedHasNoResultAndNoUsage is Sub-plan C4's core case: a request with no figure
 // and no billed usage still sends its record, with acct.computed false and no token counts (E4).
 func TestEmitEventUnpricedHasNoResultAndNoUsage(t *testing.T) {
