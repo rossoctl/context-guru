@@ -267,3 +267,16 @@ stream (`events.enabled: false`); there is no narrower switch, since the extra t
 every other field a request/call/ping record already carries. Decided by: David Boaz,
 rossoctl/context-guru#1927 (2026-12-31),
 https://github.com/rossoctl/context-guru/pull/1927#issuecomment-8248071446.
+
+`cache.host_miss_reason` (rossoctl/context-guru#1912, PR B of the issue's plan): a further
+behavior change — a new field can now leave the machine, on the dashboard-on path only. It is
+this host's own label for a cache miss (an enum: `cold_start`/`ttl_expiry`/`prefix_change`/
+`unknown`), the dashboard's own `cachecause.Attribute` verdict (previously stored only in the
+dashboard's local database, `cache_miss_reason`), now also sent on `accountant.request`'s `cache.*`
+group. A hit sends no attribute at all (`cachecause.CacheHit` maps to "", and the events module
+skips an empty H field, E4), so this never reports a bust for a cache that was never missed. With
+the dashboard off, or when the dashboard-on attribution never ran (a fail-open panic), the field
+is absent, never a guess. No message text, tool output or free string; only one of the four fixed
+labels above. To turn it off, turn off the dashboard-on path's own attribution, or turn off the
+events stream (`events.enabled: false`). Enum values chosen by David Boaz on #1912 (2026-12-30).
+Decided by: David Boaz, rossoctl/context-guru#1922 (2026-12-30).
