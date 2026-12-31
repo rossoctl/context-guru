@@ -232,4 +232,6 @@ SAME thread id (`thread.Resolve`'s own `Result.ID`) every record already sends h
 `thread.id`, read once more in clear, as a 3-value enum, never the id itself. `cgevents.ThreadKind`
 builds the value; `cgevents.ThreadKindExtra` declares it. To turn it off, turn off the events
 stream (`events.enabled: false`); there is no narrower switch, since the extra travels alongside
-every other field a request/call/ping record already carries.
+every other field a request/call/ping record already carries. Decided by: David Boaz,
+rossoctl/context-guru#1927 (2026-12-31),
+https://github.com/rossoctl/context-guru/pull/1927#issuecomment-8248071446.
