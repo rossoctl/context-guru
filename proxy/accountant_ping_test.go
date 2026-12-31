@@ -519,6 +519,27 @@ func TestAManualPingWithNoNextRequestIsASpendOnly(t *testing.T) {
 	}
 }
 
+// TestBookPingSetsModelKey (context-guru#1913): the ping path fills Meta.ModelKey from the
+// report's Model, the same reduction proxy.go uses for a real request (accrec.ModelKey).
+func TestBookPingSetsModelKey(t *testing.T) {
+	var got []acmetrics.Observation
+	r := okReport()
+	r.Model = "aws/claude-sonnet-4-5"
+	if _, ok := BookPing(r, NewPingStore(), observerFunc(func(o acmetrics.Observation) { got = append(got, o) })); !ok {
+		t.Fatal("ok = false, want true")
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d observations, want 1", len(got))
+	}
+	want := accountant.ModelKeyOf(r.Model)
+	if got[0].Meta.ModelKey != want {
+		t.Errorf("Meta.ModelKey = %q, want %q", got[0].Meta.ModelKey, want)
+	}
+	if got[0].Meta.ModelKey == "" {
+		t.Error("Meta.ModelKey is empty, want a real key")
+	}
+}
+
 // BookPing books the ping into the savings counters with no dashboard, and stores its facts (#1457).
 func TestBookPingBooksTheSavingsCounters(t *testing.T) {
 	for _, manual := range []bool{false, true} {
