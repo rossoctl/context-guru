@@ -58,6 +58,65 @@ func TestEventsKeepAliveSinkNilSafeBeforeWired(t *testing.T) {
 	s.KeepAlivePing(components.KeepAliveReport{Tenant: "acme"}) // must not panic
 }
 
+// TestEventsKeepAliveSinkSendsSummaryRefresh pins that the keeper's own refresh decision
+// (components.KeepAliveReport.SummaryRefresh, keepalive/substitute.go's fireSummarySubstitute,
+// #1910 follow-up) reaches the encoded record: cg.ping.summary_refresh on the default
+// accountant.ping event, and call.keepalive.summary_refresh on the accountant.call form under
+// WithKeepAliveCalls (events.md §6.10, §6.15).
+func TestEventsKeepAliveSinkSendsSummaryRefresh(t *testing.T) {
+	em, logger := newTestEmitter(t)
+	var s eventsKeepAliveSink
+	s.em.Store(em)
+	s.KeepAlivePing(components.KeepAliveReport{Tenant: "acme", Session: "s1", Pings: 1, Status: 200, SummaryRefresh: "not_worth_it"})
+	recs := logger.all()
+	if len(recs) != 1 {
+		t.Fatalf("got %d records, want 1", len(recs))
+	}
+	if v, ok := recordAttr(recs[0], "cg.ping.summary_refresh"); !ok || v.AsString() != "not_worth_it" {
+		t.Errorf("cg.ping.summary_refresh = %v (present %v), want not_worth_it", v, ok)
+	}
+
+	logger2 := &capturingLogger{}
+	hasher, _ := acevents.NewHasher(make([]byte, 32), "k1")
+	producer, _ := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	em2, err := acevents.New(logger2, hasher, producer, acevents.WithKeepAliveCalls())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em2.Close)
+	var s2 eventsKeepAliveSink
+	s2.em.Store(em2)
+	s2.KeepAlivePing(components.KeepAliveReport{Tenant: "acme", Session: "s1", Pings: 1, Status: 200, SummarySubstitute: true, SummaryRefresh: "paid"})
+	recs2 := logger2.all()
+	if len(recs2) != 1 || recs2[0].EventName() != "accountant.call" {
+		t.Fatalf("records = %d, want one accountant.call", len(recs2))
+	}
+	if v, ok := recordAttr(recs2[0], "call.keepalive.summary_refresh"); !ok || v.AsString() != "paid" {
+		t.Errorf("call.keepalive.summary_refresh = %v (present %v), want paid", v, ok)
+	}
+
+	// A ping that was never a refresh decision sends no attribute at all (absent, not an empty
+	// string on the wire).
+	logger3 := &capturingLogger{}
+	hasher3, _ := acevents.NewHasher(make([]byte, 32), "k1")
+	producer3, _ := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	em3, err := acevents.New(logger3, hasher3, producer3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em3.Close)
+	var s3 eventsKeepAliveSink
+	s3.em.Store(em3)
+	s3.KeepAlivePing(components.KeepAliveReport{Tenant: "acme", Session: "s1", Pings: 1, Status: 200})
+	recs3 := logger3.all()
+	if len(recs3) != 1 {
+		t.Fatalf("got %d records, want 1", len(recs3))
+	}
+	if _, ok := recordAttr(recs3[0], "cg.ping.summary_refresh"); ok {
+		t.Error("cg.ping.summary_refresh present on a ping that was never a refresh decision")
+	}
+}
+
 func TestEventsKeepAliveSinkForwardsToEmitterOnceWired(t *testing.T) {
 	em, logger := newTestEmitter(t)
 	var s eventsKeepAliveSink

@@ -1,16 +1,22 @@
 package cgevents_test
 
 import (
+	"context"
 	"regexp"
+	"strings"
 	"testing"
 
+	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
+	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/keepalive"
+	"github.com/rossoctl/context-guru/schema"
+	"github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/tooldefer"
 )
 
@@ -39,6 +45,48 @@ func TestKASkipReasonValuesIsCompleteAndShaped(t *testing.T) {
 			t.Errorf("KASkipReasonValues has %q more than once", v)
 		}
 		seen[v] = true
+	}
+}
+
+// TestKAStrategyValuesIsCompleteAndShaped is TestKASkipReasonValuesIsCompleteAndShaped's own
+// pattern, for the other enum FillKeeperFacts fills (context-guru#1909): every
+// config.StrategyNames() entry must have a reformatted value in KAStrategyValues, and every
+// value in the list -- the reformatted strategy names and "manual" -- must match the enum-value
+// shape (a config strategy name is written with digits and hyphens, which that shape rejects
+// outright). The reverse transform below (strip "strategy_", "_" back to "-") is independent of
+// cgevents' own kaStrategyEnumValue, a second check that the two sides agree, not a call into it
+// (this is a black-box _test package; the function is unexported).
+func TestKAStrategyValuesIsCompleteAndShaped(t *testing.T) {
+	names := config.StrategyNames()
+	if len(cgevents.KAStrategyValues) != len(names)+1 {
+		t.Fatalf("KAStrategyValues has %d values, want %d (one per config.StrategyNames() entry, plus \"manual\")",
+			len(cgevents.KAStrategyValues), len(names)+1)
+	}
+	wantName := map[string]bool{}
+	for _, n := range names {
+		wantName[n] = true
+	}
+	seen := map[string]bool{}
+	sawManual := false
+	for _, v := range cgevents.KAStrategyValues {
+		if !enumValuePattern.MatchString(v) {
+			t.Errorf("KAStrategyValues has %q, which does not match the enum-value shape %s", v, enumValuePattern)
+		}
+		if seen[v] {
+			t.Errorf("KAStrategyValues has %q more than once", v)
+		}
+		seen[v] = true
+		if v == "manual" {
+			sawManual = true
+			continue
+		}
+		raw := strings.ReplaceAll(strings.TrimPrefix(v, "strategy_"), "_", "-")
+		if !wantName[raw] {
+			t.Errorf("KAStrategyValues has %q, which does not reverse to a config.StrategyNames() entry (got %q)", v, raw)
+		}
+	}
+	if !sawManual {
+		t.Error(`KAStrategyValues is missing "manual", the one literal value this engine itself produces for a user-pressed ping`)
 	}
 }
 
@@ -375,5 +423,152 @@ func TestNamesDeclaresTheCallReasons(t *testing.T) {
 		if v == events.ReasonKeepAlive {
 			t.Errorf("call.reason declares the built-in %q", v)
 		}
+	}
+}
+
+func intp(n int) *int { return &n }
+
+// TestSummaryFactsForNilWhenSummarizerDidNotRun: the component is absent from cg.components
+// entirely, so cg.summary.* must not apply (context-guru#1910).
+func TestSummaryFactsForNilWhenSummarizerDidNotRun(t *testing.T) {
+	comps := []components.Report{{Component: "extract_llm"}}
+	if sf := cgevents.SummaryFactsFor(comps); sf != nil {
+		t.Errorf("SummaryFactsFor = %+v, want nil: the summarizer did not run this request", sf)
+	}
+}
+
+// TestSummaryFactsForNilWhenGateNeverEvaluated: the component ran (it is in cg.components) but
+// never reached its own size gate this turn (a reuse, or a decline before the gate) -- GateBasis
+// stays "", and GateBasis/GateTokens are required whenever cg.summary.* is present at all, so the
+// whole group must be absent rather than filled with zeros.
+func TestSummaryFactsForNilWhenGateNeverEvaluated(t *testing.T) {
+	comps := []components.Report{{Component: "cache_aware_summarizer", Skipped: true}}
+	if sf := cgevents.SummaryFactsFor(comps); sf != nil {
+		t.Errorf("SummaryFactsFor = %+v, want nil: the gate was never evaluated this turn", sf)
+	}
+}
+
+// TestSummaryFactsForFillsGateBasisAndTokens covers cg.summary.gate_basis/.gate_tokens.
+func TestSummaryFactsForFillsGateBasisAndTokens(t *testing.T) {
+	comps := []components.Report{{
+		Component: "cache_aware_summarizer", SummaryGateBasis: "thread", SummaryGateTokens: 123456,
+	}}
+	sf := cgevents.SummaryFactsFor(comps)
+	if sf == nil {
+		t.Fatal("SummaryFactsFor returned nil, want a real SummaryFacts")
+	}
+	if sf.GateBasis != "thread" || sf.GateTokens != 123456 {
+		t.Errorf("GateBasis=%q GateTokens=%d, want thread/123456", sf.GateBasis, sf.GateTokens)
+	}
+	if sf.ReserveWritten != nil || sf.ReserveUsed != nil || sf.ReserveAgeS != nil {
+		t.Errorf("reserve fields = %+v, want all nil: no reserve applies", sf)
+	}
+}
+
+// TestSummaryFactsForFillsReserveWritten covers cg.summary.reserve_written.
+func TestSummaryFactsForFillsReserveWritten(t *testing.T) {
+	comps := []components.Report{{
+		Component: "cache_aware_summarizer", SummaryGateBasis: "thread", SummaryGateTokens: 1000,
+		SummaryReserveWritten: intp(250),
+	}}
+	sf := cgevents.SummaryFactsFor(comps)
+	if sf == nil || sf.ReserveWritten == nil || *sf.ReserveWritten != 250 {
+		t.Errorf("SummaryFactsFor = %+v, want ReserveWritten=250", sf)
+	}
+}
+
+// TestSummaryFactsForFillsReserveUsed covers cg.summary.reserve_used.
+func TestSummaryFactsForFillsReserveUsed(t *testing.T) {
+	comps := []components.Report{{
+		Component: "cache_aware_summarizer", SummaryGateBasis: "thread", SummaryGateTokens: 1000,
+		SummaryReserveWritten: intp(250), SummaryReserveUsed: intp(250),
+	}}
+	sf := cgevents.SummaryFactsFor(comps)
+	if sf == nil || sf.ReserveUsed == nil || *sf.ReserveUsed != 250 {
+		t.Errorf("SummaryFactsFor = %+v, want ReserveUsed=250", sf)
+	}
+}
+
+// TestSummaryFactsForFillsReserveAgeS covers cg.summary.reserve_age_s.
+func TestSummaryFactsForFillsReserveAgeS(t *testing.T) {
+	comps := []components.Report{{
+		Component: "cache_aware_summarizer", SummaryGateBasis: "thread", SummaryGateTokens: 1000,
+		SummaryReserveWritten: intp(250), SummaryReserveAgeS: intp(42),
+	}}
+	sf := cgevents.SummaryFactsFor(comps)
+	if sf == nil || sf.ReserveAgeS == nil || *sf.ReserveAgeS != 42 {
+		t.Errorf("SummaryFactsFor = %+v, want ReserveAgeS=42", sf)
+	}
+}
+
+func cgeMsg(role bschemas.ChatMessageRole, text string) bschemas.ChatMessage {
+	m := bschemas.ChatMessage{Role: role}
+	schema.SetMessageText(&m, text)
+	return m
+}
+
+// TestSummaryFactsForEndToEndOnAColdGraduateTurn is the round-1 review's missing seam: a real
+// cold turn through cache_aware_summarizer.Offload that graduates a pre_expiry reserve, then
+// cgevents.SummaryFactsFor on the SAME Report it produced. Round 1 found that SummaryReserveUsed
+// (booked only on this exact turn) was always paired with SummaryGateBasis == "" -- because the
+// gate booking sat AFTER the tryReuse call that returns early on this turn -- so
+// SummaryFactsFor dropped the whole group on the one turn reserve_used could ever appear on. The
+// fix moved the gate booking above tryReuse; this test exercises the real path end to end rather
+// than a synthetic Report, so a future regression on this seam fails here.
+func TestSummaryFactsForEndToEndOnAColdGraduateTurn(t *testing.T) {
+	comp, err := components.New("cache_aware_summarizer",
+		[]byte("keep_last_turns: 1\nmin_tokens: 10\ninstruction_role: user\n"+
+			"trigger:\n  min_request_frac: 0\n  cache_state: pre_expiry\n"))
+	if err != nil {
+		t.Fatalf("components.New: %v", err)
+	}
+	s, ok := comp.(*offload.CacheAwareSummarizer)
+	if !ok {
+		t.Fatalf("got %T, want *offload.CacheAwareSummarizer", comp)
+	}
+
+	st := store.NewMemory(store.Options{MaxEntries: 400})
+	session := "cge-e2e-cold"
+	msgs := []bschemas.ChatMessage{
+		cgeMsg(bschemas.ChatMessageRoleUser, "start the task"),     // head (keepFirst: 1)
+		cgeMsg(bschemas.ChatMessageRoleAssistant, "working on it"), // covered
+		cgeMsg(bschemas.ChatMessageRoleUser, "continue"),           // covered
+		cgeMsg(bschemas.ChatMessageRoleAssistant, "done for now"),  // kept (keepLast: 1)
+	}
+	covered := msgs[1:3]
+	summaryText := "<summary>explored the handler, 3 tests fail.</summary>"
+	// Seed a reserve directly (SeedReservedCheckpointForTest's own purpose: a session with "a
+	// pre_expiry reserve with a tail of known size" without driving a real model call through
+	// Offload) rather than commissioning one, so this test needs no fake model.
+	offload.SeedReservedCheckpointForTest(session, st, covered, summaryText)
+
+	ctx := &components.Ctx{
+		Ctx: context.Background(), Session: session, Store: st, MaxCachedIdx: -1,
+		ColdCache: true, // phase: Cold, which graduates a pre_expiry reserve
+	}
+	req := &bschemas.BifrostChatRequest{Input: append([]bschemas.ChatMessage(nil), msgs...)}
+	// Component is normally stamped by the pipeline that calls Offload, not by the component
+	// itself (comp.Name() names it); this test calls Offload directly, so it stamps the Report
+	// the same way, or SummaryFactsFor's own filter by name would never match it.
+	rep := components.Report{Component: comp.Name()}
+	if _, err := s.Offload(req, &rep, ctx); err != nil {
+		t.Fatalf("Offload must fail open: %v", err)
+	}
+	if len(req.Input) == len(msgs) {
+		t.Fatalf("precondition: the cold turn did not splice the reserve (gates: %v, events: %v)", rep.Gates, rep.Events)
+	}
+
+	sf := cgevents.SummaryFactsFor([]components.Report{rep})
+	if sf == nil {
+		t.Fatalf("SummaryFactsFor = nil, want a real SummaryFacts (Report: %+v)", rep)
+	}
+	if sf.GateBasis != "thread" {
+		t.Errorf("GateBasis = %q, want thread", sf.GateBasis)
+	}
+	if sf.ReserveWritten == nil {
+		t.Error("ReserveWritten is nil, want the reserve's size")
+	}
+	if sf.ReserveUsed == nil {
+		t.Error("ReserveUsed is nil, want the reserve's size: this turn graduated it")
 	}
 }

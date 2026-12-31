@@ -689,6 +689,26 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 		end = trimmed
 	}
 
+	// cg.summary.gate_basis/.gate_tokens (docs/events/events.md §6.9.1, context-guru#1910): the
+	// billed input the size gate (Trigger.Fires, below) reads, and which ruler it reads it on.
+	// Booked HERE, before tryReuse, on every turn that reaches a real span — including one that
+	// reuses or graduates a checkpoint and returns before Trigger.Fires ever runs below — because
+	// a graduating turn is exactly the turn whose SummaryReserveUsed (tryReuse's own reserve
+	// gating) needs this group present: cgevents.SummaryFactsFor drops the whole cg.summary.*
+	// group when GateBasis == "", and gate_basis/gate_tokens are required whenever the group is
+	// present at all (accountant's own emitter has no optional form for them). Only the three
+	// early declines above (wire_groups_stale, summary_span_empty,
+	// summary_span_empty_after_expand_trim) return before this line and book neither — a reuse, a
+	// graduated reserve, side_request and client_compaction (all below) reach this line and DO
+	// book both.
+	//
+	// Fires always reads c.PrevBilledInputThread, the request's OWN thread (see Fires' and
+	// FracResolvable's own doc comments, #1183), never the session's last figure, so basis is
+	// always "thread" today — booked from the same figure Fires itself reads, not a hardcoded
+	// literal, so a future second ruler there would be reflected here too.
+	rep.SummaryGateBasis = "thread"
+	rep.SummaryGateTokens = c.PrevBilledInputThread
+
 	// Computed HERE, before tryReuse, because tryReuse itself now needs it: a checkpoint
 	// commissioned under cache_state: pre_expiry is held IN RESERVE (see sumCheckpoint.Reserved)
 	// until a turn whose phase is Cold or Unknown graduates it — see cacheAwareApplyPhase and the
@@ -709,7 +729,7 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// now withholds a RESERVED checkpoint (one commissioned while the cache was still believed
 	// live) from this splice until phase graduates it — see tryReuse's own comment. `any` mode
 	// never reserves, so this call is exactly as unconditional for it as it always was.
-	out, keys, ok, stale, appliedCall := s.tryReuse(c, msgs, headCount, start, end, phase)
+	out, keys, ok, stale, appliedCall := s.tryReuse(c, rep, msgs, headCount, start, end, phase)
 	if ok {
 		rep.AppliedCall = appliedCall
 		if len(keys) == 0 {
@@ -773,6 +793,7 @@ func (s *CacheAwareSummarizer) Offload(req *bschemas.BifrostChatRequest, rep *co
 	// a candidate worth keeping (fill is there, the component is just waiting for the right cache
 	// phase to spend on it), so it falls through to the resource checks and the keep-alive
 	// registration before declining.
+	// gate_basis/gate_tokens are already booked above, before tryReuse — see that comment for why.
 	sized := s.trigger.Fires(req, c)
 	if !sized {
 		rep.Gate("below_request_trigger")
@@ -1153,7 +1174,12 @@ func cacheAwareApplyPhase(phase components.CachePhase) bool {
 //
 // callID is the checkpoint's sumCheckpoint.CallID when ok: the call whose summary this turn splices
 // (components.Report.AppliedCall).
-func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatMessage, headCount, start, end int, phase components.CachePhase) (out []bschemas.ChatMessage, keys []string, ok, stale bool, callID string) {
+//
+// rep is also where the RESERVE gating below books cg.summary.reserve_written/.reserve_used/
+// .reserve_age_s (components.Report's own field comments, context-guru#1910): written and age are
+// booked whenever a relevant Reserved checkpoint is found, whether or not it graduates this turn;
+// used is booked only on the turn that actually splices it.
+func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, rep *components.Report, msgs []bschemas.ChatMessage, headCount, start, end int, phase components.CachePhase) (out []bschemas.ChatMessage, keys []string, ok, stale bool, callID string) {
 	cp, found := loadCheckpoint(c)
 	if !found || cp.CoveredCount <= 0 || cp.SummaryMsg == "" {
 		return nil, nil, false, false, ""
@@ -1171,6 +1197,17 @@ func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatM
 	// switched to `any` is deliberately ignored (`any` has no reserve concept, so an existing
 	// checkpoint is live the moment it is found, exactly as it always was for that mode).
 	if cp.Reserved && s.trigger.CacheState == components.CacheStatePreExpiry {
+		// age, ok together gate BOTH ReserveWritten and ReserveAgeS, not just the age: a
+		// checkpoint with no commit time (ok false — see reserveAgeS) is one a build before this
+		// change wrote, and its ReserveTokens is an unmeasured zero, not a real size. Reporting 0
+		// there would read as a measured reserve of size 0, which is not what it means; nil is
+		// honest for both fields on the same checkpoint, the same way it already is for age alone.
+		age, ok := cp.reserveAgeS(time.Now())
+		if ok {
+			written := cp.ReserveTokens
+			rep.SummaryReserveWritten = &written
+			rep.SummaryReserveAgeS = &age
+		}
 		if !cacheAwareApplyPhase(phase) {
 			// Still waiting for a cold (or untracked) return. NOT reported as stale: staleness
 			// is a question about whether an ALREADY-LIVE checkpoint needs refreshing, which
@@ -1191,6 +1228,10 @@ func (s *CacheAwareSummarizer) tryReuse(c *components.Ctx, msgs []bschemas.ChatM
 			if b, err := json.Marshal(covered); err == nil {
 				c.Store.Put(cp.Key, b)
 			}
+		}
+		if ok {
+			used := cp.ReserveTokens
+			rep.SummaryReserveUsed = &used
 		}
 		spliced := s.splice(msgs, headCount, boundary, cp.SummaryMsg)
 		if cp.Key != "" {

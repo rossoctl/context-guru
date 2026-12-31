@@ -98,7 +98,13 @@ SELECT
     r.cg_defer_client_search_disabled, r.cg_defer_probe,
     r.cg_split_stable_tokens, r.cg_split_tail_hash,
     r.cg_summary_gate_basis, r.cg_summary_gate_tokens, r.cg_summary_reserve_written,
-    r.cg_summary_reserve_used, r.cg_summary_reserve_age_s, r.cg_summary_refresh,
+    r.cg_summary_reserve_used, r.cg_summary_reserve_age_s,
+    -- cg_summary_refresh moved to the ping (context-guru #1910 follow-up; accountant#261): the
+    -- decision belongs to one keep-alive ping, not the request that opened its window. This
+    -- column stays here, unchanged, only so a row from before the move keeps its old value. A
+    -- row written after the move never fills it; read `pings.cg_ping_summary_refresh` instead
+    -- (ping_events's own new column, already included there via `p.* EXCEPT (hash_key_id)`).
+    r.cg_summary_refresh,
     r.cg_ka_wait_cause, r.cg_ka_wait_timeout_ms, r.cg_ka_wake_due_ms, r.cg_ka_open_background,
     r.cg_ka_open_teammate, r.cg_ka_strategy, r.cg_ka_granted_ttl_s, r.cg_ka_planned_pings,
     r.cg_ka_planned_offsets_ms, r.cg_ka_held, r.cg_ka_skip_reason,
