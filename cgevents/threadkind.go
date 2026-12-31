@@ -24,11 +24,21 @@ const (
 	ThreadKindPrefix = "prefix"
 )
 
-// ThreadKindValues is ExtraThreadKind's enum value list, in the order ThreadKindExtra declares
-// them. A host that builds its own events.Names.Enums (none does for an extra, since WithExtra
-// carries its own Enum type, but a host's own documentation or test may still want the list) uses
-// this slice rather than repeating the 3 literals.
-var ThreadKindValues = []string{ThreadKindMain, ThreadKindAgent, ThreadKindPrefix}
+// threadKindValues is ExtraThreadKind's enum value list, in the order ThreadKindExtra declares
+// them. Unexported: a package outside cgevents must not mutate this engine's own enum list at
+// run time. Call ThreadKindValues() for a copy.
+var threadKindValues = []string{ThreadKindMain, ThreadKindAgent, ThreadKindPrefix}
+
+// ThreadKindValues returns a copy of ExtraThreadKind's enum value list, in the order
+// ThreadKindExtra declares them. A host that builds its own events.Names.Enums (none does for an
+// extra, since WithExtra carries its own Enum type, but a host's own documentation or test may
+// still want the list) uses this function rather than repeating the 3 literals. The copy means a
+// caller cannot change this engine's own enum list by mutating the returned slice.
+func ThreadKindValues() []string {
+	out := make([]string, len(threadKindValues))
+	copy(out, threadKindValues)
+	return out
+}
 
 // ThreadKindExtra is the events.Option that declares ExtraThreadKind as an Enum of
 // ThreadKindValues (events.WithExtra, docs/events/events.md §6.12). Both hosts that emit this
@@ -36,7 +46,7 @@ var ThreadKindValues = []string{ThreadKindMain, ThreadKindAgent, ThreadKindPrefi
 // own proxyapp/eventsexport.Start, and Cortex's own equivalent -- so the extra's key and type have
 // one home and cannot drift between the two hosts' own declarations.
 func ThreadKindExtra() events.Option {
-	return events.WithExtra(ExtraThreadKind, events.Enum(ThreadKindValues...))
+	return events.WithExtra(ExtraThreadKind, events.Enum(threadKindValues...))
 }
 
 // ThreadKind classifies id, A RAW THREAD ID THIS ENGINE'S OWN thread PACKAGE PRODUCED (thread.
@@ -78,4 +88,14 @@ func ThreadKind(id string) string {
 	default:
 		return ""
 	}
+}
+
+// ThreadKindExtraValue builds the single-key Extra map a host sets on an event it has already
+// built, from id (the same raw thread id this engine's own thread package produced, as ThreadKind
+// itself takes). This is the one shape each of the 4 call sites in proxy/eventsemit.go,
+// proxy/accountant_wire.go and proxyapp/eventskeepalive.go needs
+// (map[string]any{ExtraThreadKind: ThreadKind(id)}), so the literal has one home and the 4 sites
+// cannot drift from each other.
+func ThreadKindExtraValue(id string) map[string]any {
+	return map[string]any{ExtraThreadKind: ThreadKind(id)}
 }

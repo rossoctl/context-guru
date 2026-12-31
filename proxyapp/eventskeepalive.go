@@ -44,7 +44,7 @@ func (s *eventsKeepAliveSink) KeepAlivePing(r components.KeepAliveReport) {
 	// x.thread_kind (context-guru#1916): accrec cannot set this itself (accrec.CallEvent's own
 	// doc comment on the import cycle applies here too), so the caller sets it, from the SAME raw
 	// r.Thread id BuildPing already gave Ping.ThreadID.
-	p.Extra = map[string]any{cgevents.ExtraThreadKind: cgevents.ThreadKind(r.Thread)}
+	p.Extra = cgevents.ThreadKindExtraValue(r.Thread)
 	em.Ping(p)
 }
 

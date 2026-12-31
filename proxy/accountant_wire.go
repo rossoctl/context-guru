@@ -349,7 +349,7 @@ func (c *capture) withCallRecordHook(ctx context.Context) context.Context {
 			// x.thread_kind (context-guru#1916): accrec cannot set this itself (CallEvent's own
 			// doc comment explains the import cycle), so the caller sets it here, from the SAME
 			// id LateCall already gave ev.Thread.ID.
-			ev.Extra = map[string]any{cgevents.ExtraThreadKind: cgevents.ThreadKind(ev.Thread.ID)}
+			ev.Extra = cgevents.ThreadKindExtraValue(ev.Thread.ID)
 			em.Call(ev)
 		}
 	}, components.CallBooking{Event: true})

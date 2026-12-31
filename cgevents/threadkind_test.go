@@ -35,18 +35,30 @@ func TestThreadKind(t *testing.T) {
 	}
 }
 
-// TestThreadKindValuesIsThe3Kinds checks ThreadKindValues holds exactly the 3 values ThreadKind
+// TestThreadKindValuesIsThe3Kinds checks ThreadKindValues() holds exactly the 3 values ThreadKind
 // can return for a recognized id, in the order ThreadKindExtra declares its Enum -- so a drift
 // between the two (a 4th value added to one but not the other) fails here, not in production.
 func TestThreadKindValuesIsThe3Kinds(t *testing.T) {
 	want := []string{cgevents.ThreadKindMain, cgevents.ThreadKindAgent, cgevents.ThreadKindPrefix}
-	if len(cgevents.ThreadKindValues) != len(want) {
-		t.Fatalf("ThreadKindValues = %v, want %v", cgevents.ThreadKindValues, want)
+	got := cgevents.ThreadKindValues()
+	if len(got) != len(want) {
+		t.Fatalf("ThreadKindValues() = %v, want %v", got, want)
 	}
 	for i, v := range want {
-		if cgevents.ThreadKindValues[i] != v {
-			t.Errorf("ThreadKindValues[%d] = %q, want %q", i, cgevents.ThreadKindValues[i], v)
+		if got[i] != v {
+			t.Errorf("ThreadKindValues()[%d] = %q, want %q", i, got[i], v)
 		}
+	}
+}
+
+// TestThreadKindValuesReturnsACopy checks a caller cannot mutate this engine's own enum list by
+// changing the slice ThreadKindValues() returns.
+func TestThreadKindValuesReturnsACopy(t *testing.T) {
+	got := cgevents.ThreadKindValues()
+	got[0] = "mutated"
+	again := cgevents.ThreadKindValues()
+	if again[0] != cgevents.ThreadKindMain {
+		t.Fatalf("ThreadKindValues()[0] = %q after a caller mutated an earlier copy, want %q", again[0], cgevents.ThreadKindMain)
 	}
 }
 

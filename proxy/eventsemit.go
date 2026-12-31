@@ -201,7 +201,7 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		// x.thread_kind (context-guru#1916): threadID already carries "main" or this engine's own
 		// "a:"/"p:" shape (accrec.ThreadID's own translation, a few lines up), so cgevents.ThreadKind
 		// reads it directly.
-		Extra: map[string]any{cgevents.ExtraThreadKind: cgevents.ThreadKind(threadID)},
+		Extra: cgevents.ThreadKindExtraValue(threadID),
 	}
 	if usageOK {
 		req.Usage, req.UsagePresent = usage.accrec().Accountant(), true
@@ -256,7 +256,7 @@ func sendRunCalls(em *events.Emitter, tr apply.Trace, tenant, project string, at
 		}) {
 			// x.thread_kind (context-guru#1916): see accrec.CallEvent's own doc comment for why
 			// accrec cannot set this itself. call.Thread.ID is the SAME id accrec.threadOf gave it.
-			call.Extra = map[string]any{cgevents.ExtraThreadKind: cgevents.ThreadKind(call.Thread.ID)}
+			call.Extra = cgevents.ThreadKindExtraValue(call.Thread.ID)
 			em.Call(call)
 		}
 	})
