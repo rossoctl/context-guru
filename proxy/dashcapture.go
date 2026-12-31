@@ -26,7 +26,6 @@ import (
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/predictive"
 	"github.com/rossoctl/context-guru/reqfacts"
-	"github.com/rossoctl/context-guru/session"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/tooldefer"
 	"github.com/rossoctl/context-guru/waitcause"
@@ -873,7 +872,7 @@ func (c *capture) finish(usage Usage, usageOK bool, captureContent bool, content
 		}
 		// The person's id, raw, for the writer to hash. Read here, on the writer goroutine.
 		res.Fanout, res.SpawnType = spawn.N, spawn.Type
-		res.UserKey = session.UserKey(c.agent.UserID(waitBody))
+		res.UserKey = accrec.RawUserKey(c.agent, waitBody)
 		return res
 	}
 	e.CGLatencyMs, e.UpstreamMs = c.cgMs, c.upstream

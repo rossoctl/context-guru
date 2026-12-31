@@ -280,3 +280,22 @@ is absent, never a guess. No message text, tool output or free string; only one 
 labels above. To turn it off, turn off the dashboard-on path's own attribution, or turn off the
 events stream (`events.enabled: false`). Enum values chosen by David Boaz on #1912 (2026-12-30).
 Decided by: David Boaz, rossoctl/context-guru#1922 (2026-12-30).
+
+The `user_hash` fill (rossoctl/context-guru#1908, owner decision "option 2"): a further behavior
+change — a new identity fact now leaves the machine, where before this fix it never did. `user_hash`
+(§5/§6.2) is a keyed one-way hash (`id_hash("user", ...)`, the accountant module's own hashing, never
+this repo's) of the PERSON a request names, on all three of `accountant.request`, `accountant.ping`
+and `accountant.call`. The raw value is `session.UserKey` of the client's own `metadata.user_id`
+(`agent.Client.UserID`, wrapped once as `accrec.RawUserKey` so every call site shares it): the account
+id when the client states one (`a:<uuid>`), **else the device id (`d:<id>`)**, else the older flat
+form's account part (`l:...`), else absent. The accountant spec (rossoctl/accountant#260, merged)
+names this order; the device-id fallback is there because real (API-key-billed) Claude Code
+traffic sends an empty `account_uuid`, so an account-only rule would leave `user_hash` absent on
+almost every request (the issue's own finding: 0 of 8,476+ rows in a 24 h window carried it). The
+device-id fallback's own cost: one person on two machines now counts as two `user_hash` values,
+not one. The raw key never leaves memory; the accountant module hashes it before any record is
+built. To turn it off, turn off the events stream (`events.enabled: false`) — there is no
+narrower switch, the same as every other identity field this row already lists. The rule choice
+(option 2, over the spec's earlier account-only reading) is recorded at
+https://github.com/rossoctl/context-guru/issues/1908#issuecomment-8227199583. Decided by: David
+Boaz, rossoctl/context-guru#1920 (2026-12-31).

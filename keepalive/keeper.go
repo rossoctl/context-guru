@@ -13,6 +13,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
@@ -126,8 +127,13 @@ type kaEntry struct {
 	model, route, preset string
 	// identity is the client the host named for the request (Record.Identity).
 	identity agent.Client
-	pol      Policy
-	pings    int
+	// userKey is the raw person key of the request that established this entry (accrec.RawUserKey
+	// of identity and the request's own body, read once at Record time, before body is masked into
+	// the stored copy). "" when the body names no person (context-guru#1908). Small and derived, so
+	// it is kept in the clear like tenant and client, not masked like body.
+	userKey string
+	pol     Policy
+	pings   int
 	// turn is how many requests this session sent BEFORE the one that established this entry.
 	// 0 means the session's first request, which the gate skips.
 	turn int
@@ -1147,7 +1153,7 @@ func (k *Keeper) Record(r Record) {
 		st:       r.Store,
 		emitter:  emitter,
 		provider: provider, model: model, route: route, preset: r.Preset,
-		identity: r.Identity, pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
+		identity: r.Identity, userKey: accrec.RawUserKey(r.Identity, body), pol: pol, ttl1h: ttl1h, prefix: prefix, turnRead: u.CacheRead, stopReason: u.StopReason,
 		wait:         wait,
 		recordedReal: time.Now(),
 		toolUseNames: r.ToolUseNames, usageOK: usageOK, terminal: terminalFor(k.o.TerminalTools, r.ToolUseIncomplete), endsAtText: provider != bschemas.OpenAI && endsAtTextTurn(body),
@@ -1736,7 +1742,7 @@ func refusalOf(e *kaEntry, ping int, reason string, now time.Time) pingRefusal {
 	return pingRefusal{emitter: e.emitter, report: components.KeepAliveReport{
 		Tenant: e.tenant, Session: e.session, Thread: e.thread, Model: e.model, Provider: string(e.provider),
 		Route: e.route, Pings: ping, TS: now.UnixMilli(), Preset: e.preset, Agent: e.agentLabel(), Strategy: e.tag,
-		Window: e.gapStart, RefuseReason: reason,
+		Window: e.gapStart, RefuseReason: reason, UserKey: e.userKey,
 	}}
 }
 
@@ -2116,7 +2122,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 	// and the race detector is right to insist.
 	k.mu.Lock()
 	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agentLabel()
-	appliedStrategy, endpoint, prefix := e.tag, e.endpoint, e.prefix
+	appliedStrategy, endpoint, prefix, userKey := e.tag, e.endpoint, e.prefix, e.userKey
 	k.mu.Unlock()
 	// A ping is not agent traffic, so it gets no cache-miss attribution and never touches
 	// the session-recency map: doing so would re-date the session and make the NEXT real
@@ -2172,6 +2178,7 @@ func (k *Keeper) record1(j pingJob, u Usage, status int, ms float64, startedAt t
 			// — tagged on the ping's own row, never on the real request it later rescues, since
 			// only the ping's policy resolution ever consults the strategy list.
 			Strategy:   appliedStrategy,
+			UserKey:    userKey,
 			FreshInput: u.FreshInput, CacheWrite1h: u.CacheWrite1h,
 			// What the ping actually asked for, so the row says it rather than reading as a
 			// request with no output budget. The audit trail is the reason these rows exist; a
@@ -2199,7 +2206,7 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 	e := j.e
 	k.mu.Lock()
 	model, provider, route, preset, agent := e.model, e.provider, e.route, e.preset, e.agentLabel()
-	appliedStrategy, cost, currency := e.tag, e.pingUSD, e.pingCurrency
+	appliedStrategy, cost, currency, userKey := e.tag, e.pingUSD, e.pingCurrency, e.userKey
 	e.spent += cost
 	k.mu.Unlock()
 	k.addSpent(cost)
@@ -2211,6 +2218,7 @@ func (k *Keeper) recordTimedOut(j pingJob, ms float64) {
 			Tenant: j.tenant, Session: j.session, Thread: j.thread, Model: model, Provider: string(provider),
 			Route: route, Pings: j.ping, CostUSD: cost, Currency: currency, DurationMs: ms,
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset, Strategy: appliedStrategy,
+			UserKey:   userKey,
 			MaxTokens: pingOutputBudget(route) + j.vary%pingVary,
 			Window:    j.gapStart,
 			TimedOut:  true,
