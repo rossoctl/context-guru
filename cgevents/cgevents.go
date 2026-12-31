@@ -22,6 +22,7 @@ import (
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/tooldefer"
 )
@@ -91,14 +92,41 @@ var DeferClientSearchDisabledValues = []string{tooldefer.ReasonUnknownDescriptio
 // through this field's current source.
 var DeferProbeValues = []string{"fail", "unknown", "pass"}
 
-// KAStrategyValues is Names.Enums["cg.ka.strategy"] (accountant/events §6.9.3). The value is a
-// free-form manager-strategy or campaign tag an operator names in their own config
-// (keepalive.Resolve's own doc comment), genuinely open-ended -- there is no closed set to
-// enumerate. "manual" is the one literal value this engine itself ever produces, for a
-// user-pressed ping (components.KeepAliveReport.Strategy's own doc comment); every operator-named
-// strategy or campaign reads as "other" until a host-specific follow-up adds its own real names
-// here, which is the correct outcome for a name this package cannot know in advance.
-var KAStrategyValues = []string{"manual"}
+// kaStrategyEnumValue reformats a config strategy name (config.StrategyNames(), already
+// canonicalized by the caller) to cg.ka.strategy's enum-value shape (docs/events/events.md
+// §6.12.4, `^[a-z][a-z0-9_]{0,31}$`): a strategy name is written with digits and hyphens
+// ("1-ping", "30-min-ping"), which that shape rejects outright (no hyphen, no leading digit), the
+// same reason kaSkipReasonNorm exists for keepalive's own Reason* consts. The "strategy_" prefix
+// is unconditional, not just a leading-digit escape, so every value in KAStrategyValues reads
+// alike and "strategy_auto" can never collide with a different field's own bare "auto" -- this
+// package's "manual" literal is the one value kept bare, because it does not come from this
+// table at all (components.KeepAliveReport.Strategy's own doc comment, a user-pressed ping, not
+// a config name). name == "" (CanonicalStrategy's own pass-through for an unknown name) returns
+// "", which the caller must treat as "no value", not a fourth real strategy.
+func kaStrategyEnumValue(name string) string {
+	if name == "" {
+		return ""
+	}
+	return "strategy_" + strings.NewReplacer("-", "_").Replace(name)
+}
+
+// KAStrategyValues is Names.Enums["cg.ka.strategy"] (accountant/events §6.9.3): every engine
+// config strategy name (config.StrategyNames(), the FillKeeperFacts fallback added for
+// context-guru#1909), reformatted by kaStrategyEnumValue, plus "manual", the one literal value
+// this engine itself ever produces for a user-pressed ping (components.KeepAliveReport.Strategy's
+// own doc comment). It is NOT a complete allowlist of every value FillKeeperFacts can produce: a
+// manager strategy or campaign id (entry.Tag, an operator-named, genuinely open-ended tag --
+// keepalive.Resolve's own doc comment) still reads as "other" until a host-specific follow-up
+// adds its own real names here, which is the correct outcome for a name this package cannot know
+// in advance.
+var KAStrategyValues = func() []string {
+	names := config.StrategyNames()
+	out := make([]string, 0, len(names)+1)
+	for _, n := range names {
+		out = append(out, kaStrategyEnumValue(n))
+	}
+	return append(out, "manual")
+}()
 
 // sortedValues gives m's values in a stable order, for a deterministic Names.Enums list.
 func sortedValues(m map[string]string) []string {
@@ -133,6 +161,25 @@ func sortedValues(m map[string]string) []string {
 // capture.noteCGPanic to correct the already-built c.cg after the fact.
 func Applied(observe bool, trace apply.Trace) bool {
 	return !observe && !trace.Bypassed && !trace.Declined && !trace.Panicked
+}
+
+// SetContextWindow fills route.ContextWindow and route.ContextWindowExact (model.context_window
+// and model.context_window_exact, accountant/events §6.3) from the window a host resolved for
+// this request. window 0 means unknown (compactionpoint.Limits' own "Window... 0 = unknown" and
+// apply.Opts.Window share this convention): both fields stay nil, the absent case (E4), rather
+// than a fabricated 0/false.
+//
+// This mirrors Cortex's own routeHostFields (core/plugins/inferenceparser/events_emit.go), which
+// takes the same "window > 0" gate on its own accounting.RequestWindowOf result before filling the
+// two fields. It is plain ints/bools, not a context-guru or compactionpoint type, so a host that
+// does not embed this engine (Cortex, once it switches to calling this function) can pass its own
+// resolved window straight through.
+func SetContextWindow(route *events.RouteFacts, window int, exact bool) {
+	if window <= 0 {
+		return
+	}
+	w, e := window, exact
+	route.ContextWindow, route.ContextWindowExact = &w, &e
 }
 
 // FallbackReason answers cg.fallback_reason (accountant/events §6.9.1) for a request where

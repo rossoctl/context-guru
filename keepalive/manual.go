@@ -118,7 +118,7 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 		thread: e.thread, st: e.st, emitter: e.emitter, touchAlias: e.touchAlias,
 		// The gap this press serves began at the last real request; a press never moves it.
 		gapStart: e.gapStart}
-	endpoint, prefix, agent, preset := e.endpoint, e.prefix, e.agentLabel(), e.preset
+	endpoint, prefix, agent, preset, userKey := e.endpoint, e.prefix, e.agentLabel(), e.preset, e.userKey
 	k.mu.Unlock()
 	defer zero(raw)
 
@@ -197,7 +197,7 @@ func (k *Keeper) PingNow(r ManualRequest) (ManualResult, error) {
 			Provider: string(job.provider), Route: job.route, CacheRead: u.CacheRead,
 			CacheWrite: u.CacheWrite, Output: u.Output, CostUSD: res.CostUSD, Currency: res.Currency, Status: resp.Status,
 			DurationMs: float64(k.now().Sub(start).Microseconds()) / 1000.0, TS: k.now().UnixMilli(),
-			Agent: agent, Preset: preset, StopReason: u.StopReason, FreshInput: u.FreshInput,
+			Agent: agent, Preset: preset, StopReason: u.StopReason, FreshInput: u.FreshInput, UserKey: userKey,
 			CacheWrite1h: u.CacheWrite1h, MaxTokens: pingOutputBudget(job.route) + job.vary%pingVary,
 			Manual: true, Strategy: ManualStrategyID,
 			Window: job.gapStart, Header: resp.Header,

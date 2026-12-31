@@ -7,6 +7,7 @@ import (
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
 	"github.com/rossoctl/context-guru/schema"
 )
@@ -147,6 +148,18 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Status: c.status, Failure: c.upFailure,
 		StopReason: stopReason, SSEBuffered: sseBuffered,
 	}, timing)
+	// model.context_window/.context_window_exact (§6.3): the window the library resolved this
+	// request's apply call with (apply.Trace.Limits, the same figure accBegin's own Window arg
+	// above reads through Limits.ForAccountant()). cgevents.SetContextWindow leaves both fields
+	// absent when the window is unknown (0), matching Cortex's own gate in routeHostFields.
+	cgevents.SetContextWindow(&host.Route, c.trace.Limits.Window, c.trace.Limits.WindowExact)
+	// time.tz_offset_min: the same rule and the same start time as the dashboard's strategy meta
+	// (dashcapture.go fillStrategyMeta), so the two never disagree (context-guru#1911).
+	host.Timing.TZOffsetMin = accrec.TZOffsetMin(c.start, !c.hosted)
+	// user_hash (section 6.2, context-guru#1908): the raw key is accrec.RawUserKey (session.UserKey of
+	// c.agent.UserID(c.accClient), the SAME rule dashcapture.go own dashboard path already used,
+	// now the one implementation). The accountant module hashes it; it is never sent raw.
+	host.Identity.UserHash = accrec.RawUserKey(c.agent, c.accClient)
 	// cache.host_phase (§6.8 H field, context-guru#1912): this host's own cold verdict, from
 	// apply's cold decision on c.trace (noteTrace; the same Trace the dashboard and cg.* read),
 	// not re-derived here — apply.HostCachePhase is the one mapping from (cold, known) to the
@@ -168,6 +181,9 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	host.Trigger = c.triggers.Classify(triggerKey, triggerIn)
 	c.triggers.RecordStopReason(triggerKey, stopReason)
 	host.ToolDecls, host.ToolDeclsKnown = accrec.BuildToolDecls(wire, c.accClient, c.accForwardedRaw)
+	// cache.host_miss_reason (§6.8, issue #1912): "" (no attribute sent) on a hit, and whenever the
+	// dashboard is off -- c.accHostMissReason is set only by the dashboard-on path (dashcapture.go).
+	host.Cache.HostMissReason = c.accHostMissReason
 	// cg.* (accountant/events §6.9.1-§6.9.3, package cgevents): c.cg is nil only for a request the
 	// engine never ran on at all (no session identity, or an empty body -- proxy.go's own early
 	// returns before noteCGEngineFacts), the correct "no engine" answer (a nil *CGEngineFacts
@@ -203,6 +219,10 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Forwarded: forwardedBody,
 		ClientBP:  clientBP,
 		ForwardBP: forwardBP,
+		// x.thread_kind (context-guru#1916): threadID already carries "main" or this engine's own
+		// "a:"/"p:" shape (accrec.ThreadID's own translation, a few lines up), so cgevents.ThreadKind
+		// reads it directly.
+		Extra: cgevents.ThreadKindExtraValue(threadID),
 	}
 	if usageOK {
 		req.Usage, req.UsagePresent = usage.accrec().Accountant(), true
@@ -238,7 +258,7 @@ func (c *capture) emitCalls(tr apply.Trace) {
 		return
 	}
 	c.callsSent = true
-	sendRunCalls(c.events, tr, c.tenant, c.project, c.start, c.pricer)
+	sendRunCalls(c.events, tr, c.tenant, c.project, accrec.RawUserKey(c.agent, c.accClient), c.start, c.pricer)
 }
 
 // sendRunCalls sends one accountant.call event for each model call of the run on tr, built by accrec.RunCalls
@@ -247,14 +267,19 @@ func (c *capture) emitCalls(tr apply.Trace) {
 // class. A late call that a run replays was cleared from the store when it was read (takeDeferredUsage), so no
 // call is sent twice. A no-op when the stream is off (em nil) or the run has no session. Fails open: a panic loses
 // the events and nothing else.
-func sendRunCalls(em *events.Emitter, tr apply.Trace, tenant, project string, at time.Time, pricer modelinfo.Pricer) {
+//
+// userKey is the parent request's raw person key (accrec.RawUserKey), "" when the caller has none (context-guru#1908).
+func sendRunCalls(em *events.Emitter, tr apply.Trace, tenant, project, userKey string, at time.Time, pricer modelinfo.Pricer) {
 	if em == nil || tr.Run == nil || tr.Session == "" {
 		return
 	}
 	failOpenAccountant("call events", func() {
 		for _, call := range accrec.RunCalls(tr.Run, accrec.LateCallIn{
-			Session: tr.Session, Tenant: tenant, Project: project, ParentAt: at, Pricer: pricer,
+			Session: tr.Session, Tenant: tenant, Project: project, UserKey: userKey, ParentAt: at, Pricer: pricer,
 		}) {
+			// x.thread_kind (context-guru#1916): see accrec.CallEvent's own doc comment for why
+			// accrec cannot set this itself. call.Thread.ID is the SAME id accrec.threadOf gave it.
+			call.Extra = cgevents.ThreadKindExtraValue(call.Thread.ID)
 			em.Call(call)
 		}
 	})

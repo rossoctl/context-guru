@@ -8,7 +8,7 @@ import (
 
 func TestBuildPingManual(t *testing.T) {
 	p := BuildPing(components.KeepAliveReport{
-		Tenant: "acme", Session: "s1", Thread: "main", Model: "claude-3",
+		Tenant: "acme", UserKey: "d:dev-1", Session: "s1", Thread: "main", Model: "claude-3",
 		CostUSD: 0.01, Currency: "USD", Status: 200, DurationMs: 120, TS: 1_000_000, Manual: true,
 	})
 	if p.Host.Fields.Kind != "manual" {
@@ -25,6 +25,11 @@ func TestBuildPingManual(t *testing.T) {
 	}
 	if p.Host.Identity.TenantHash != "acme" {
 		t.Errorf("TenantHash = %q, want acme (raw; the events module hashes it)", p.Host.Identity.TenantHash)
+	}
+	// context-guru#1908: the ping's identity carries the entry's raw user key too, from the same
+	// request that established the entry (kaEntry.userKey).
+	if p.Host.Identity.UserHash != "d:dev-1" {
+		t.Errorf("UserHash = %q, want d:dev-1 (raw)", p.Host.Identity.UserHash)
 	}
 }
 

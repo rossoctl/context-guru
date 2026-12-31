@@ -153,6 +153,13 @@ type Tenancy struct {
 	Manager bool
 	// Preset labels captured rows so the dashboard can compare configurations.
 	Preset string
+	// Strategy is this tenant's `cache.strategy` name, exactly as the document wrote it (an
+	// alias or the canonical name; cgevents.FillKeeperFacts canonicalizes it, so a host never
+	// has to), or "" when the document sets none. KAInput.Strategy reads it: the config-named
+	// strategy ("auto", "1-ping", ...) cg.ka.strategy carries when no manager/campaign tag
+	// applies (context-guru#1909). Resolved the same way Preset already is, so a reloaded
+	// tenant document carries its own current name, never a stale one.
+	Strategy string
 	// Pipe is this tenant's compaction pipeline.
 	Pipe *components.Pipeline
 	// Store holds this tenant's offloaded originals and frozen decisions. Per tenant,
@@ -426,6 +433,8 @@ type BuiltConfig struct {
 	Store  store.Store
 	Mode   components.Mode
 	Preset string
+	// Strategy is the document's `cache.strategy` name, as written. See Tenancy.Strategy.
+	Strategy string
 	// Cache is the document's `cache:` block, resolved. Host-level prompt-cache policy the
 	// pipeline cannot express, because it acts between requests rather than during one.
 	Cache CachePolicy
@@ -720,6 +729,7 @@ func (s *TenantSource) build(t *tenant.Tenant, cfgDoc string) (*Tenancy, error) 
 		return tn, nil
 	}
 	tn.Pipe, tn.Store, tn.Preset, tn.Cache = built.Pipe, built.Store, built.Preset, built.Cache
+	tn.Strategy = built.Strategy
 	s.mu.Lock()
 	d, life := s.disk, s.stateTTL
 	s.mu.Unlock()

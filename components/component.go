@@ -1391,6 +1391,10 @@ type KeepAliveReport struct {
 	// Strategy is the manager-controlled keep-alive strategy id that resolved this ping's
 	// policy, "" when none did (account config or a session override supplied it instead).
 	Agent, Preset, StopReason, Strategy string
+	// UserKey is the raw person key of the request that established this entry (accrec.RawUserKey),
+	// "" when that request's body named no person. A sink hashes it into user_hash, as
+	// accrec.BuildPing does for the accountant.ping event (context-guru#1908).
+	UserKey string
 	// FreshInput and CacheWrite1h are the ping's own usage tiers beyond CacheRead/CacheWrite/
 	// Output, carried for the same reason.
 	FreshInput, CacheWrite1h int64

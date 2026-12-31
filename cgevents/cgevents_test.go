@@ -3,15 +3,18 @@ package cgevents_test
 import (
 	"context"
 	"regexp"
+	"strings"
 	"testing"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
+	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/store"
@@ -43,6 +46,48 @@ func TestKASkipReasonValuesIsCompleteAndShaped(t *testing.T) {
 			t.Errorf("KASkipReasonValues has %q more than once", v)
 		}
 		seen[v] = true
+	}
+}
+
+// TestKAStrategyValuesIsCompleteAndShaped is TestKASkipReasonValuesIsCompleteAndShaped's own
+// pattern, for the other enum FillKeeperFacts fills (context-guru#1909): every
+// config.StrategyNames() entry must have a reformatted value in KAStrategyValues, and every
+// value in the list -- the reformatted strategy names and "manual" -- must match the enum-value
+// shape (a config strategy name is written with digits and hyphens, which that shape rejects
+// outright). The reverse transform below (strip "strategy_", "_" back to "-") is independent of
+// cgevents' own kaStrategyEnumValue, a second check that the two sides agree, not a call into it
+// (this is a black-box _test package; the function is unexported).
+func TestKAStrategyValuesIsCompleteAndShaped(t *testing.T) {
+	names := config.StrategyNames()
+	if len(cgevents.KAStrategyValues) != len(names)+1 {
+		t.Fatalf("KAStrategyValues has %d values, want %d (one per config.StrategyNames() entry, plus \"manual\")",
+			len(cgevents.KAStrategyValues), len(names)+1)
+	}
+	wantName := map[string]bool{}
+	for _, n := range names {
+		wantName[n] = true
+	}
+	seen := map[string]bool{}
+	sawManual := false
+	for _, v := range cgevents.KAStrategyValues {
+		if !enumValuePattern.MatchString(v) {
+			t.Errorf("KAStrategyValues has %q, which does not match the enum-value shape %s", v, enumValuePattern)
+		}
+		if seen[v] {
+			t.Errorf("KAStrategyValues has %q more than once", v)
+		}
+		seen[v] = true
+		if v == "manual" {
+			sawManual = true
+			continue
+		}
+		raw := strings.ReplaceAll(strings.TrimPrefix(v, "strategy_"), "_", "-")
+		if !wantName[raw] {
+			t.Errorf("KAStrategyValues has %q, which does not reverse to a config.StrategyNames() entry (got %q)", v, raw)
+		}
+	}
+	if !sawManual {
+		t.Error(`KAStrategyValues is missing "manual", the one literal value this engine itself produces for a user-pressed ping`)
 	}
 }
 
@@ -298,6 +343,56 @@ func TestApplied(t *testing.T) {
 	}
 }
 
+// TestSetContextWindow covers the three cases model.context_window/.context_window_exact
+// (accountant/events §6.3) must tell apart: a known exact window (the catalogue), a known
+// estimated window (a guess), and an unknown window (0), which must leave both fields absent
+// (nil), matching Cortex's own gate in routeHostFields (window > 0).
+func TestSetContextWindow(t *testing.T) {
+	cases := []struct {
+		name       string
+		window     int
+		exact      bool
+		wantWindow *int
+		wantExact  *bool
+	}{
+		{"known exact window", 200000, true, intPtr(200000), boolPtr(true)},
+		{"known estimated window", 128000, false, intPtr(128000), boolPtr(false)},
+		{"unknown window", 0, false, nil, nil},
+		{"negative window treated as unknown", -1, true, nil, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			route := events.RouteFacts{}
+			cgevents.SetContextWindow(&route, c.window, c.exact)
+			if (route.ContextWindow == nil) != (c.wantWindow == nil) ||
+				(route.ContextWindow != nil && *route.ContextWindow != *c.wantWindow) {
+				t.Errorf("ContextWindow = %v, want %v", derefInt(route.ContextWindow), derefInt(c.wantWindow))
+			}
+			if (route.ContextWindowExact == nil) != (c.wantExact == nil) ||
+				(route.ContextWindowExact != nil && *route.ContextWindowExact != *c.wantExact) {
+				t.Errorf("ContextWindowExact = %v, want %v", derefBool(route.ContextWindowExact), derefBool(c.wantExact))
+			}
+		})
+	}
+}
+
+func intPtr(v int) *int    { return &v }
+func boolPtr(v bool) *bool { return &v }
+
+func derefInt(p *int) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func derefBool(p *bool) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
 // TestFallbackReason pins that this engine's OWN Declined cause reads as "count_changed", not
 // Cortex's "other": see FallbackReason's own doc comment on why there is exactly one real cause
 // of Trace.Declined in this engine's apply.go, unlike Cortex's call site.
@@ -346,7 +441,7 @@ func TestNames(t *testing.T) {
 	if len(names.Presets) == 0 {
 		t.Error("Names().Presets is empty, want the engine's preset registry")
 	}
-	for _, key := range []string{"cg.sweep.warm_gate", "cg.defer.client_search_disabled", "cg.defer.probe", "cg.ka.strategy", "cg.ka.skip_reason"} {
+	for _, key := range []string{"cg.sweep.warm_gate", "cg.defer.client_search_disabled", "cg.defer.probe", "cg.ka.strategy", "cg.ka.skip_reason", "cache.host_miss_reason"} {
 		if len(names.Enums[key]) == 0 {
 			t.Errorf("Names().Enums[%q] is empty", key)
 		}
@@ -378,6 +473,30 @@ func TestNamesDeclaresTheCallReasons(t *testing.T) {
 	for _, v := range got {
 		if v == events.ReasonKeepAlive {
 			t.Errorf("call.reason declares the built-in %q", v)
+		}
+	}
+}
+
+// Issue #1912: cache.host_miss_reason must list exactly the 4 miss labels the proxy may send.
+// "hit" is not a miss, so it is never in this list -- proxy/dashcapture.go sends no attribute at
+// all on a hit.
+func TestNamesDeclaresCacheHostMissReason(t *testing.T) {
+	got := cgevents.Names().Enums["cache.host_miss_reason"]
+	want := []string{cachecause.CacheColdStart, cachecause.CacheTTLExpiry, cachecause.CachePrefixChange, cachecause.CacheUnknown}
+	if len(got) != len(want) {
+		t.Fatalf("cache.host_miss_reason = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("cache.host_miss_reason[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	for _, v := range got {
+		if v == cachecause.CacheHit {
+			t.Errorf("cache.host_miss_reason declares %q, a hit is not a miss", v)
+		}
+		if !enumValuePattern.MatchString(v) {
+			t.Errorf("cache.host_miss_reason value %q does not match the enum shape", v)
 		}
 	}
 }

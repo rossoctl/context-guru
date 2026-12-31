@@ -124,8 +124,13 @@ func BuildPing(r components.KeepAliveReport) events.Ping {
 		// a later rewrite's applied_call names (events.md §6.15.3, rossoctl/accountant#254).
 		CallID: r.CallID,
 		Host: events.PingHostFacts{
-			Identity: events.IdentityFacts{TenantHash: r.Tenant},
+			Identity: events.IdentityFacts{TenantHash: r.Tenant, UserHash: r.UserKey},
 			Fields:   PingFields(r),
 		},
+		// x.thread_kind (context-guru#1916) is NOT set here: see the doc comment on CallEvent
+		// (accrec/callevent.go) for why accrec cannot import cgevents. The caller
+		// (proxyapp/eventskeepalive.go's KeepAlivePing, the one em.Ping(accrec.BuildPing(r)) call
+		// site) sets Extra on the result instead, from the SAME r.Thread id Ping.ThreadID above
+		// is built from.
 	}
 }
