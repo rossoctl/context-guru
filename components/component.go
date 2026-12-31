@@ -1029,6 +1029,27 @@ type Report struct {
 	// Set via Replay(), which also files the descriptive Event, so the count and the histogram
 	// cannot drift apart.
 	Replays int
+	// SummaryGateBasis and SummaryGateTokens carry cg.summary.gate_basis/.gate_tokens
+	// (docs/events/events.md §6.9.1, context-guru#1910): the billed input cache_aware_summarizer's
+	// own size gate (components.Trigger.Fires) reads this turn, and on which ruler
+	// ("thread" | "session"). SummaryGateBasis is "" when the turn never reaches that point at
+	// all — only one of the three early declines (wire_groups_stale, summary_span_empty,
+	// summary_span_empty_after_expand_trim) returns before it. A reuse, a graduated reserve, a
+	// side_request turn and a client_compaction turn all reach it and set these, even though none
+	// of them then runs Trigger.Fires itself. Only cache_aware_summarizer sets these; no other
+	// component has a gate_basis concept.
+	SummaryGateBasis  string
+	SummaryGateTokens int
+	// SummaryReserveWritten, SummaryReserveUsed and SummaryReserveAgeS carry
+	// cg.summary.reserve_written/.reserve_used/.reserve_age_s: the cache_state: pre_expiry reserve
+	// this turn found. Written is the reserve's size whenever one exists (used or not); Used is
+	// set only on the turn that actually splices it (graduates it); AgeS is its age in seconds.
+	// All three are nil when no reserve applies (`any` mode, no checkpoint, a non-reserve
+	// checkpoint) AND when the checkpoint carries no commit time (one a build before this field
+	// existed wrote): a 0 there is an unmeasured placeholder, not a real size or age of 0.
+	SummaryReserveWritten *int
+	SummaryReserveUsed    *int
+	SummaryReserveAgeS    *int
 }
 
 // TokenRates are per-token USD rates for the model a component would call ITSELF, so a
