@@ -147,6 +147,12 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 		Status: c.status, Failure: c.upFailure,
 		StopReason: stopReason, SSEBuffered: sseBuffered,
 	}, timing)
+	// cache.host_phase (§6.8 H field, context-guru#1912): this host's own cold verdict, from
+	// apply's cold decision on c.trace (noteTrace; the same Trace the dashboard and cg.* read),
+	// not re-derived here — apply.HostCachePhase is the one mapping from (cold, known) to the
+	// three strings cache.host_phase accepts. Left at "" (HostMissReason, EstimateHeld) is not
+	// this issue's scope: see context-guru#1912 and the two follow-up PRs it lists.
+	host.Cache.HostPhase = apply.HostCachePhase(c.trace.ColdCache, c.trace.ColdCacheKnown)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
 	host.StructureIn.ToolsTokens, host.StructureIn.SystemTokens, host.StructureIn.MessagesTokens, host.StructureIn.TokensBasis = accrec.BuildTokenCounts(c.accClient)

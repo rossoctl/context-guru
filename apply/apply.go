@@ -257,6 +257,17 @@ type Trace struct {
 	BypassCount  func() (before, attempted int)
 	CacheAware   bool
 	MaxCachedIdx int
+	// ColdCache is apply's own verdict that this session's prompt-cache entry is certainly gone
+	// (components.Ctx.ColdCache, computed by IsCold over the idle clock and the entry's
+	// lifetime). It is meaningful only when ColdCacheKnown is true; see that field, and
+	// HostCachePhase for a host's single-string projection of the pair (#1912).
+	ColdCache bool
+	// ColdCacheKnown says ColdCache above is a real verdict, not just its zero value. It is false
+	// — "cannot tell" — when: the request is not cache-aware, or was bypassed, so the cold check
+	// never ran; the provider's lifetime is only a guaranteed minimum (OpenAI), which can prove
+	// warmth but never coldness; or there is no previous touch on record (a new session, one the
+	// tracker evicted, or the first turn after a proxy restart).
+	ColdCacheKnown bool
 	// Messages is the normalized message count this request carried.
 	Messages int
 	// AttemptedTokens is the token count of the messages age/supersession
@@ -678,6 +689,13 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	cacheAware := resolveCacheAware(o.CacheMode, provider, body)
 	nowMs := o.nowMs()
 	coldCache := false
+	// coldKnown says coldCache above is a real verdict, not just its false zero value. It
+	// becomes true only where the cold check below actually runs AND had a previous touch to
+	// measure from (prevAt > 0): never on a bypassed or non-cache-aware request, never on a
+	// provider whose lifetime is only a guaranteed minimum (OpenAI; lifetimeKind stays
+	// CacheLifetimeMinimum there, so the block below never runs), and never on a new session,
+	// an evicted one, or the first turn after a restart (prevAt == 0). See Trace.ColdCacheKnown.
+	coldKnown := false
 	// -1, not 0: unknown and "zero idle" are different facts, and the compaction gate PERMITS the
 	// first while it must refuse the second. See components.Ctx.IdleMs.
 	idleMs := int64(-1)
@@ -823,6 +841,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 				}
 				ttl = EntryLifetime(facts)
 				coldCache = IsCold(facts, prevAt, nowMs)
+				coldKnown = prevAt > 0
 			}
 			// A minimum only proves warmth before its boundary; past it the
 			// entry may still exist. Never lift TailOnlyCold on that guess.
@@ -938,6 +957,7 @@ func BodyOpts(ctx context.Context, pipe *components.Pipeline, st store.Store, o 
 	}
 	c.PrevRatioTokens, c.PrevRatioBytes = prevRatioThread(st, sessionID, tr.Thread.ID)
 	tr.Session, tr.CacheAware, tr.MaxCachedIdx, tr.Messages = sessionID, cacheAware, maxCachedIdx, len(norm)
+	tr.ColdCache, tr.ColdCacheKnown = coldCache, coldKnown
 	tr.Breakpoints = bps
 	// The cache TTL TIER this request asked for. cacheTTL() has always computed it — it is an
 	// input to cold-cache attribution — and then discarded it, so the dashboard could not say

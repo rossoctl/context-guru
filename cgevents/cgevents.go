@@ -22,6 +22,7 @@ import (
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/tooldefer"
 )
@@ -40,6 +41,11 @@ import (
 // (TestSweepFactsForFiltersBySweepComponent) catch a rename that happens to also change the
 // literal test fixture, not a silent one in production.
 const sweepComponentName = "extract_llm_sweep"
+
+// summaryComponentName is cache_aware_summarizer.go's own init() registration name
+// (components.Register("cache_aware_summarizer", ...)), kept as a local copy for the same reason
+// sweepComponentName is: importing components/offload's own unexported consts is not possible.
+const summaryComponentName = "cache_aware_summarizer"
 
 // kaSkipReasonNorm normalizes keepalive's Reason* consts (keepalive/manualhold.go) to
 // cg.ka.skip_reason's enum-value shape (docs/events/events.md §6.12.4, `^[a-z][a-z0-9_]{0,31}$`):
@@ -86,14 +92,41 @@ var DeferClientSearchDisabledValues = []string{tooldefer.ReasonUnknownDescriptio
 // through this field's current source.
 var DeferProbeValues = []string{"fail", "unknown", "pass"}
 
-// KAStrategyValues is Names.Enums["cg.ka.strategy"] (accountant/events §6.9.3). The value is a
-// free-form manager-strategy or campaign tag an operator names in their own config
-// (keepalive.Resolve's own doc comment), genuinely open-ended -- there is no closed set to
-// enumerate. "manual" is the one literal value this engine itself ever produces, for a
-// user-pressed ping (components.KeepAliveReport.Strategy's own doc comment); every operator-named
-// strategy or campaign reads as "other" until a host-specific follow-up adds its own real names
-// here, which is the correct outcome for a name this package cannot know in advance.
-var KAStrategyValues = []string{"manual"}
+// kaStrategyEnumValue reformats a config strategy name (config.StrategyNames(), already
+// canonicalized by the caller) to cg.ka.strategy's enum-value shape (docs/events/events.md
+// §6.12.4, `^[a-z][a-z0-9_]{0,31}$`): a strategy name is written with digits and hyphens
+// ("1-ping", "30-min-ping"), which that shape rejects outright (no hyphen, no leading digit), the
+// same reason kaSkipReasonNorm exists for keepalive's own Reason* consts. The "strategy_" prefix
+// is unconditional, not just a leading-digit escape, so every value in KAStrategyValues reads
+// alike and "strategy_auto" can never collide with a different field's own bare "auto" -- this
+// package's "manual" literal is the one value kept bare, because it does not come from this
+// table at all (components.KeepAliveReport.Strategy's own doc comment, a user-pressed ping, not
+// a config name). name == "" (CanonicalStrategy's own pass-through for an unknown name) returns
+// "", which the caller must treat as "no value", not a fourth real strategy.
+func kaStrategyEnumValue(name string) string {
+	if name == "" {
+		return ""
+	}
+	return "strategy_" + strings.NewReplacer("-", "_").Replace(name)
+}
+
+// KAStrategyValues is Names.Enums["cg.ka.strategy"] (accountant/events §6.9.3): every engine
+// config strategy name (config.StrategyNames(), the FillKeeperFacts fallback added for
+// context-guru#1909), reformatted by kaStrategyEnumValue, plus "manual", the one literal value
+// this engine itself ever produces for a user-pressed ping (components.KeepAliveReport.Strategy's
+// own doc comment). It is NOT a complete allowlist of every value FillKeeperFacts can produce: a
+// manager strategy or campaign id (entry.Tag, an operator-named, genuinely open-ended tag --
+// keepalive.Resolve's own doc comment) still reads as "other" until a host-specific follow-up
+// adds its own real names here, which is the correct outcome for a name this package cannot know
+// in advance.
+var KAStrategyValues = func() []string {
+	names := config.StrategyNames()
+	out := make([]string, 0, len(names)+1)
+	for _, n := range names {
+		out = append(out, kaStrategyEnumValue(n))
+	}
+	return append(out, "manual")
+}()
 
 // sortedValues gives m's values in a stable order, for a deterministic Names.Enums list.
 func sortedValues(m map[string]string) []string {
@@ -206,6 +239,7 @@ func BuildEngineFacts(observe bool, trace apply.Trace, preset string, compaction
 		cg.SavedGross, cg.SavedUnique = gross, unique
 		cg.Components = comps
 		cg.Sweep = SweepFactsFor(run.Components)
+		cg.Summary = SummaryFactsFor(run.Components)
 	}
 	return cg
 }
@@ -360,6 +394,39 @@ func SweepFactsFor(comps []components.Report) *events.SweepFacts {
 			sf.WarmRewriteTokens = &v
 		}
 		return sf
+	}
+	return nil
+}
+
+// SummaryFactsFor reads cg.summary.* off cache_aware_summarizer's own Report (components.Report's
+// SummaryGateBasis/SummaryGateTokens/SummaryReserveWritten/SummaryReserveUsed/SummaryReserveAgeS
+// field comments, context-guru#1910). Returns nil when the summarizer did not run this request
+// (not in cg.components) OR when the turn never reached the point where the component books
+// GateBasis/GateTokens at all — only one of the three early declines (wire_groups_stale,
+// summary_span_empty, summary_span_empty_after_expand_trim) returns before that point. A reuse,
+// a graduated reserve, a side_request turn and a client_compaction turn all reach that point and
+// set the group, even on a turn that never runs Trigger.Fires itself; GateBasis/GateTokens are
+// required whenever the group is present at all (docs/events/events.md §6.9.1), and this
+// component has nothing honest to report for them on the turns that return earlier.
+//
+// Refresh is deliberately left "": it comes from the keep-alive substitute decision
+// (keepalive/keeper.go's fireSummarySubstitute), not this request-time Report, and where it
+// belongs is still open (context-guru#1910's own Open Questions).
+func SummaryFactsFor(comps []components.Report) *events.SummaryFacts {
+	for _, c := range comps {
+		if c.Component != summaryComponentName {
+			continue
+		}
+		if c.SummaryGateBasis == "" {
+			return nil
+		}
+		return &events.SummaryFacts{
+			GateBasis:      c.SummaryGateBasis,
+			GateTokens:     c.SummaryGateTokens,
+			ReserveWritten: c.SummaryReserveWritten,
+			ReserveUsed:    c.SummaryReserveUsed,
+			ReserveAgeS:    c.SummaryReserveAgeS,
+		}
 	}
 	return nil
 }
