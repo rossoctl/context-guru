@@ -957,6 +957,41 @@ func TestEmitEventCostEndToEnd(t *testing.T) {
 	}
 }
 
+// TestEmitEventModelKeyNormalizesGatewayAndDatedIDs (context-guru#1913): a gateway id and a
+// dated id of the same model give the same model.key on the emitted request event, because
+// proxy.go now fills RequestMeta.ModelKey with accrec.ModelKey (accountant.ModelKeyOf).
+func TestEmitEventModelKeyNormalizesGatewayAndDatedIDs(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":12,"output_tokens":34}}`)
+	}))
+	defer up.Close()
+
+	em1, logger1 := newTestEmitter(t)
+	h1, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em1 })
+	accPostBody(t, h1, "sess-modelkey-gateway", anthropicRequest("aws/claude-sonnet-4-5"))
+	r1 := waitOneRecord(t, logger1)
+
+	em2, logger2 := newTestEmitter(t)
+	h2, _, _ := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em2 })
+	accPostBody(t, h2, "sess-modelkey-dated", anthropicRequest("claude-sonnet-4-5-20250929"))
+	r2 := waitOneRecord(t, logger2)
+
+	v1, ok1 := attr(r1, "model.key")
+	v2, ok2 := attr(r2, "model.key")
+	if !ok1 || !ok2 {
+		t.Fatalf("model.key present = (%v, %v), want both present", ok1, ok2)
+	}
+	if v1.AsString() == "" {
+		t.Error("model.key is empty, want a real key")
+	}
+	if v1.AsString() != v2.AsString() {
+		t.Errorf("model.key = %q (gateway id) vs %q (dated id), want equal", v1.AsString(), v2.AsString())
+	}
+}
+
 // sourcedFixedPricer is fixedPricer plus a fixed SourcedPricer answer, so a test can assert
 // cost.provenance actually reaches the wire from a Pricer that has an opinion.
 type sourcedFixedPricer struct{ fixedPricer }

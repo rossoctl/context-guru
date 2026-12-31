@@ -1501,10 +1501,12 @@ func (h *Handler) chat(provider bschemas.ModelProvider, static upstream, pick fu
 					ac.accServerHeldHistory = true
 				} else if ac != nil && ac.savings != nil && tr.Session != "" {
 					accWindow, accPoint := tr.Limits.ForAccountant()
+					accModel := gjson.GetBytes(orig, "model").String()
 					ac.accBegin(accountant.RequestMeta{
 						RequestID: accRequestID,
 						Session:   tr.Session,
-						Model:     gjson.GetBytes(orig, "model").String(),
+						Model:     accModel,
+						ModelKey:  accrec.ModelKey(accModel),
 						At:        ac.start,
 						// The proxy has no subscription detection, so every request is billed as api.
 						Billing: accountant.Billing{Mode: accountant.BillingAPI},

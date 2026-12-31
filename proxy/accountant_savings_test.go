@@ -174,9 +174,16 @@ func TestSavings_ConcurrentRequests(t *testing.T) {
 }
 
 // M2: a ChangeID that changes between turns for the same rewrite (an earlier component started or
-// stopped acting) leaves the old change active and reports the new one: the library prices both,
-// twice the real saving. The sum check catches it, and PriceMode falls back to the legacy figures
-// with reason check_sum, so no inflated override is stored.
+// stopped acting) used to leave the old change active and report the new one: the library priced
+// both, twice the real saving. The sum check caught it, and PriceMode fell back to the legacy
+// figures with reason check_sum, so no inflated override was stored.
+//
+// Accountant v0.34.0 (#263, "supersede an active change by claim when the ChangeID form changes")
+// fixes this at the source: withReported now replaces the old-form active change with the new one
+// when both claim the same span, so the library prices the change once, not twice. The sum check no
+// longer fires on this scenario, and PriceMode stores the real accountant figures directly, with no
+// fallback. This test now pins that fixed behavior: no double count, no fallback, no inflated
+// override. See the PR for #1913 for the inherited-bump note.
 func TestSavings_ChangedChangeIDDoubleCountIsGated(t *testing.T) {
 	c := accRun{newSavingsTracker(), accountant.Thread{ID: "main"}}
 	big, nBig := msg("user", strings.Repeat("tool result ", 400))
@@ -192,29 +199,20 @@ func TestSavings_ChangedChangeIDDoubleCountIsGated(t *testing.T) {
 	r2 := c.do(2, body(m0, big, m2, next), body(m0, small, m2, next), usage, rewriteOp("cg:mask:1:h2", 1, nBig, nSmall))
 	n1, _ := countChange(r2, "cg:mask:1:h1")
 	n2, _ := countChange(r2, "cg:mask:1:h2")
-	if n1 != 1 || n2 != 1 {
-		t.Fatalf("precondition (the double count): h1 priced %d, h2 priced %d", n1, n2)
+	if n1 != 0 || n2 != 1 {
+		t.Fatalf("h1 priced %d, h2 priced %d, want h1 superseded (0) and h2 priced once (1)", n1, n2)
 	}
-	sum := false
 	for _, ch := range r2.Checks {
-		sum = sum || ch.Check == "sum"
-	}
-	if !sum {
-		t.Fatalf("the sum check must fire on the double count: %+v", r2.Checks)
+		if ch.Check == "sum" {
+			t.Fatalf("the sum check must not fire now that the library supersedes by claim: %+v", r2.Checks)
+		}
 	}
 	e := &dash.Event{Model: "m", FreshInput: 100, CacheRead: 1000, OutputTokens: 1, TokensBefore: 100000,
 		Components: []dash.CompRow{{Component: "mask", Acted: true, Mutated: true, SavedGross: 10, SavedUnique: 10}}}
-	leg := *e
-	leg.Components = append([]dash.CompRow(nil), e.Components...)
-	leg.Price(accPrice, true)
 	e.SetAccountant(r2)
 	e.PriceMode(accPrice, true)
-	if fb := e.AccountantFallback(); fb != dash.FallbackCheckSum {
-		t.Fatalf("fallback = %q, want %q", fb, dash.FallbackCheckSum)
-	}
-	if e.Components[0].SavedUSD != leg.Components[0].SavedUSD || e.BaselineCostUSD != leg.BaselineCostUSD {
-		t.Fatalf("an inflated override was stored: %v/%v vs legacy %v/%v",
-			e.Components[0].SavedUSD, e.BaselineCostUSD, leg.Components[0].SavedUSD, leg.BaselineCostUSD)
+	if fb := e.AccountantFallback(); fb != "" {
+		t.Fatalf("fallback = %q, want none: the library no longer double-counts this change", fb)
 	}
 }
 
