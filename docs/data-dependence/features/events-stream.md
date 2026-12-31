@@ -220,3 +220,16 @@ final record at shutdown, instead of only at shutdown. The record's own fields a
 `everything` lines above are unchanged. There is no switch in this repo; turning the ticker off
 needs a code change in accountant itself. Decided by: David Boaz, rossoctl/context-guru#1899
 (2026-12-30).
+
+The `thread_kind` extra (rossoctl/context-guru#1916): a further behavior change — a new field can
+now leave the machine. `accountant.request`, `accountant.call` and `accountant.ping`/the keep-alive
+form of `accountant.call` now carry one more §6.12 extra, `x.context-guru.thread_kind`: an enum,
+`main`/`agent`/`prefix`, naming which of this engine's 3 thread kinds the record's thread is — the
+session's first thread, a thread the client's agent named with its own header (a subagent or an
+agent-team teammate), or a thread this engine told apart from the rest by prefix continuity alone
+(a fork, a rewind, or a side request). It carries no new identity: the value is derived from the
+SAME thread id (`thread.Resolve`'s own `Result.ID`) every record already sends hashed as
+`thread.id`, read once more in clear, as a 3-value enum, never the id itself. `cgevents.ThreadKind`
+builds the value; `cgevents.ThreadKindExtra` declares it. To turn it off, turn off the events
+stream (`events.enabled: false`); there is no narrower switch, since the extra travels alongside
+every other field a request/call/ping record already carries.

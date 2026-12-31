@@ -6,6 +6,7 @@ import (
 
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 )
 
@@ -39,7 +40,12 @@ func (s *eventsKeepAliveSink) KeepAlivePing(r components.KeepAliveReport) {
 			slog.Error("context-guru: events ping row panicked; the row is dropped", "panic", p)
 		}
 	}()
-	em.Ping(accrec.BuildPing(r))
+	p := accrec.BuildPing(r)
+	// x.thread_kind (context-guru#1916): accrec cannot set this itself (accrec.CallEvent's own
+	// doc comment on the import cycle applies here too), so the caller sets it, from the SAME raw
+	// r.Thread id BuildPing already gave Ping.ThreadID.
+	p.Extra = map[string]any{cgevents.ExtraThreadKind: cgevents.ThreadKind(r.Thread)}
+	em.Ping(p)
 }
 
 // KeepAliveRefused emits a ping the keeper decided not to send (components.KeepAliveRefusalEmitter): one

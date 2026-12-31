@@ -1089,3 +1089,24 @@ func TestOnEvictFiresForEveryThreadOnTheSessionMapWipe(t *testing.T) {
 		t.Fatalf("the wipe did not report both real sessions' threads: %v", log.got)
 	}
 }
+
+// TestIsPrefixThread checks the "p:" shape IsPrefixThread reports, and that it agrees with
+// fingerprintID's own output (context-guru#1916: cgevents.ThreadKind relies on this function to
+// tell a prefix-continuity thread apart from the primary thread and an agent-header thread).
+func TestIsPrefixThread(t *testing.T) {
+	cases := []struct {
+		id   string
+		want bool
+	}{
+		{Primary, false},
+		{AgentThread("abc"), false},
+		{fingerprintID(0x1234), true},
+		{"p:aabbccddeeff", true},
+		{"p:", true}, // the bare prefix alone still has the shape
+	}
+	for _, c := range cases {
+		if got := IsPrefixThread(c.id); got != c.want {
+			t.Errorf("IsPrefixThread(%q) = %v, want %v", c.id, got, c.want)
+		}
+	}
+}

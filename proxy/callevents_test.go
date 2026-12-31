@@ -18,6 +18,7 @@ import (
 	"github.com/rossoctl/accountant"
 	acevents "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/context-guru/config"
@@ -443,5 +444,23 @@ func TestTheFigureIsTheSameWithEventsOnAndOff(t *testing.T) {
 	}
 	if !reflect.DeepEqual(on.Ops, off.Ops) || on.Phase != off.Phase {
 		t.Errorf("the figure differs with events on and off:\non  %+v\noff %+v", on.Ops, off.Ops)
+	}
+}
+
+// TestWithCallRecordHookSetsThreadKindExtra checks the proxy's own late-call record hook
+// (withCallRecordHook, context-guru#1916) sets x.context-guru.thread_kind on the hooked call's
+// event, from that call's own ParentThread.
+func TestWithCallRecordHookSetsThreadKindExtra(t *testing.T) {
+	em, logger := newCallsEmitterWithThreadKind(t)
+	c := &capture{events: em, tenant: "acme", project: "proj1", start: time.Now()}
+	hook, _ := components.CallRecordHookFrom(c.withCallRecordHook(context.Background()))
+
+	hook("s1", components.ModelCall{ID: "hooked", Component: "cache_aware_summarizer", Model: "claude-3",
+		PromptTokens: 80, Reason: components.ReasonDeferred, ParentRequestID: "r0", ParentThread: "p:aabbccddeeff"})
+
+	rec := onlyRecord(t, logger)
+	got, ok := attr(rec, "x.context-guru.thread_kind")
+	if !ok || got.AsString() != cgevents.ThreadKindPrefix {
+		t.Errorf("x.context-guru.thread_kind = %v (present %v), want %q", got, ok, cgevents.ThreadKindPrefix)
 	}
 }
