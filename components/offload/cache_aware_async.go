@@ -14,6 +14,7 @@ import (
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/logging"
+	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/store"
 )
 
@@ -278,9 +279,20 @@ func (s *CacheAwareSummarizer) commitAsyncSummary(mode markerMode, conv string, 
 		}
 	}
 	summaryText := cacheAwareSummaryWrapper(summary, key, mode)
+	// ReserveTokens/ReserveCommittedAtUnix feed cg.summary.reserve_written/.reserve_used/
+	// .reserve_age_s (context-guru#1910): measured only for a reserved checkpoint, since a
+	// non-reserve one (cache_state: any) has no reserve concept at all — see sumCheckpoint's own
+	// field comments.
+	var reserveTokens int
+	var reserveCommittedAt int64
+	if reserved {
+		reserveTokens = schema.TextTokens(summaryText)
+		reserveCommittedAt = time.Now().Unix()
+	}
 	b, err := json.Marshal(sumCheckpoint{
 		SummaryMsg: summaryText, CoveredCount: coveredCount,
 		CoveredHash: spanHash(span), Key: key, Reserved: reserved, CallID: callID,
+		ReserveTokens: reserveTokens, ReserveCommittedAtUnix: reserveCommittedAt,
 	})
 	if err != nil {
 		return false
