@@ -76,6 +76,9 @@ SENDER_KEPT_KEYS = (
     "call.error.limit_tokens", "call.latency_ms", "call.cost", "call.currency",
     "call.keepalive.window", "call.keepalive.kind", "call.keepalive.index", "call.keepalive.refuse_reason",
     "call.keepalive.scheduled_offset_ms", "call.keepalive.prefix_tokens", "call.keepalive.projected_cost",
+    # call.keepalive.summary_refresh: the keeper's own refresh decision (context-guru #1910
+    # follow-up; accountant#261, events.md §6.15), moved here from the request's cg.summary.refresh.
+    "call.keepalive.summary_refresh",
     "resp.error.provider_type", "resp.error.class", "resp.error.prompt_tokens", "resp.error.max_tokens",
     "resp.error.limit_tokens",
 )
