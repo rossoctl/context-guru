@@ -337,8 +337,9 @@ func (k *keeper) record(tn *Tenancy, session, threadID string, startedAt time.Ti
 // in the per-thread memory for the §6.4 gap fields (Sub-plan B). It is the zero time on the test
 // shim and whenever no capture timing exists; the keeper does nothing else with it.
 // parentThread and project are this request's own thread.parent and raw project, the SAME values
-// the request's own accountant.request/call events carry (capture.parentThread()/.rawProject(),
-// the one place that reads capture.inherits/.hasInherit/.project for this purpose), "" for either
+// the request's own accountant.request/call events carry (capture.parentThread()/.rawProject();
+// parentThread() is the one place that applies the thread.parent rule, the hasInherit guard --
+// emitEvent still reads c.project directly for the request's own event), "" for either
 // when the request has none. Touch carries both into the entry unchanged, so a kept-alive ping
 // later reports the same values the request itself did (context-guru#1915).
 func (k *keeper) recordTouch(touchAlias string, touchAtMs, touchSeq int64, tn *Tenancy, session, threadID string, startedAt, reqT0 time.Time, body []byte,
