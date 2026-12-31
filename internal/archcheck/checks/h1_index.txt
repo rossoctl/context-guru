@@ -106,6 +106,10 @@ campaign	FidPFirst	4	untyped float	0.0089
 campaign	Late	4	untyped float	1
 campaign	PingDur	4	untyped float	2
 campaign	PingScale	4	untyped float	1.346
+cgevents	ExtraThreadKind	2	untyped string	"thread_kind"
+cgevents	ThreadKindAgent	2	untyped string	"agent"
+cgevents	ThreadKindMain	2	untyped string	"main"
+cgevents	ThreadKindPrefix	2	untyped string	"prefix"
 cgskills	Plugin	2	untyped string	"cg-skills"
 cgskills	Prefix	2	untyped string	"cg-skills:"
 cheapmodel	DefaultMaxTokens	3	untyped int	4096

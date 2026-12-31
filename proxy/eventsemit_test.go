@@ -1151,3 +1151,58 @@ func TestEmitEventResponseBlocksThinkingRealZeroWithoutThinkingBlock(t *testing.
 		t.Errorf("resp.bytes = %v (present %v), want a positive byte count", v, ok)
 	}
 }
+
+// newTestEmitterWithThreadKind is newTestEmitter plus cgevents.ThreadKindExtra(), the declaration
+// proxyapp/eventsexport.Start makes on a real Emitter (context-guru#1916). A test that checks the
+// x.context-guru.thread_kind attribute needs this declared, or WithExtra's own undeclared-key rule
+// drops the value silently (events/extravalue.go's own encodeExtraValues).
+func newTestEmitterWithThreadKind(t *testing.T) (*acevents.Emitter, *capturingLogger) {
+	t.Helper()
+	logger := &capturingLogger{}
+	hasher, err := acevents.NewHasher(make([]byte, 32), "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := acevents.NewProducer("0123456789abcdef0123456789abcdef", "context-guru", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	em, err := acevents.New(logger, hasher, producer, cgevents.ThreadKindExtra())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(em.Close)
+	return em, logger
+}
+
+// TestEmitEventSetsThreadKindExtra checks emitEvent sets x.context-guru.thread_kind (context-
+// guru#1916) from c.accThread, for each of the 3 shapes this engine's thread package produces.
+func TestEmitEventSetsThreadKindExtra(t *testing.T) {
+	cases := []struct {
+		name      string
+		accThread string
+		want      string
+	}{
+		{"primary thread, host-translated main", "main", cgevents.ThreadKindMain},
+		{"agent-header thread", "a:agent-1", cgevents.ThreadKindAgent},
+		{"prefix thread", "p:aabbccddeeff", cgevents.ThreadKindPrefix},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			em, logger := newTestEmitterWithThreadKind(t)
+			c := openedCapture(em)
+			c.accThread = tc.accThread
+
+			c.emitEvent(Usage{}, true)
+
+			rec := onlyRecord(t, logger)
+			got, ok := attr(rec, "x.context-guru.thread_kind")
+			if !ok {
+				t.Fatalf("x.context-guru.thread_kind absent, want %q", tc.want)
+			}
+			if got.AsString() != tc.want {
+				t.Fatalf("x.context-guru.thread_kind = %q, want %q", got.AsString(), tc.want)
+			}
+		})
+	}
+}
