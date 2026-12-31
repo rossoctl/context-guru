@@ -135,6 +135,12 @@ CREATE TABLE IF NOT EXISTS request_events
     -- §6.6 response
     resp_status        UInt32,
     resp_error_kind    LowCardinality(Nullable(String)),
+    -- §6.6.2 provider error class, under resp.error.*
+    resp_error_provider_type LowCardinality(Nullable(String)),
+    resp_error_class         LowCardinality(Nullable(String)),
+    resp_error_prompt_tokens Nullable(UInt32),
+    resp_error_max_tokens    Nullable(UInt32),
+    resp_error_limit_tokens  Nullable(UInt32),
     resp_stop_reason   LowCardinality(Nullable(String)),
     resp_bytes         Nullable(UInt32),
     resp_blk_text      Nullable(UInt32),
@@ -490,6 +496,11 @@ SELECT
 
     toUInt32OrZero(LogAttributes['resp.status'])               AS resp_status,
     nullIf(LogAttributes['resp.error_kind'], '')                 AS resp_error_kind,
+    nullIf(LogAttributes['resp.error.provider_type'], '')         AS resp_error_provider_type,
+    nullIf(LogAttributes['resp.error.class'], '')                  AS resp_error_class,
+    toUInt32OrNull(LogAttributes['resp.error.prompt_tokens'])       AS resp_error_prompt_tokens,
+    toUInt32OrNull(LogAttributes['resp.error.max_tokens'])           AS resp_error_max_tokens,
+    toUInt32OrNull(LogAttributes['resp.error.limit_tokens'])          AS resp_error_limit_tokens,
     nullIf(LogAttributes['resp.stop_reason'], '')                  AS resp_stop_reason,
     toUInt32OrNull(LogAttributes['resp.bytes'])                     AS resp_bytes,
     toUInt32OrNull(LogAttributes['resp.blk.text'])                   AS resp_blk_text,
