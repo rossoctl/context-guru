@@ -401,7 +401,7 @@ SELECT
     'ping', p.event_id, p.at,
     p.producer_id, p.producer_run_id, p.producer_kind,
     p.session_hash, p.thread_id,
-    CAST(NULL AS Nullable(String)), CAST(NULL AS Nullable(String)),
+    p.tenant_hash, p.project_hash,
     CAST(NULL AS Nullable(String)),
     CAST(NULL AS Nullable(String)),
     CAST('keepalive' AS Nullable(String)),

@@ -324,3 +324,16 @@ strips a `[1m]` mark, a gateway or vendor prefix, `anthropic.`, a `-vN[:M]` suff
 `model.requested` does today, even though both name the same model and neither carries user
 content. To turn it off, turn off the events stream (`events.enabled: false`); there is no
 narrower switch. Decided by: David Boaz, rossoctl/context-guru#1929 (2026-12-31).
+
+The 4 identity columns on `ping_events` (`deploy/events-collector/clickhouse/`,
+rossoctl/context-guru#1915, PR A of the issue's plan): a change in how long some fields are kept,
+not a new field that leaves a machine. `tenant_hash`, `user_hash`, `project_hash` and
+`thread_parent` (§6.2) are the same keyed one-way hashes this row already describes for
+`request_events` and `call_events`. Before this PR, `ping_events` had no column for any of the
+four, so a ping that carried one on the wire kept it only in `otel_logs`, for 7 days. Now
+`ping_events` keeps it for its 180-day default, the same as the other two typed tables, once a
+producer sends it. No producer sends any of the four on a ping today (the issue's own 7-day
+finding: 0 of 2,189 real pings carried `tenant_hash` or `thread.parent`); a separate proxy PR
+(PR B of the same issue) starts sending `thread_parent`. `kind: metadata` and the
+`off`/`metadata_only`/`everything` lines above are unchanged. Decided by: David Boaz,
+rossoctl/context-guru#1930 (2026-12-31).

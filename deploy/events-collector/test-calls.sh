@@ -53,12 +53,12 @@ FROM (
     'acct.ops', '[{"kind":"spend","operator":"summary","change":"cA","call":{"model":"m","cost":1.0,"id":"hA","reason":"inline","tokens":{"input":10,"output":1}}},{"kind":"spend","operator":"summary","change":"cB","call":{"model":"m","cost":2.0}},{"kind":"spend","operator":"summary","change":"cC","call":{"model":"m","cost":4.0,"id":"hC"}},{"kind":"rewrite","operator":"summary","change":"cR","applied_call":"hL"}]') AS attrs
   UNION ALL SELECT 2, 'accountant.call', map('session_hash', 's1', 'thread.id', 'main', 'call.id', 'hA', 'call.parent_request_hash', 'r1', 'call.reason', 'inline', 'call.component', 'summary', 'call.purpose', 'summary', 'call.outcome', 'sent', 'call.model', 'm', 'call.tokens', '{"input":10,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0,"output":1}', 'call.detached', 'false', 'call.status', '200', 'call.latency_ms', '120', 'call.cost', '1', 'call.currency', 'usd')
   UNION ALL SELECT 3, 'accountant.call', map('session_hash', 's1', 'thread.id', 'main', 'call.id', 'hL', 'call.parent_request_hash', 'r1', 'call.reason', 'deferred', 'call.outcome', 'failed', 'call.detached', 'true', 'call.status', '400', 'call.error_kind', 'upstream_error', 'call.error.provider_type', 'invalid_request_error', 'call.error.class', 'prompt_too_long', 'call.error.prompt_tokens', '210000', 'call.error.limit_tokens', '200000', 'call.cost', '8', 'call.currency', 'usd')
-  UNION ALL SELECT 4, 'accountant.call', map('session_hash', 's1', 'thread.id', 'main', 'call.reason', 'keepalive', 'call.outcome', 'sent', 'call.tokens', '{"input":0,"cache_read":1000,"cache_write_5m":0,"cache_write_1h":0,"output":1}', 'call.detached', 'false', 'call.status', '200', 'call.latency_ms', '900', 'call.cost', '16', 'call.currency', 'usd', 'call.keepalive.window', 'w1', 'call.keepalive.kind', 'plain', 'call.keepalive.index', '1', 'call.keepalive.scheduled_offset_ms', '270000', 'call.keepalive.prefix_tokens', '1000', 'call.keepalive.projected_cost', '15')
+  UNION ALL SELECT 4, 'accountant.call', map('session_hash', 's1', 'thread.id', 'main', 'tenant_hash', 't1', 'user_hash', 'u1', 'project_hash', 'p1h', 'thread.parent', 'main0', 'call.reason', 'keepalive', 'call.outcome', 'sent', 'call.tokens', '{"input":0,"cache_read":1000,"cache_write_5m":0,"cache_write_1h":0,"output":1}', 'call.detached', 'false', 'call.status', '200', 'call.latency_ms', '900', 'call.cost', '16', 'call.currency', 'usd', 'call.keepalive.window', 'w1', 'call.keepalive.kind', 'plain', 'call.keepalive.index', '1', 'call.keepalive.scheduled_offset_ms', '270000', 'call.keepalive.prefix_tokens', '1000', 'call.keepalive.projected_cost', '15')
   UNION ALL SELECT 5, 'accountant.call', map('session_hash', 's1', 'thread.id', 'main', 'call.reason', 'keepalive', 'call.outcome', 'refused', 'call.detached', 'false', 'call.keepalive.window', 'w1', 'call.keepalive.kind', 'plain', 'call.keepalive.index', '2', 'call.keepalive.refuse_reason', 'max_pings')
   UNION ALL SELECT 6, 'accountant.call', map('session_hash', 's1', 'thread.id', 'main', 'call.reason', 'keepalive', 'call.outcome', 'sent', 'call.detached', 'false', 'call.cost', '32', 'call.currency', 'usd', 'call.keepalive.window', 'w1', 'call.keepalive.kind', 'manual', 'call.keepalive.index', '3')
   UNION ALL SELECT 7, 'accountant.call', map('session_hash', 's1', 'thread.id', 'main', 'call.id', 'hS', 'call.reason', 'substitute', 'call.purpose', 'summary', 'call.outcome', 'sent', 'call.detached', 'true', 'call.tokens', '{"input":5,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0,"output":50}')
   UNION ALL SELECT 8, 'accountant.call', map('session_hash', 's1', 'thread.id', 'main')
-  UNION ALL SELECT 9, 'accountant.ping', map('session_hash', 's2', 'thread.id', 'main', 'cg.ping.window', 'w2', 'cg.ping.kind', 'sweep_question', 'cg.ping.index', '1', 'cg.ping.outcome', 'sent', 'cg.ping.cost', '64', 'cg.ping.currency', 'usd', 'cg.ping.tokens', '{"input":0,"cache_read":500,"cache_write_5m":0,"cache_write_1h":0,"output":2}')
+  UNION ALL SELECT 9, 'accountant.ping', map('session_hash', 's2', 'thread.id', 'main', 'tenant_hash', 't2', 'user_hash', 'u2', 'project_hash', 'p2h', 'thread.parent', 'main1', 'cg.ping.window', 'w2', 'cg.ping.kind', 'sweep_question', 'cg.ping.index', '1', 'cg.ping.outcome', 'sent', 'cg.ping.cost', '64', 'cg.ping.currency', 'usd', 'cg.ping.tokens', '{"input":0,"cache_read":500,"cache_write_5m":0,"cache_write_1h":0,"output":2}')
 );
 SQL
 
@@ -86,6 +86,15 @@ checks() {
     "SELECT cg_ping_window, cg_ping_kind, cg_ping_index, cg_ping_outcome, cg_ping_refuse_reason, cg_ping_cost FROM ping_events WHERE cg_ping_index = 2"
   expect "ping_events row of K1" "sent 200 900 1000 16 usd 15 270000" \
     "SELECT cg_ping_outcome, cg_ping_status, cg_ping_latency_ms, cg_ping_tokens_cache_read, cg_ping_cost, cg_ping_currency, cg_ping_projected_cost, cg_ping_scheduled_offset_ms FROM ping_events WHERE cg_ping_window = 'w1' AND cg_ping_index = 1"
+  # context-guru#1915: tenant_hash, user_hash, project_hash and thread_parent on a keep-alive
+  # sent as accountant.call (K1, ping_events_call_mv) and on an accountant.ping row (P1,
+  # ping_events_mv).
+  expect "ping_events identity of K1 (accountant.call)" "t1 u1 p1h main0" \
+    "SELECT tenant_hash, user_hash, project_hash, thread_parent FROM ping_events WHERE cg_ping_window = 'w1' AND cg_ping_index = 1"
+  expect "ping_events identity of P1 (accountant.ping)" "t2 u2 p2h main1" \
+    "SELECT tenant_hash, user_hash, project_hash, thread_parent FROM ping_events WHERE cg_ping_window = 'w2'"
+  expect "calls ping row tenant_hash, project_hash" "t2 p2h" \
+    "SELECT tenant_hash, project_hash FROM calls WHERE source = 'ping'"
   expect "acct_ops call_id, call_reason, applied_call" "[('hA','inline',NULL),(NULL,NULL,NULL),('hC',NULL,NULL),(NULL,NULL,'hL')]" \
     "SELECT arrayMap(o -> (o.call_id, o.call_reason, o.applied_call), acct_ops) FROM request_events"
   expect "calls rows by source" "call 7 op 2 ping 1" "SELECT source, count() FROM calls GROUP BY source ORDER BY source"

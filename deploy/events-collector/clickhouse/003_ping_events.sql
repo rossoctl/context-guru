@@ -27,9 +27,16 @@ CREATE TABLE IF NOT EXISTS ping_events
     -- The DEFAULT gives the rows from before migration 0002 their real value.
     event_name                      LowCardinality(String) DEFAULT 'accountant.ping',
 
+    -- §6.2 identity: context-guru#1915 adds tenant_hash, user_hash, project_hash and
+    -- thread_parent, the same subset request_events and call_events already carry. No producer
+    -- sets any of the four on a ping today (#1915's own finding); a hosted proxy will.
+    user_hash     Nullable(String),
     session_hash  String,
     request_hash  Nullable(String),   -- §6.2: a ping's own identity subset omits some request-only fields
+    tenant_hash   Nullable(String),
+    project_hash  Nullable(String),
     thread_id     String,
+    thread_parent Nullable(String),
     thread_turn   Nullable(UInt32),
 
     cg_ping_window              String,
@@ -91,9 +98,13 @@ SELECT
     nullIf(ResourceAttributes['cg.engine.version'], '')               AS cg_engine_version,
     EventName                                                            AS event_name,
 
+    nullIf(LogAttributes['user_hash'], '')           AS user_hash,
     LogAttributes['session_hash']                   AS session_hash,
     nullIf(LogAttributes['request_hash'], '')         AS request_hash,
+    nullIf(LogAttributes['tenant_hash'], '')           AS tenant_hash,
+    nullIf(LogAttributes['project_hash'], '')           AS project_hash,
     LogAttributes['thread.id']                         AS thread_id,
+    nullIf(LogAttributes['thread.parent'], '')          AS thread_parent,
     toUInt32OrNull(LogAttributes['thread.turn'])        AS thread_turn,
 
     LogAttributes['cg.ping.window']                        AS cg_ping_window,
@@ -151,9 +162,13 @@ SELECT
     nullIf(ResourceAttributes['cg.engine.version'], '')               AS cg_engine_version,
     EventName                                                            AS event_name,
 
+    nullIf(LogAttributes['user_hash'], '')           AS user_hash,
     LogAttributes['session_hash']                   AS session_hash,
     CAST(NULL AS Nullable(String))                   AS request_hash,
+    nullIf(LogAttributes['tenant_hash'], '')           AS tenant_hash,
+    nullIf(LogAttributes['project_hash'], '')           AS project_hash,
     LogAttributes['thread.id']                         AS thread_id,
+    nullIf(LogAttributes['thread.parent'], '')          AS thread_parent,
     CAST(NULL AS Nullable(UInt32))                      AS thread_turn,
 
     LogAttributes['call.keepalive.window']                        AS cg_ping_window,
