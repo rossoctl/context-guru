@@ -60,10 +60,16 @@ type TouchInput struct {
 
 	Identity agent.Client // the agent.Identify result for this request
 	Client   string       // the client's own session alias (clientSessionAlias), "" when none
-	Preset   string
-	Header   http.Header
-	Store    store.Store
-	Emitter  components.Emitter
+	// ParentThread is Record.ParentThread: this request's own thread.parent, "" when it has none.
+	// Touch passes it through unchanged (context-guru#1915).
+	ParentThread string
+	// Project is Record.Project: the raw project of this request, "" when it names none. Touch
+	// passes it through unchanged (context-guru#1915).
+	Project string
+	Preset  string
+	Header  http.Header
+	Store   store.Store
+	Emitter components.Emitter
 
 	// Ended is true when a client lifecycle signal already reported this session (or its Client
 	// alias) ended, as of StartedAt. The host owns the client-signal mechanism (clientsignal.go);
@@ -171,7 +177,8 @@ func (k *Keeper) Touch(in TouchInput) *PlanInForce {
 		Provider: in.Provider, Endpoint: in.Endpoint, Route: in.Route, Status: in.Status,
 		Usage: in.Usage, UsageOK: in.UsageOK, ToolUseNames: in.ToolUseNames,
 		ToolUseIncomplete: in.ToolUseIncomplete, OpenTasks: open, Policy: pol, Tag: applied,
-		Identity: in.Identity, Compaction: in.Compaction, Preset: in.Preset, Header: in.Header, Store: in.Store,
+		Identity: in.Identity, ParentThread: in.ParentThread, Project: in.Project,
+		Compaction: in.Compaction, Preset: in.Preset, Header: in.Header, Store: in.Store,
 		Emitter: in.Emitter, Hold: in.Hold,
 	}
 	plan := &PlanInForce{}

@@ -30,7 +30,7 @@ func TestRecordTouchSkipsAClientCompactionPrefix(t *testing.T) {
 				r := httptest.NewRequest(http.MethodPost, "/anthropic/v1/messages", strings.NewReader(""))
 				r.Header.Set("Authorization", "Bearer sk-caller-secret")
 				k.recordTouch("", 0, 0, tn, "sess-1", "", ts, time.Time{}, []byte(kaBody), upstream{base: "http://up", path: "/v1/messages"}, r,
-					bschemas.Anthropic, "/v1/messages", http.StatusOK, Usage{CacheRead: 48576, CacheWrite: 1200}, true, nil, compaction)
+					bschemas.Anthropic, "/v1/messages", http.StatusOK, Usage{CacheRead: 48576, CacheWrite: 1200}, true, nil, compaction, "", "")
 			}
 			send(now.Add(-2*time.Second), false)
 			send(now.Add(-time.Second), false)

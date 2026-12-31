@@ -2017,7 +2017,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, cl agent.Client,
 			// the one the provider just hashed. Costs nothing when no tenant has opted in.
 			Touch: func() {
 				open := cp.earlyOpenTasks(h)
-				cp.noteKeepAlivePlan(h.keeper.recordTouch(touchAlias, touchAtMs, touchSeq, tn, session, threadID, lastUpStart, ac.reqT0(), lastSentBody, up, r, provider, up.path, status, usage, usageOK, open, agentCompaction))
+				// ac.parentThread()/ac.rawProject() (context-guru#1915): the SAME nil-safe
+				// capture accessors emitEvent calls for the request's own event, so a kept-alive
+				// ping's thread.parent and project_hash hash to the same id as the request's.
+				cp.noteKeepAlivePlan(h.keeper.recordTouch(touchAlias, touchAtMs, touchSeq, tn, session, threadID, lastUpStart, ac.reqT0(), lastSentBody, up, r, provider, up.path, status, usage, usageOK, open, agentCompaction, ac.parentThread(), ac.rawProject()))
 				// cg.ka.* (accountant/events §6.9.3, package cgevents): recordTouch's own call to
 				// keepalive.Keeper.Record has just decided whether the keeper holds this thread's
 				// credential for the gap starting now -- see cgevents.FillKeeperFacts's own doc

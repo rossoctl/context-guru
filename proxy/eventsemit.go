@@ -102,16 +102,34 @@ import (
 // tell apart from it. cost.refused stays unfilled (E4): nothing here refuses a cost figure the
 // way that field's enum describes — an unpriced model already leaves every field absent, which
 // is "unknown", not "refused".
+// parentThread is this request's own thread.parent: c.inherits only when c.hasInherit, "" for a
+// nil capture or a request with no parent. The ONE place this rule is written (context-guru#1915
+// review round 1): emitEvent below and the Touch closure (proxy.go) both call it, so a ping's own
+// thread.parent always hashes to the same id_hash as its parent request's. Nil-safe like reqT0
+// (proxy/reqtiming.go).
+func (c *capture) parentThread() string {
+	if c == nil || !c.hasInherit {
+		return ""
+	}
+	return c.inherits
+}
+
+// rawProject is this request's own raw project, "" for a nil capture. Named "raw" because
+// `project` is already c.project's own field name; a method cannot share it. Nil-safe like reqT0.
+func (c *capture) rawProject() string {
+	if c == nil {
+		return ""
+	}
+	return c.project
+}
+
 // Ops.Calls holds the inline call spends (accCallSpend) and Ops.AppliedCalls names the call whose summary a splice applied (#1844).
 func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c == nil || c.events == nil || c.evSent || c.accMeta.RequestID == "" {
 		return
 	}
 	c.evSent = true
-	parent := ""
-	if c.hasInherit {
-		parent = c.inherits
-	}
+	parent := c.parentThread()
 	// accThread is set, to "main" or a real id, only once the record ends (accEndNow) — never to ""
 	// itself, since accrec.ThreadID never returns "". A record dropped before that falls back to the
 	// tracker's own thread id, noted by noteThread earlier in the same Observed callback that opens

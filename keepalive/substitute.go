@@ -292,6 +292,7 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 	e := j.e
 	k.mu.Lock()
 	provider, route, preset, agent, userKey := e.provider, e.route, e.preset, e.agentLabel(), e.userKey
+	parentThread, project := e.parentThread, e.project
 	appliedStrategy, endpoint, prefix := e.tag, e.endpoint, e.prefix
 	k.mu.Unlock()
 	if model == "" {
@@ -350,6 +351,8 @@ func (k *Keeper) recordSubstitutePing(j pingJob, model string, u Usage, ms float
 			TS: k.now().UnixMilli(), Agent: agent, Preset: preset,
 			Strategy:          appliedStrategy,
 			UserKey:           userKey,
+			ParentThread:      parentThread,
+			Project:           project,
 			FreshInput:        u.FreshInput,
 			CacheWrite1h:      u.CacheWrite1h,
 			SweepAnswerUSD:    answerUSD,
