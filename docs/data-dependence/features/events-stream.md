@@ -228,21 +228,14 @@ this repo's) of the PERSON a request names, on all three of `accountant.request`
 and `accountant.call`. The raw value is `session.UserKey` of the client's own `metadata.user_id`
 (`agent.Client.UserID`, wrapped once as `accrec.RawUserKey` so every call site shares it): the account
 id when the client states one (`a:<uuid>`), **else the device id (`d:<id>`)**, else the older flat
-form's account part (`l:...`), else absent. The spec itself names only the account part; the owner
-chose the device-id fallback because real (API-key-billed) Claude Code traffic sends an empty
-`account_uuid`, so the account-only rule would leave `user_hash` absent on almost every request
-(the issue's own finding: 0 of 8,476+ rows in a 24 h window carried it). The device-id fallback's
-own cost: one person on two machines now counts as two `user_hash` values, not one. The raw key
-never leaves memory; the accountant module hashes it before any record is built. To turn it off,
-turn off the events stream (`events.enabled: false`) — there is no narrower switch, the same as
-every other identity field this row already lists.
-
-The RULE is decided: option 2 (`session.UserKey`'s account-else-device-else-legacy fallback, over
-the spec's account-only reading), owner David Boaz,
-https://github.com/rossoctl/context-guru/issues/1908#issuecomment-8227199583 (2026-12-30). The
-accountant spec PR that names this fallback is rossoctl/accountant#260.
-
-**This row still needs a human's confirmation of the ROW itself** (CLAUDE.md "Metadata first"): a
-person-level hash is a new identity fact leaving the machine, not merely a new field on an
-existing one, and that is a separate question from which rule computes it. Decided by: needs
-confirmation, rossoctl/context-guru#1908.
+form's account part (`l:...`), else absent. The accountant spec (rossoctl/accountant#260, merged)
+names this order; the device-id fallback is there because real (API-key-billed) Claude Code
+traffic sends an empty `account_uuid`, so an account-only rule would leave `user_hash` absent on
+almost every request (the issue's own finding: 0 of 8,476+ rows in a 24 h window carried it). The
+device-id fallback's own cost: one person on two machines now counts as two `user_hash` values,
+not one. The raw key never leaves memory; the accountant module hashes it before any record is
+built. To turn it off, turn off the events stream (`events.enabled: false`) — there is no
+narrower switch, the same as every other identity field this row already lists. The rule choice
+(option 2, over the spec's earlier account-only reading) is recorded at
+https://github.com/rossoctl/context-guru/issues/1908#issuecomment-8227199583. Decided by: David
+Boaz, rossoctl/context-guru#1920 (2026-12-31).
