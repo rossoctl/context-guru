@@ -319,6 +319,12 @@ sender:
 Each release note that changes `clickhouse/*.sql` lists the schema changes, so this step is never
 missed -- see `RELEASING.md`, "Write the release notes".
 
+**This base has no Deployment, so it cannot gate the collector's start on ClickHouse.** See "What
+is lost when something fails", "The collector starts before ClickHouse answers": the fix for
+Cortex's own Deployment (an `initContainer` that waits for ClickHouse, or an equivalent readiness
+gate) has to live in Cortex's `deploy/central/components/events/kustomization.yaml` overlay, as
+its own change.
+
 **What stays Cortex's own.** Everything this repo has no concept of: Deployments, Services,
 Routes, the PVC, the NetworkPolicy, the ClickHouse backup CronJob, the Grafana datasource/
 dashboard-provider ConfigMaps (its own cluster URLs), and `restrict-default.xml`/its own macro
@@ -588,6 +594,7 @@ belt-and-braces against the same class of bug either guard alone would catch.
 |---|---|
 | Collector down for a while | A host's own export queue is in-memory only (events.md §9, non-goal 4: no disk spool). An export that fails while the collector is down is lost; `producer.seq` surfaces the resulting gap (see the `gaps` view) so a researcher can see it happened, rather than silently undercounting. The `gaps` view only reports a loss between two stored rows -- a loss at the very start of a run, before its first stored row, is not reported (the view would otherwise mistake retention or a run older than this table for lost data; `006_curated_views.sql`'s own header comment). |
 | ClickHouse down for a while | The collector's own retry (`retry_on_failure` in `otel-collector.yml`) retries for up to 1h (`max_elapsed_time`), queued on disk (`sending_queue`'s `file_storage/events_queue`, context-guru#1854 item 7) so queued batches also survive the collector itself restarting during the outage; an outage longer than min(1h, the time to fill the queue's 1000-batch capacity, `sending_queue`'s own `queue_size` default) still loses whatever didn't fit. |
+| The collector starts before ClickHouse answers | The `clickhouseexporter` probes ClickHouse's schema once, in its own `start()`, not on retry (otelcol-contrib 0.165.0, `exporter/clickhouseexporter/exporter_logs.go`). If that probe fails, the exporter logs `schema detection failed` and never asks again: every row it inserts for the rest of that process's life has `EventName = ''`, so `request_events`, `ping_events` and `call_events` (they select by `EventName`) get no rows, even once ClickHouse comes back and the retry queue drains. `compose.yaml` now gates `otel-collector` on ClickHouse's `healthcheck` (`condition: service_healthy`, not `service_started`), and `install.sh`'s `wait_for_clickhouse` already runs before `start_collector`, so ClickHouse answers queries before the collector's first start. **This is not fixed for Cortex's own Deployment** (see "Kubernetes base (Cortex)"): this repo's `kustomization.yaml` has no `resources:`, so the Deployment, its probes and any `initContainer` are Cortex's own and need their own fix there. **Operator check after any restart where the collector and ClickHouse could have raced:** `SELECT countIf(EventName != ''), count() FROM otel_logs WHERE Timestamp > now() - INTERVAL 10 MINUTE`. If the first column is 0 and the second is not, restart only the collector (a ClickHouse-only restart does not help: the collector's schema detection is already fine, it is ClickHouse that was down). |
 | A host restarts mid-session | `producer.run_id` changes; `producer.seq` restarts at 0 for the new run. No event is corrupted, but a researcher correlating across the restart needs both run ids. |
 | An `event_id` is older than `otel_logs`' 7-day TTL | The download link gives a 404. The event's typed columns are still in the 4 typed tables (180-day default) and the curated views -- only the raw, full-attribute download is gone. |
 

@@ -50,7 +50,7 @@ services:
       - "127.0.0.1:4320:4320"   # both hosts (Cortex, context-guru) push here
     depends_on:
       clickhouse:
-        condition: service_started
+        condition: service_healthy
       otel-collector-queue-init:
         condition: service_completed_successfully
     restart: unless-stopped
@@ -124,6 +124,20 @@ services:
       - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
       - "127.0.0.1:${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
     restart: unless-stopped
+    # otel-collector's clickhouseexporter runs its schema probe ONCE, in its own start() (not on
+    # retry): if ClickHouse is not yet answering queries at that moment, the probe fails and the
+    # exporter never sends EventName again for the life of the process (the incident this fixes --
+    # see README.md, "What is lost when something fails"). `depends_on: condition: service_healthy`
+    # on otel-collector, above, makes docker compose hold the collector back until this check
+    # passes, instead of only until the container has started. `clickhouse-client` (not a bare TCP
+    # or HTTP check) matches install.sh's own wait_for_clickhouse: a listening port does not mean
+    # ClickHouse can run a query yet.
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
 
 volumes:
   clickhouse-data:
