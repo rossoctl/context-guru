@@ -129,11 +129,32 @@ services:
     # exporter never sends EventName again for the life of the process (the incident this fixes --
     # see README.md, "What is lost when something fails"). `depends_on: condition: service_healthy`
     # on otel-collector, above, makes docker compose hold the collector back until this check
-    # passes, instead of only until the container has started. `clickhouse-client` (not a bare TCP
-    # or HTTP check) matches install.sh's own wait_for_clickhouse: a listening port does not mean
-    # ClickHouse can run a query yet.
+    # passes, instead of only until the container has started.
+    #
+    # This check is NOT a bare "SELECT 1": on a fresh volume, ClickHouse's own entrypoint runs a
+    # temporary server to apply /docker-entrypoint-initdb.d (the clickhouse/*.sql files this
+    # service mounts, above), then restarts into the real server. "SELECT 1" against localhost
+    # succeeds on that temporary server too, before the DDL -- including otel_logs and its
+    # EventName column -- is done (ci-dashboard-sql-test.sh's own wait loop hit exactly this, 1 of
+    # 27 tables ready, and had to key off /proc/1/comm instead). So the check below queries the
+    # one thing the exporter's own probe actually needs -- that otel_logs.EventName exists -- and
+    # does it with `--host clickhouse`, the same network alias the collector's own
+    # CLICKHOUSE_HOST points at (otel-collector.yml), not the container's loopback: the
+    # temporary init-phase server is not reachable over that path (confirmed live: it refuses the
+    # connection), so this check cannot pass early the way a loopback "SELECT 1" can.
+    #
+    # install.sh's own wait_for_clickhouse (`clickhouse-client --query 'SELECT 1'`, run from the
+    # host, not from inside the container) does not have this problem: start_clickhouse's `docker
+    # run` mounts no /docker-entrypoint-initdb.d at all, so there is no ClickHouse-managed init
+    # phase to race -- install.sh applies the DDL itself, as an explicit later step
+    # (`apply_ddl`), only after wait_for_clickhouse already sees the real server answer.
     healthcheck:
-      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      test:
+        - "CMD-SHELL"
+        - >-
+          clickhouse-client --host clickhouse --query
+          "SELECT count() FROM system.columns WHERE database='default' AND table='otel_logs' AND name='EventName'"
+          | grep -qx 1
       interval: 2s
       timeout: 5s
       retries: 30
