@@ -288,6 +288,22 @@ labels above. To turn it off, turn off the dashboard-on path's own attribution, 
 events stream (`events.enabled: false`). Enum values chosen by David Boaz on #1912 (2026-12-30).
 Decided by: David Boaz, rossoctl/context-guru#1922 (2026-12-30).
 
+`cache.host_miss_reason` WITH NO DASHBOARD (rossoctl/context-guru#1912, work item 2 of the
+issue's plan): **awaiting its own sign-off, a further behavior change on top of the one above.**
+A dashboard-off proxy now sends this same field too; before this PR it stayed absent on that path
+(see the paragraph above: "With the dashboard off ... the field is absent"). The label comes from
+the SAME verdict function (`cachecause.Attribute`) the dashboard-on path uses, fed by a new,
+smaller, shared per-thread history (`cachecause.History`, `proxy/accountant_wire.go`
+`attributeHostMissReason`) instead of `dash.Recorder`. It reads no tool declaration digest and no
+system-prompt hash on this path (no `dash.Inventory` without a dashboard), so it can name
+`cold_start`/`ttl_expiry`/`bypass_flip`/`concurrent`-driven `prefix_change`/`unknown`, but never a
+`tools_changed`/`system_changed` prefix change — those read as `unknown` instead, never a wrong
+label. A process restart clears this new history like any in-memory map, so the first request of
+an old thread after a restart reads `cold_start`, not a guess at the provider's own cache state.
+Same four labels, same hit rule (no attribute), no message text, tool output or free string. To
+turn it off, turn off this path's own attribution, or turn off the events stream
+(`events.enabled: false`). Decided by: awaiting its own sign-off.
+
 The `user_hash` fill (rossoctl/context-guru#1908, owner decision "option 2"): a further behavior
 change — a new identity fact now leaves the machine, where before this fix it never did. `user_hash`
 (§5/§6.2) is a keyed one-way hash (`id_hash("user", ...)`, the accountant module's own hashing, never

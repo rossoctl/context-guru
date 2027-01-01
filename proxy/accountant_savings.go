@@ -6,6 +6,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/cachecause"
 )
 
 // savingsTracker is the proxy's host of the accrec.Recorder. The Recorder holds the accountant logic and the
@@ -21,6 +22,11 @@ type savingsTracker struct {
 	onFinish func(c *capture, u Usage, usageOK bool)
 	// written is the last state file's bytes, for save to skip an unchanged write.
 	written lastSaved
+	// missHist is cache.host_miss_reason's per-thread history for the DASHBOARD-OFF path only
+	// (issue #1912): finishAccountant calls it. The dashboard-on path keeps reading
+	// dash.Recorder.ObservePrefix exactly as before, so the one row the dashboard shows is never
+	// second-guessed by a second store. Built once, process-wide, like the rest of this tracker.
+	missHist *cachecause.History
 }
 
 // endRecord is what end gave EndRequest (accrec.EndRecord).
@@ -28,7 +34,7 @@ type endRecord = accrec.EndRecord
 
 func newSavingsTracker() *savingsTracker {
 	r := accrec.NewRecorder()
-	s := &savingsTracker{Recorder: r, thinking: r.Thinking, clients: &r.Clients}
+	s := &savingsTracker{Recorder: r, thinking: r.Thinking, clients: &r.Clients, missHist: cachecause.NewHistory(0)}
 	r.OnEnd = func(req *accountant.Request, rec endRecord) {
 		if s.onEnd != nil {
 			s.onEnd(req, rec)
