@@ -1002,7 +1002,10 @@ attempt_launch() {
 
   # Where this attempt's output starts in $LOG. The log is append-only across starts, so a rejection
   # logged by an EARLIER run must not be read as this run's (see the one-hour-key recovery below).
-  ATTEMPT_LOG_START=$(wc -c <"$LOG" 2>/dev/null | tr -d ' ') || ATTEMPT_LOG_START=0
+  ATTEMPT_LOG_START=0
+  if [ -f "$LOG" ]; then
+    ATTEMPT_LOG_START=$(wc -c <"$LOG" 2>/dev/null | tr -d ' ')
+  fi
   : "${ATTEMPT_LOG_START:=0}"
   PRESET="$PRESET" \
     "${STARTER[@]}" "$BIN" \
@@ -1141,7 +1144,10 @@ liveness check on pid %s, which cannot tell a proxy that bound from one that is 
 # this failure. The marker is written only when a launch is about to be attempted, so the already-up
 # and declined paths leave no trace they do not already leave. Same byte-offset discipline as
 # ATTEMPT_LOG_START below, which scopes the per-attempt reads the same way.
-RUN_LOG_START=$(wc -c <"$LOG" 2>/dev/null | tr -d ' ') || RUN_LOG_START=0
+RUN_LOG_START=0
+if [ -f "$LOG" ]; then
+  RUN_LOG_START=$(wc -c <"$LOG" 2>/dev/null | tr -d ' ')
+fi
 : "${RUN_LOG_START:=0}"
 printf '%s run start: pid=%s port=%s preset=%s\n' \
   "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$$" "$PORT" "$PRESET" >>"$LOG" 2>/dev/null
