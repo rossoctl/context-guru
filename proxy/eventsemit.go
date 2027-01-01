@@ -181,8 +181,9 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	// cache.host_phase (§6.8 H field, context-guru#1912): this host's own cold verdict, from
 	// apply's cold decision on c.trace (noteTrace; the same Trace the dashboard and cg.* read),
 	// not re-derived here — apply.HostCachePhase is the one mapping from (cold, known) to the
-	// three strings cache.host_phase accepts. Left at "" (HostMissReason, EstimateHeld) is not
-	// this issue's scope: see context-guru#1912 and the two follow-up PRs it lists.
+	// three strings cache.host_phase accepts. Left at "" (HostMissReason) is not this issue's
+	// scope: see context-guru#1912 and its other follow-up PR. acct.estimate_held is filled
+	// below, once c.accRes is known.
 	host.Cache.HostPhase = apply.HostCachePhase(c.trace.ColdCache, c.trace.ColdCacheKnown)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
@@ -253,6 +254,11 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	if c.accRes != nil {
 		res := *c.accRes
 		req.Result = &res
+		// acct.estimate_held (§6.8 H field, context-guru#1912): true when the library could not
+		// rule out a break (penalty_unknown) and held its figure out of the books (issue #915).
+		// accrec.Held reads only the Result, so the dashboard and this path agree.
+		held := accrec.Held(res)
+		req.Host.Cache.EstimateHeld = &held
 	}
 	c.events.Request(req)
 }
