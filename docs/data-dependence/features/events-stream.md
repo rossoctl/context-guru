@@ -345,4 +345,4 @@ already carries, by reading them off the request that established the kept-alive
 (`keepalive.Record.ParentThread`/`.Project`, carried on the entry and threaded through every
 report `components.KeepAliveReport` builds). **This is a behavior change needing a human
 developer's sign-off before merge** (see `CLAUDE.md`'s "No behavior change for an edge case
-without a human developer's permission"): awaiting owner confirmation.
+without a human developer's permission"). Decided by: David Boaz, rossoctl/context-guru#1931 (2026-12-31).
