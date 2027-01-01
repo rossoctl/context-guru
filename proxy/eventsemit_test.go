@@ -200,9 +200,11 @@ func TestEmitEventHostMissReasonDashboardOnEndToEnd(t *testing.T) {
 	}
 }
 
-// TestEmitEventHostMissReasonDashboardOffEndToEnd (issue #1912): with no dashboard, nothing ever
-// runs cachecause.Attribute, so the record must carry no cache.host_miss_reason attribute at all
-// (E4: absent, never a guessed "unknown").
+// TestEmitEventHostMissReasonDashboardOffEndToEnd (issue #1912): with no dashboard, billedUpstream
+// bills a cache read on every request (80% of the billed prompt, including the first), so this
+// request's own verdict is a hit either way -- cachecause.Attribute now runs on this path too
+// (attributeHostMissReason, proxy/accountant_wire.go), but a hit sends no attribute (E4).
+// TestFinishAccountantHostMissReasonDashboardOff covers the four miss values end to end instead.
 func TestEmitEventHostMissReasonDashboardOffEndToEnd(t *testing.T) {
 	em, logger := newTestEmitterWithRealNames(t)
 	up := billedUpstream(t)
@@ -213,7 +215,58 @@ func TestEmitEventHostMissReasonDashboardOffEndToEnd(t *testing.T) {
 
 	r := waitOneRecord(t, logger)
 	if v, ok := attr(r, "cache.host_miss_reason"); ok {
-		t.Errorf("cache.host_miss_reason = %v, want absent with the dashboard off", v)
+		t.Errorf("cache.host_miss_reason = %v, want absent: this fixture bills a cache read on every request, so the verdict is a hit", v)
+	}
+}
+
+// TestEmitEventHostMissReasonDashboardOffFirstRequestIsColdStart (issue #1912) is the real
+// dashboard-off wiring check: with a fixture that bills NO cache read (a real provider's first
+// write for a session has nothing yet to read), the first request of a new session reaches
+// cache.host_miss_reason as cold_start through the full no-dashboard path -- finishAccountant ->
+// attributeHostMissReason -> emitEvent -- with no dash.Recorder anywhere in the chain.
+func TestEmitEventHostMissReasonDashboardOffFirstRequestIsColdStart(t *testing.T) {
+	em, logger := newTestEmitterWithRealNames(t)
+	up := fakeUpstreamUsage(t, 12, 0, 1500)
+	defer up.Close()
+	h := noDashHandler(t, up.URL, func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-no-dash-cold-start")
+
+	r := waitOneRecord(t, logger)
+	v, ok := attr(r, "cache.host_miss_reason")
+	if !ok || v.AsString() != cachecause.CacheColdStart {
+		t.Errorf("cache.host_miss_reason = %v (present %v), want %q", v, ok, cachecause.CacheColdStart)
+	}
+}
+
+// TestEmitEventHostMissReasonDashAndEventAgree (issue #1912) is the regression the dashboard-on
+// path needs: the dashboard row's own verdict (dash.Event.CacheMissReason, from
+// dash.Recorder.ObservePrefix/AttributeCache, unchanged by this PR) and the event's
+// cache.host_miss_reason must still be the SAME value, via the one mapping (cachecause.
+// HostMissReason), for the same request. Nothing about adding the dashboard-off path
+// (cachecause.History) may make the two disagree, since the dashboard-on path never reads from
+// History at all.
+func TestEmitEventHostMissReasonDashAndEventAgree(t *testing.T) {
+	em, logger := newTestEmitterWithRealNames(t)
+	up := fakeUpstreamUsage(t, 12, 0, 1500) // no cache read: cold_start
+	defer up.Close()
+	h, _, tap := accHandlerOpts(t, up.URL, "preset: conservative\n", func(o *Options) { o.Events = em })
+
+	accPost(t, h, "sess-events-agree")
+
+	rows := tap.waitAll(t, 1)
+	r := waitOneRecord(t, logger)
+
+	want := cachecause.HostMissReason(rows[0].CacheMissReason)
+	if want != cachecause.CacheColdStart {
+		t.Fatalf("test setup: the dashboard row's own reason is %q, want cold_start", rows[0].CacheMissReason)
+	}
+	got := ""
+	if v, ok := attr(r, "cache.host_miss_reason"); ok {
+		got = v.AsString()
+	}
+	if got != want {
+		t.Errorf("event cache.host_miss_reason = %q, want %q (the dashboard row's own verdict via HostMissReason)", got, want)
 	}
 }
 

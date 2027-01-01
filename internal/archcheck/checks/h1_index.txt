@@ -97,6 +97,7 @@ cachecause	CauseModelChanged	2	untyped string	"model_changed"
 cachecause	CauseSystemChanged	2	untyped string	"system_changed"
 cachecause	CauseToolsChanged	2	untyped string	"tools_changed"
 cachecause	ConcurrentGapMs	3	untyped int	5000
+cachecause	DefaultHistoryKeys	3	untyped int	4096
 cachecause	ShortFirstMessages	3	untyped int	2
 campaign	AutoK	3	untyped int	6
 campaign	AutoX	3	untyped int	240

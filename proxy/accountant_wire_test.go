@@ -19,6 +19,8 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dash"
 	"github.com/rossoctl/context-guru/internal/testutil"
@@ -334,5 +336,65 @@ func TestAccEndNowCopiesTheNoResultReason(t *testing.T) {
 	}
 	if c := run(nil); c.accNoResult != "" {
 		t.Errorf("no deferral: accNoResult = %q, want none", c.accNoResult)
+	}
+}
+
+// TestFinishAccountantHostMissReasonDashboardOff (issue #1912) drives attributeHostMissReason
+// directly -- the method finishAccountant calls on the dashboard-off path -- across one thread's
+// own requests, and checks c.accHostMissReason reaches each of the four declared values plus "" on
+// a hit, the same matrix cachecause/history_test.go checks at the library level, now through the
+// proxy's own capture fields and its one shared cachecause.History (c.savings.missHist).
+func TestFinishAccountantHostMissReasonDashboardOff(t *testing.T) {
+	savings := newSavingsTracker()
+	const ttlMs = int64(300_000) // Anthropic's 5-minute default entry lifetime (apply.BilledLifetimeMs)
+	base := time.UnixMilli(1_700_000_000_000)
+
+	step := func(tsOffsetMs int64, bypassed bool, cacheRead, cacheWrite int64) string {
+		c := &capture{
+			savings: savings, provider: "anthropic", model: "claude-3",
+			accMeta: accountant.RequestMeta{Session: "sess-miss-reason"}, accThread: "main",
+			start: base.Add(time.Duration(tsOffsetMs) * time.Millisecond),
+			trace: apply.Trace{Bypassed: bypassed, Messages: 5}, status: 200,
+		}
+		c.attributeHostMissReason(Usage{CacheRead: cacheRead, CacheWrite: cacheWrite}, true)
+		return c.accHostMissReason
+	}
+
+	if got := step(0, false, 0, 100); got != cachecause.CacheColdStart {
+		t.Errorf("1st request: accHostMissReason = %q, want %q", got, cachecause.CacheColdStart)
+	}
+	if got := step(ttlMs+1, false, 0, 100); got != cachecause.CacheTTLExpiry {
+		t.Errorf("2nd request (past the TTL): accHostMissReason = %q, want %q", got, cachecause.CacheTTLExpiry)
+	}
+	third := ttlMs + 1 + ttlMs/2
+	if got := step(third, true, 0, 100); got != cachecause.CachePrefixChange {
+		t.Errorf("3rd request (bypass flip): accHostMissReason = %q, want %q", got, cachecause.CachePrefixChange)
+	}
+	fourth := third + ttlMs/2
+	if got := step(fourth, true, 0, 100); got != cachecause.CacheUnknown {
+		t.Errorf("4th request (no flip, still a miss): accHostMissReason = %q, want %q", got, cachecause.CacheUnknown)
+	}
+	if got := step(fourth+1_000, true, 500, 0); got != "" {
+		t.Errorf("5th request (a hit): accHostMissReason = %q, want \"\" (no attribute)", got)
+	}
+}
+
+// TestFinishAccountantHostMissReasonDashboardOffNilSafe checks the nil guards
+// attributeHostMissReason needs for the same reasons every other accountant step does (#1504): a
+// nil capture, a capture with no savings tracker, and one whose tracker predates missHist.
+func TestFinishAccountantHostMissReasonDashboardOffNilSafe(t *testing.T) {
+	var nilC *capture
+	nilC.attributeHostMissReason(Usage{}, true) // must not panic
+
+	bare := &capture{}
+	bare.attributeHostMissReason(Usage{}, true) // savings is nil
+	if bare.accHostMissReason != "" {
+		t.Errorf("accHostMissReason = %q, want \"\" with no savings tracker", bare.accHostMissReason)
+	}
+
+	noHist := &capture{savings: &savingsTracker{}} // missHist left at its zero value, nil
+	noHist.attributeHostMissReason(Usage{}, true)
+	if noHist.accHostMissReason != "" {
+		t.Errorf("accHostMissReason = %q, want \"\" with no history store", noHist.accHostMissReason)
 	}
 }

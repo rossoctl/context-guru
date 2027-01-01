@@ -11,9 +11,13 @@ import (
 	"github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cachecause"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/internal/modelinfo"
+	"github.com/rossoctl/context-guru/keepalive"
+	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/thread"
 )
 
@@ -275,6 +279,9 @@ func (c *capture) finishAccountant(usage Usage, usageOK bool) {
 	failOpenAccountant("finish", func() {
 		defer func() { c.savings.drop(c.accReq) }() // a closure: accReq is set by the join in accCompute
 		c.accCompute(usage, usageOK)
+		// cache.host_miss_reason (issue #1912), dashboard-off path. Before emitEvent, so the event
+		// carries it; fail open (#1510): a panic here costs this row's attribution only.
+		failOpenAccountant("cache attribution", func() { c.attributeHostMissReason(usage, usageOK) })
 		// After accCompute, so the record carries the figure when there is one (emitEvent).
 		failOpenAccountant("events", func() { c.emitEvent(usage, usageOK) })
 		c.runDeferBook()
@@ -283,6 +290,61 @@ func (c *capture) finishAccountant(usage Usage, usageOK bool) {
 		}
 		c.savings.finished(c, usage, usageOK)
 	})
+}
+
+// attributeHostMissReason fills c.accHostMissReason (cache.host_miss_reason, issue #1912) on the
+// DASHBOARD-OFF path. It is finishAccountant's own counterpart of dashcapture.go's cache
+// attribution: same verdict function (cachecause.Attribute), same wire mapping
+// (cachecause.HostMissReason), but its per-thread history is c.savings.missHist
+// (cachecause.History) rather than dash.Recorder — see that type's doc comment for why, and for
+// the rules the dashboard-on path keeps instead.
+//
+// The history this proxy mode can offer Attribute is narrower than the dashboard's: with no
+// dash.Inventory (c.inv is nil when the dashboard is off), this path never reads a tool
+// declaration digest or a system-prompt hash, so it can name model_changed, bypass_flip and
+// concurrent, but never tools_changed or system_changed — those land on CacheUnknown instead of
+// CachePrefixChange, which is the safe direction (a miss this path cannot explain is never
+// mislabeled). cachecause.PrefixFacts already treats an unset hash as "not read, no evidence"
+// (see its differs helper), so leaving those fields at their zero value is the correct way to
+// say "unknown", not a shortcut.
+//
+// The verdict sequence itself (History.Observe -> Attribute -> HostMissReason) already lives in
+// cachecause, a library package; this function is only the host-side glue a proxy needs to feed
+// it its own thread key, usage and TTL -- the same shape dashcapture.go's pre-existing cache
+// attribution call already has for the dashboard-on path. Cortex gets the identical call once it
+// adopts this release; see the PR for #1912.
+//
+//arch:ok h7 see the paragraph above
+func (c *capture) attributeHostMissReason(usage Usage, usageOK bool) {
+	if c == nil || c.savings == nil || c.savings.missHist == nil {
+		return
+	}
+	key := thread.Key(c.accMeta.Session, c.accThread)
+	cur := cachecause.PrefixFacts{
+		Model: c.model, Bypassed: c.trace.Bypassed, Messages: c.trace.Messages,
+		TS:      c.start.UnixMilli(),
+		OneHour: keepalive.HeadLifetimeOneHour(usage.CacheWrite, usage.CacheWrite1h, false),
+		NoWrite: usage.CacheWrite == 0,
+	}
+	if usageOK {
+		cur.PromptTokens = lifecycle.BilledTokens(usage.FreshInput, usage.CacheRead, usage.CacheWrite)
+	}
+	if run := c.trace.Run; run != nil {
+		cur.Rewrote = !cur.Bypassed && run.TokensAfter < run.TokensBefore
+	}
+	commit := usageOK && !c.rejected()
+	cause, gapMs, seenSession, seenModel, prevPromptTokens, prevOneHour := c.savings.missHist.Observe(key, cur, commit)
+	age := gapMs
+	if gapMs >= 0 {
+		age = apply.EntryAgeMs(gapMs, cur.TS, c.kaRefreshedAt)
+	}
+	ttlMs := apply.BilledLifetimeMs(bschemas.ModelProvider(c.provider), c.model, prevOneHour)
+	var cacheRead, cacheWrite int64
+	if usageOK {
+		cacheRead, cacheWrite = usage.CacheRead, usage.CacheWrite
+	}
+	reason, _ := cachecause.Attribute(seenSession, seenModel, age, ttlMs, cause, cacheRead, cacheWrite, prevPromptTokens)
+	c.accHostMissReason = cachecause.HostMissReason(reason)
 }
 
 // failOpenAccountant runs one accountant step and, on a panic, logs it and drops the step: the request books no figure
