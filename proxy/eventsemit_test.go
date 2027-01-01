@@ -429,6 +429,48 @@ func TestEmitEventHostPhaseEndToEnd(t *testing.T) {
 	}
 }
 
+// TestEmitEventEstimateHeldEndToEnd (context-guru#1912): acct.estimate_held is accrec.Held's own
+// verdict on c.accRes -- never recomputed in eventsemit.go -- sent as true or false whenever the
+// capture has a Result, and absent when it has none (acct.computed false), matching cacheacct.go's
+// nil-means-absent rule for the H field (docs/events/events.md §6.8).
+func TestEmitEventEstimateHeldEndToEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		res  *accountant.Result
+		want *bool
+	}{
+		{"held: penalty_unknown", &accountant.Result{
+			Unpriced: []accountant.Unpriced{{Reason: accountant.ReasonPenaltyUnknown}},
+		}, boolPtr(true)},
+		{"not held: priced clean", &accountant.Result{}, boolPtr(false)},
+		{"no result at all", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			em, logger := newTestEmitter(t)
+			c := openedCapture(em)
+			c.accRes = tc.res
+			c.emitEvent(Usage{}, true)
+
+			r := onlyRecord(t, logger)
+			v, ok := attr(r, "acct.estimate_held")
+			if tc.want == nil {
+				if ok {
+					t.Errorf("acct.estimate_held = %v, want absent", v)
+				}
+				return
+			}
+			if !ok {
+				t.Fatalf("acct.estimate_held absent, want %v", *tc.want)
+			}
+			if v.AsBool() != *tc.want {
+				t.Errorf("acct.estimate_held = %v, want %v", v.AsBool(), *tc.want)
+			}
+		})
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }
+
 // TestEmitEventUsageWithNoResult: a multi-round request bills usage on a round that itself books
 // no figure (accNoResult), so its record carries tokens.* but no acct.computed:true, the pairing
 // round-1 review on #1710 (reviewer 2) noted had no test.
