@@ -289,8 +289,8 @@ events stream (`events.enabled: false`). Enum values chosen by David Boaz on #19
 Decided by: David Boaz, rossoctl/context-guru#1922 (2026-12-30).
 
 `acct.estimate_held` (rossoctl/context-guru#1912, the issue's third PR): a further behavior
-change — a new field can now leave the machine, on every request that books an accountant
-figure. It is a bool: true when the library could not rule out a cache break (`penalty_unknown`,
+change — a new field can now leave the machine, on every request that has an accountant
+`Result`. It is a bool: true when the library could not rule out a cache break (`penalty_unknown`,
 the thread had no history) and held its pricing figure out of the books (issue #915) instead of
 the measured saving; false when the library priced the request without that hold. `accrec.Held`
 computes it from `Result.Unpriced` alone, the same function `dash.Recorder`'s own held-estimate

@@ -181,9 +181,8 @@ func (c *capture) emitEvent(usage Usage, usageOK bool) {
 	// cache.host_phase (§6.8 H field, context-guru#1912): this host's own cold verdict, from
 	// apply's cold decision on c.trace (noteTrace; the same Trace the dashboard and cg.* read),
 	// not re-derived here — apply.HostCachePhase is the one mapping from (cold, known) to the
-	// three strings cache.host_phase accepts. Left at "" (HostMissReason) is not this issue's
-	// scope: see context-guru#1912 and its other follow-up PR. acct.estimate_held is filled
-	// below, once c.accRes is known.
+	// three strings cache.host_phase accepts. The group's other two H fields are filled below:
+	// HostMissReason when the dashboard is on, and EstimateHeld once c.accRes is known.
 	host.Cache.HostPhase = apply.HostCachePhase(c.trace.ColdCache, c.trace.ColdCacheKnown)
 	host.StructureIn.Shape = accrec.BuildMessageShape(wire, c.accClient)
 	host.StructureOut.Shape = accrec.BuildMessageShape(wire, c.accForwardedRaw)
